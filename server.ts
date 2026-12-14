@@ -64,6 +64,7 @@ import {
   buildStyleDirective,
   buildVoiceConfig,
   isCustomVoiceId,
+  billableChars,
   sanitizeTextForModel,
   supportsSpeechMetadata,
   validateSpeakRequest,
@@ -1235,9 +1236,11 @@ async function startServer() {
     }
 
     const totalChars = data.segments.reduce((acc, seg) => acc + seg.text.length, 0);
+    // Style text is sent to Gemini too, so it is billed and counts toward maxChars
+    const billedChars = billableChars(data);
     const payer = await billingActorFrom(res);
     try {
-      const quote = await quoteFor(payer, 'speak', data.model, totalChars, (t) => quoteSpeak(t, data.model, totalChars));
+      const quote = await quoteFor(payer, 'speak', data.model, billedChars, (t) => quoteSpeak(t, data.model, billedChars));
       const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
         let finalWav: Buffer;
         let durationSec: number;

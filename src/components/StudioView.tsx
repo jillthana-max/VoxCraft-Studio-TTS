@@ -738,10 +738,12 @@ export function StudioView({
   };
 
   // Credit price labels (spec §5.3): shown before the click, only for paying users
-  const priceLabel = (model: string, segs: Array<{ text: string }>): string | null => {
+  const priceLabel = (model: string, segs: Array<{ text: string; customStyle?: string }>): string | null => {
     if (!pricing || segs.length === 0) return null;
+    // Same count as the server (billableChars): text + the style sent with each segment
+    const chars = segs.reduce((a, seg) => a + seg.text.trim().length + (seg.customStyle || state.globalStyle || '').length, 0);
     try {
-      return `≈ ${formatCredits(quoteSpeak(pricing, model, segs.reduce((a, seg) => a + seg.text.trim().length, 0)))}`;
+      return `≈ ${formatCredits(quoteSpeak(pricing, model, chars))}`;
     } catch (err) {
       return (err as { code?: string }).code === 'TEXT_TOO_LONG'
         ? locale === 'th'

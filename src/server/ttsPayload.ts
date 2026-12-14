@@ -119,6 +119,22 @@ export function sanitizeTextForModel(text: string, model: GeminiTtsModelId): str
     .trim();
 }
 
+/** Style text goes to Gemini with each segment, so it is capped and billed like spoken text. */
+export const MAX_STYLE_CHARS = 300;
+export const MAX_EMOTION_CHARS = 60;
+export const MAX_SPEAKER_NAME_CHARS = 40;
+
+const clip = (v: unknown, max: number, fallback = ''): string =>
+  typeof v === 'string' ? v.slice(0, max) : fallback;
+
+/** Characters billed for a speak request: each segment's text plus the style sent with it. */
+export function billableChars(data: SpeakRequestPayload): number {
+  return data.segments.reduce(
+    (acc, seg) => acc + seg.text.length + (seg.customStyle || data.globalStyle || '').length,
+    0,
+  );
+}
+
 export function validateSpeakRequest(
   payload: Partial<SpeakRequestPayload> | null | undefined,
 ): { ok: true; data: SpeakRequestPayload } | { ok: false; error: string } {
@@ -160,19 +176,19 @@ export function validateSpeakRequest(
         typeof payload.secondaryVoiceRef === 'string' && payload.secondaryVoiceRef.trim()
           ? payload.secondaryVoiceRef.trim()
           : 'Puck',
-      speakerAName: payload.speakerAName?.trim() || 'SpeakerA',
-      speakerBName: payload.speakerBName?.trim() || 'SpeakerB',
+      speakerAName: clip(payload.speakerAName, 500).trim().slice(0, MAX_SPEAKER_NAME_CHARS) || 'SpeakerA',
+      speakerBName: clip(payload.speakerBName, 500).trim().slice(0, MAX_SPEAKER_NAME_CHARS) || 'SpeakerB',
       ultraHuman: Boolean(payload.ultraHuman),
       globalSpeed:
         typeof payload.globalSpeed === 'number' && !Number.isNaN(payload.globalSpeed)
           ? Math.max(0.7, Math.min(1.4, payload.globalSpeed))
           : 1.0,
-      globalStyle: typeof payload.globalStyle === 'string' ? payload.globalStyle : '',
+      globalStyle: clip(payload.globalStyle, MAX_STYLE_CHARS),
       segments: segments.map((s) => ({
         speaker: s.speaker === 'B' ? 'B' : 'A',
         text: s.text.trim(),
-        emotion: typeof s.emotion === 'string' ? s.emotion : 'natural',
-        customStyle: typeof s.customStyle === 'string' ? s.customStyle : '',
+        emotion: clip(s.emotion, MAX_EMOTION_CHARS, 'natural'),
+        customStyle: clip(s.customStyle, MAX_STYLE_CHARS),
         speed:
           typeof s.speed === 'number' && !Number.isNaN(s.speed)
             ? Math.max(0.7, Math.min(1.4, s.speed))
