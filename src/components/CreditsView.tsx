@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Coins, RefreshCw, Upload } from 'lucide-react';
+import { Coins, ImagePlus, RefreshCw, Upload } from 'lucide-react';
 import {
   fetchMySlips,
   formatCredits,
@@ -170,12 +170,20 @@ export function CreditsView({ credits, onReload }: CreditsViewProps) {
 
           <div className={card}>
             <h2 className="mb-3 text-sm font-semibold text-[var(--text-primary)]">3. อัปโหลดสลิป</h2>
-            <input
-              type="file"
-              accept="image/jpeg,image/png"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-xs text-[var(--text-secondary)]"
-            />
+            {/* A visible picker: the bare file input looked like plain text, so "ส่งสลิป" seemed broken */}
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-4 py-5 text-center transition-colors hover:border-[var(--accent)]">
+              <ImagePlus className="h-6 w-6 text-[var(--accent)]" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[var(--text-primary)]">
+                {file ? 'เปลี่ยนรูปสลิป' : 'แตะเพื่อเลือกรูปสลิป'}
+              </span>
+              <span className="text-xs text-[var(--text-muted)]">{file ? file.name : 'JPG หรือ PNG ไม่เกิน 8MB'}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="sr-only"
+              />
+            </label>
             {previewUrl && <img src={previewUrl} alt="ตัวอย่างสลิป" className="mt-3 max-h-64 rounded-md border border-[var(--border-hairline)]" />}
             <button
               type="button"
@@ -186,6 +194,7 @@ export function CreditsView({ credits, onReload }: CreditsViewProps) {
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               {busy ? 'กำลังส่ง…' : 'ส่งสลิป'}
             </button>
+            {!file && <p className="mt-1.5 text-xs text-[var(--text-muted)]">เลือกรูปสลิปก่อน ปุ่มส่งสลิปจึงจะกดได้</p>}
             {message && (
               <p role="status" className={`mt-2 text-xs ${message.ok ? 'text-[var(--accent)]' : 'text-[var(--status-danger)]'}`}>
                 {message.text}
@@ -242,9 +251,9 @@ export function CreditsView({ credits, onReload }: CreditsViewProps) {
                     <div className="text-right">
                       <div className={`font-mono-num font-semibold ${e.amount < 0 ? 'text-[var(--text-secondary)]' : 'text-[var(--accent)]'}`}>
                         {e.amount > 0 ? '+' : ''}
-                        {e.amount.toLocaleString('en-US')}
+                        {formatCredits(e.amount)}
                       </div>
-                      <div className="font-mono-num text-xs text-[var(--text-muted)]">คงเหลือ {e.balanceAfter.toLocaleString('en-US')}</div>
+                      <div className="font-mono-num text-xs text-[var(--text-muted)]">คงเหลือ {formatCredits(e.balanceAfter)}</div>
                     </div>
                   </li>
                 ))}
