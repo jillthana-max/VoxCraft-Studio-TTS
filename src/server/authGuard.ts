@@ -4,21 +4,26 @@
  */
 import crypto from 'node:crypto';
 
-export const DEFAULT_OWNER_EMAIL = 'jillthana@gmail.com';
 export const MIN_BOT_API_KEY_LENGTH = 16;
 
-export function parseAllowedEmails(rawEnv?: string): Set<string> {
-  const allowed = new Set<string>([DEFAULT_OWNER_EMAIL.toLowerCase()]);
-  if (!rawEnv || typeof rawEnv !== 'string') {
-    return allowed;
-  }
-
+function addEmails(target: Set<string>, rawEnv?: string): void {
+  if (!rawEnv || typeof rawEnv !== 'string') return;
   for (const part of rawEnv.split(/[,;\n\r]+/)) {
     const email = part.trim().toLowerCase();
     if (email && email.includes('@')) {
-      allowed.add(email);
+      target.add(email);
     }
   }
+}
+
+/**
+ * Allowlist = OWNER_EMAILS + ALLOWED_EMAILS (both comma-separated env values).
+ * Fails closed: with neither set, nobody can sign in.
+ */
+export function parseAllowedEmails(ownerEnv?: string, extraEnv?: string): Set<string> {
+  const allowed = new Set<string>();
+  addEmails(allowed, ownerEnv);
+  addEmails(allowed, extraEnv);
   return allowed;
 }
 

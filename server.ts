@@ -619,7 +619,7 @@ async function startServer() {
 
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      const allowedEmails = parseAllowedEmails(process.env.ALLOWED_EMAILS);
+      const allowedEmails = parseAllowedEmails(process.env.OWNER_EMAILS, process.env.ALLOWED_EMAILS);
       if (!isAuthorizedIdentity(decoded, allowedEmails)) {
         res.status(403).json({
           code: 'EMAIL_NOT_ALLOWED',
@@ -1646,7 +1646,7 @@ async function startServer() {
   startBotCleanupScheduler();
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VoxCraft Studio server listening on http://localhost:${PORT}`);
+    console.log(`VoxCraft Studio server listening on port ${PORT} (${process.env.APP_URL || `http://localhost:${PORT}`})`);
   });
 }
 

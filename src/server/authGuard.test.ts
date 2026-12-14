@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_OWNER_EMAIL,
   createSlidingWindowLimiter,
   extractBearerToken,
   extractBotApiKey,
@@ -10,16 +9,23 @@ import {
   verifyBotApiKey,
 } from './authGuard.ts';
 
-test('parseAllowedEmails always includes owner email and parses comma-separated extras', () => {
-  const defaultSet = parseAllowedEmails('');
-  assert.equal(defaultSet.has(DEFAULT_OWNER_EMAIL), true);
-  assert.equal(defaultSet.size, 1);
+const OWNER = 'owner@example.com';
 
-  const extended = parseAllowedEmails('Friend@Example.com, teammate@studio.io ; invalid-entry');
-  assert.equal(extended.has(DEFAULT_OWNER_EMAIL), true);
+test('parseAllowedEmails includes owners from OWNER_EMAILS and comma-separated extras', () => {
+  const ownersOnly = parseAllowedEmails('Owner@Example.com', '');
+  assert.equal(ownersOnly.has(OWNER), true);
+  assert.equal(ownersOnly.size, 1);
+
+  const extended = parseAllowedEmails(OWNER, 'Friend@Example.com, teammate@studio.io ; invalid-entry');
+  assert.equal(extended.has(OWNER), true);
   assert.equal(extended.has('friend@example.com'), true);
   assert.equal(extended.has('teammate@studio.io'), true);
   assert.equal(extended.has('invalid-entry'), false);
+});
+
+test('parseAllowedEmails fails closed when OWNER_EMAILS and ALLOWED_EMAILS are empty', () => {
+  assert.equal(parseAllowedEmails(undefined, undefined).size, 0);
+  assert.equal(parseAllowedEmails('', '').size, 0);
 });
 
 test('extractBearerToken extracts valid Bearer JWTs and rejects malformed headers', () => {
@@ -45,20 +51,12 @@ test('extractBotApiKey and verifyBotApiKey enforce minimum length and constant-t
 });
 
 test('isAuthorizedIdentity requires email_verified=true and allowlist membership', () => {
-  const allowed = parseAllowedEmails('guest@example.com');
-  assert.equal(
-    isAuthorizedIdentity({ email: 'jillthana@gmail.com', email_verified: true }, allowed),
-    true,
-  );
-  assert.equal(
-    isAuthorizedIdentity({ email: 'JILLTHANA@GMAIL.COM', email_verified: true }, allowed),
-    true,
-  );
+  const allowed = parseAllowedEmails(OWNER, 'guest@example.com');
+  assert.equal(isAuthorizedIdentity({ email: OWNER, email_verified: true }, allowed), true);
+  assert.equal(isAuthorizedIdentity({ email: 'OWNER@EXAMPLE.COM', email_verified: true }, allowed), true);
+  assert.equal(isAuthorizedIdentity({ email: 'guest@example.com', email_verified: true }, allowed), true);
   // Spoofed/unverified email MUST be rejected
-  assert.equal(
-    isAuthorizedIdentity({ email: 'jillthana@gmail.com', email_verified: false }, allowed),
-    false,
-  );
+  assert.equal(isAuthorizedIdentity({ email: OWNER, email_verified: false }, allowed), false);
   assert.equal(
     isAuthorizedIdentity({ email: 'stranger@gmail.com', email_verified: true }, allowed),
     false,
