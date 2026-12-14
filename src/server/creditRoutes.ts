@@ -3,7 +3,7 @@
  * Mounted after the /api auth gate; the bot key is refused there (apiAccess `account`).
  */
 import express from 'express';
-import type { StudioRole } from './authGuard.ts';
+import { createSlidingWindowLimiter, type StudioRole } from './authGuard.ts';
 import { isFreeRole } from './billing.ts';
 import type { ConfigStore } from './configStore.ts';
 import type { CreditStore } from './creditStore.ts';
@@ -39,6 +39,9 @@ export function sendSlipError(res: express.Response, err: unknown): boolean {
 export function createCreditRouter(deps: { credits: CreditStore; config: ConfigStore; slips: SlipService }) {
   const router = express.Router({ caseSensitive: true });
   const me = (res: express.Response) => res.locals.authUser as AuthUser;
+  // Every upload is decoded and QR-scanned (CPU heavy), and duplicates / unreadable images never
+  // reach the 3-pending cap — so uploads get their own per-user limit.
+  const uploadLimiter = createSlidingWindowLimiter({ windowMs: 10 * 60_000, maxRequests: 5 });
 
   router.get('/', asyncRoute(async (_req, res) => {
     const u = me(res);
@@ -61,6 +64,12 @@ export function createCreditRouter(deps: { credits: CreditStore; config: ConfigS
 
   router.post('/slips', asyncRoute(async (req, res) => {
     const u = me(res);
+    const limit = uploadLimiter.check(u.uid);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.status(429).json({ code: 'RATE_LIMITED', error: `ส่งสลิปบ่อยเกินไป ลองใหม่ใน ${limit.retryAfterSec} วินาที` });
+      return;
+    }
     const { packId, imageBase64, mimeType } = req.body ?? {};
     if (typeof packId !== 'string' || typeof imageBase64 !== 'string' || typeof mimeType !== 'string') {
       res.status(400).json({ code: 'BAD_INPUT', error: 'packId, imageBase64 and mimeType are required.' });
