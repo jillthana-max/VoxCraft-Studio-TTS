@@ -29,9 +29,19 @@ export function buildRecordingDoc(args: {
   storagePath: string;
   audioUrl: string;
   usage?: UsageCostSummary;
+  /** Where each segment sits in the audio; stored only when it matches the segments one to one. */
+  segmentTimes?: Array<{ startSec: number; endSec: number }>;
   nowMs: number;
 }): Record<string, unknown> {
   const { meta, payload, usage, nowMs } = args;
+  const times = args.segmentTimes;
+  const timeline = times && times.length === payload.segments.length
+    ? payload.segments.map((seg, i) => ({
+        text: clamp(seg.text, 5000),
+        startSec: Math.max(0, Number(times[i].startSec) || 0),
+        endSec: Math.max(0, Number(times[i].endSec) || 0),
+      }))
+    : undefined;
   const dual = payload.mode === 'dual';
   const scriptText = payload.segments.map((s) => s.text.trim()).filter(Boolean).join('\n\n');
   const expiresAtMs = nowMs + HISTORY_RETENTION_MS;
@@ -65,6 +75,7 @@ export function buildRecordingDoc(args: {
     updatedAt: new Date(nowMs),
     expiresAtMs,
     expiresAt: new Date(expiresAtMs),
+    ...(timeline ? { timeline } : {}),
   };
 }
 
@@ -76,6 +87,7 @@ export async function saveUserRecording(args: {
   wav: Buffer;
   durationSec: number;
   usage?: UsageCostSummary;
+  segmentTimes?: Array<{ startSec: number; endSec: number }>;
 }): Promise<SpeakResponsePayload['cloud'] | null> {
   const services = getAdminServices();
   if (!services?.bucket || !/^[a-zA-Z0-9_-]{1,128}$/.test(args.uid)) return null;
@@ -104,6 +116,7 @@ export async function saveUserRecording(args: {
     storagePath,
     audioUrl,
     usage: args.usage,
+    segmentTimes: args.segmentTimes,
     nowMs,
   });
   await services.db.doc(`users/${args.uid}/recordings/${recordId}`).set(doc);

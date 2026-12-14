@@ -29,7 +29,7 @@
 | GET | `/api/health` | — | สาธารณะ |
 | GET | `/api/auth/me` | auth | เจ้าของ |
 | POST | `/api/tts/speak` | studio | เจ้าของ / bot (คิดเงิน) |
-| POST | `/api/tts/direct` | studio | เจ้าของ / bot (คิดเงิน) |
+| POST | `/api/tts/naturalize` | studio | ผู้ใช้ที่ล็อกอิน (คิดเงิน) |
 | POST | `/api/tts/transcribe` | studio | เจ้าของ / bot (คิดเงิน) |
 | GET | `/api/voices` | voice lab | เจ้าของ / bot |
 | GET | `/api/voices/catalog` | voice lab | เจ้าของ / bot |

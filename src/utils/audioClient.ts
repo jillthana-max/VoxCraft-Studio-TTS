@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { srtForRecord } from '../shared/subtitles.ts';
 import type { AppLocale, HistoryRecord } from '../shared/types';
 import { convertAudioBlobToMp3Blob } from './mp3Encoder';
 
@@ -213,6 +214,13 @@ export async function downloadRecordWav(record: HistoryRecord): Promise<void> {
   if (record.audioUrl) {
     triggerSafeUrlDownload(record.audioUrl, `${baseName}.${record.audioFormat || 'mp3'}`);
   }
+}
+
+/** Subtitle file (SRT) for a recording; times come from the server's segment timeline when available. */
+export function downloadRecordSrt(record: HistoryRecord): void {
+  const baseName = `${sanitizeFilename(record.title)}_${sanitizeFilename(record.voiceName)}`;
+  const srt = srtForRecord(record);
+  downloadBlob(new Blob([srt], { type: 'application/x-subrip;charset=utf-8' }), `${baseName}.srt`);
 }
 
 export async function downloadHistoryAsZip(

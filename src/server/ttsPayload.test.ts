@@ -126,3 +126,29 @@ test('billableChars counts text plus the style sent with each segment', () => {
   // 'hello' + 'whisper' (own style wins) + 'world' + 'warm' (falls back to global)
   assert.equal(billableChars(r.data), 5 + 7 + 5 + 4);
 });
+
+test('billableChars bills pause tags as 10 chars per second, not as their text', () => {
+  const r = validateSpeakRequest({
+    model: 'gemini-3.8-flash-tts',
+    segments: [
+      { speaker: 'A', text: 'hello [พัก 0.5 วิ] world', emotion: 'natural', customStyle: '', speed: 1, pauseAfterMs: 0 },
+    ],
+  } as never);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(billableChars(r.data), 'hello  world'.length + 5);
+});
+
+test('sanitizeTextForModel sends pause tags as [pause Xs] on 3.8 Flash TTS', () => {
+  assert.equal(
+    sanitizeTextForModel('สวัสดี [พัก 0.8 วิ] ค่ะ <breath>', 'gemini-3.8-flash-tts'),
+    'สวัสดี [pause 0.8s] ค่ะ <breath>',
+  );
+});
+
+test('sanitizeTextForModel turns pause tags into an ellipsis on models without tag support', () => {
+  const out = sanitizeTextForModel('a [พัก 1 วิ] b', 'gemini-2.5-flash-preview-tts');
+  assert.equal(out.includes('พัก'), false);
+  assert.equal(out.includes('pause'), false);
+  assert.equal(out, 'a ... b');
+});

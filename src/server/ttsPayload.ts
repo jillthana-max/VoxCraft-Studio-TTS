@@ -5,6 +5,7 @@ import {
   SUPPORTED_LANGUAGES,
 } from '../shared/catalog.ts';
 import type { GeminiTtsModelId, SpeakRequestPayload } from '../shared/types.ts';
+import { billableTextChars, toModelPauseTags } from '../shared/pauseTags.ts';
 
 export function isCustomVoiceId(voiceRef: string): boolean {
   const trimmed = voiceRef.trim();
@@ -105,11 +106,13 @@ export function supportsSpeechMetadata(model: GeminiTtsModelId): boolean {
 
 export function sanitizeTextForModel(text: string, model: GeminiTtsModelId): string {
   const info = GEMINI_TTS_MODELS.find((m) => m.id === model);
+  const withPauses = toModelPauseTags(text);
   if (info?.supportsVocalBursts) {
-    return text.trim();
+    return withPauses.trim();
   }
   // Models without native vocal burst tag support: convert tags to natural punctuation so they aren't read literally
-  return text
+  return withPauses
+    .replace(/\[pause [\d.]+s\]/g, '... ')
     .replace(/<breath>/gi, '... ')
     .replace(/<sigh>/gi, '... ')
     .replace(/<laugh>/gi, ' haha, ')
@@ -127,10 +130,10 @@ export const MAX_SPEAKER_NAME_CHARS = 40;
 const clip = (v: unknown, max: number, fallback = ''): string =>
   typeof v === 'string' ? v.slice(0, max) : fallback;
 
-/** Characters billed for a speak request: each segment's text plus the style sent with it. */
+/** Characters billed for a speak request: each segment's text (pauses at 10 chars/sec) plus the style sent with it. */
 export function billableChars(data: SpeakRequestPayload): number {
   return data.segments.reduce(
-    (acc, seg) => acc + seg.text.length + (seg.customStyle || data.globalStyle || '').length,
+    (acc, seg) => acc + billableTextChars(seg.text) + (seg.customStyle || data.globalStyle || '').length,
     0,
   );
 }

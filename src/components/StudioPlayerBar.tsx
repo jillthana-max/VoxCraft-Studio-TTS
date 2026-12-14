@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Loader2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { Captions, Download, Loader2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { isSafeStorageUrl } from '../shared/cloudHelpers';
 import type { AppLocale, HistoryRecord } from '../shared/types';
 import {
   downloadRecordMp3,
+  downloadRecordSrt,
   downloadRecordWav,
   extractWaveformPeaks,
   formatDuration,
@@ -301,6 +302,18 @@ export function StudioPlayerBar({
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">WAV</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!track}
+            onClick={() => track && downloadRecordSrt(track)}
+            aria-label={t(locale, 'downloadSrt')}
+            title={t(locale, 'downloadSrt')}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+          >
+            <Captions className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>SRT</span>
           </button>
         </div>
       </div>

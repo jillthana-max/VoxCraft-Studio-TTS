@@ -71,6 +71,14 @@ function SlipCard({ slip, onDone }: { slip: AdminSlip; onDone: () => void }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    if (!zoomed) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setZoomed(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoomed]);
 
   useEffect(() => {
     let url: string | null = null;
@@ -111,11 +119,29 @@ function SlipCard({ slip, onDone }: { slip: AdminSlip; onDone: () => void }) {
 
   return (
     <div className={`${card} grid gap-4 md:grid-cols-[220px_1fr]`}>
+      {zoomed && imgUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="รูปสลิป"
+          onClick={() => setZoomed(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <img src={imgUrl} alt="สลิป" className="max-h-full max-w-full rounded-md object-contain" />
+          <button
+            type="button"
+            onClick={() => setZoomed(false)}
+            className="absolute right-4 top-4 rounded-md bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--text-primary)]"
+          >
+            ปิด
+          </button>
+        </div>
+      )}
       <div>
         {imgUrl ? (
-          <a href={imgUrl} target="_blank" rel="noreferrer">
+          <button type="button" onClick={() => setZoomed(true)} className="block w-full cursor-zoom-in" title="กดเพื่อดูรูปใหญ่">
             <img src={imgUrl} alt="สลิป" className="max-h-80 w-full rounded-md border border-[var(--border-hairline)] object-contain" />
-          </a>
+          </button>
         ) : (
           <div className="flex h-40 items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
             กำลังโหลดรูป…
