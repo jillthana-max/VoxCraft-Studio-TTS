@@ -20,6 +20,21 @@ PROVIDER="github"
 
 step() { printf '\n==> %s\n' "$*"; }
 
+# Git Bash on Windows does not get the Cloud SDK on its PATH; look in the default install folders.
+if ! command -v gcloud >/dev/null 2>&1; then
+  for dir in \
+    "${LOCALAPPDATA:+$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)}/Google/Cloud SDK/google-cloud-sdk/bin" \
+    "/c/Program Files (x86)/Google/Cloud SDK/google-cloud-sdk/bin" \
+    "/c/Program Files/Google/Cloud SDK/google-cloud-sdk/bin"; do
+    if [[ -e "$dir/gcloud" ]]; then PATH="$dir:$PATH"; break; fi
+  done
+fi
+if ! command -v gcloud >/dev/null 2>&1; then
+  echo "gcloud not found. Install the Google Cloud SDK (winget install Google.CloudSDK) and open a new terminal." >&2
+  exit 1
+fi
+echo "Using gcloud: $(command -v gcloud) as $(gcloud config get-value account 2>/dev/null)"
+
 gcloud config set project "$PROJECT" >/dev/null
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
 RUNTIME_SA="${RUNTIME_SA_NAME}@${PROJECT}.iam.gserviceaccount.com"
