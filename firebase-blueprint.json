@@ -1,0 +1,300 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authorized owner profile metadata synced upon Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authorized user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name from Google Sign-In."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sign-in update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "StudioPreferencesDoc": {
+      "title": "StudioPreferencesDoc",
+      "description": "Cross-device studio UI preferences (theme, locale, default model/language/voice).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light", "analog"]
+        },
+        "locale": {
+          "type": "string",
+          "enum": ["th", "en"]
+        },
+        "defaultModel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "defaultLanguage": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "defaultVoiceRef": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "theme",
+        "locale",
+        "defaultModel",
+        "defaultLanguage",
+        "defaultVoiceRef",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CostLedgerDoc": {
+      "title": "CostLedgerDoc",
+      "description": "Cumulative all-time and current-month estimated Gemini API cost ledger.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalCostUsd": { "type": "number" },
+        "totalCostThb": { "type": "number" },
+        "totalCalls": { "type": "number" },
+        "cachedPreviewHits": { "type": "number" },
+        "monthKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "monthCostUsd": { "type": "number" },
+        "monthCostThb": { "type": "number" },
+        "monthCalls": { "type": "number" },
+        "lastCallModel": { "type": "string", "maxLength": 64 },
+        "lastCallAction": { "type": "string", "maxLength": 32 },
+        "lastCallUsd": { "type": "number" },
+        "lastCallThb": { "type": "number" },
+        "lastCallCached": { "type": "boolean" },
+        "lastCallAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "totalCostUsd",
+        "totalCostThb",
+        "totalCalls",
+        "cachedPreviewHits",
+        "monthKey",
+        "monthCostUsd",
+        "monthCostThb",
+        "monthCalls",
+        "lastCallModel",
+        "lastCallAction",
+        "lastCallUsd",
+        "lastCallThb",
+        "lastCallCached",
+        "lastCallAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedVoiceDoc": {
+      "title": "SavedVoiceDoc",
+      "description": "A favorited or custom/cloned voice entry synced across devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "maxLength": 120 },
+        "kind": {
+          "type": "string",
+          "enum": ["prebuilt", "cloned_id", "replicated", "designed"]
+        },
+        "voiceRef": { "type": "string", "maxLength": 160 },
+        "gender": {
+          "type": "string",
+          "enum": ["female", "male", "neutral"]
+        },
+        "pitch": { "type": "string", "maxLength": 16 },
+        "languageCode": { "type": "string", "maxLength": 32 },
+        "accent": { "type": "string", "maxLength": 64 },
+        "traitEn": { "type": "string", "maxLength": 120 },
+        "traitTh": { "type": "string", "maxLength": 120 },
+        "descriptionEn": { "type": "string", "maxLength": 400 },
+        "descriptionTh": { "type": "string", "maxLength": 400 },
+        "fromExtendedCatalog": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "name",
+        "kind",
+        "voiceRef",
+        "gender",
+        "pitch",
+        "languageCode",
+        "accent",
+        "traitEn",
+        "traitTh",
+        "descriptionEn",
+        "descriptionTh",
+        "fromExtendedCatalog",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecordingDoc": {
+      "title": "RecordingDoc",
+      "description": "Metadata for a generated audio recording stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "maxLength": 160 },
+        "textPreview": { "type": "string", "maxLength": 600 },
+        "scriptText": { "type": "string", "maxLength": 15000 },
+        "mode": {
+          "type": "string",
+          "enum": ["single", "segments", "dual"]
+        },
+        "model": { "type": "string", "maxLength": 64 },
+        "language": { "type": "string", "maxLength": 32 },
+        "voiceName": { "type": "string", "maxLength": 160 },
+        "voiceRef": { "type": "string", "maxLength": 160 },
+        "secondaryVoiceName": { "type": "string", "maxLength": 160 },
+        "secondaryVoiceRef": { "type": "string", "maxLength": 160 },
+        "ultraHuman": { "type": "boolean" },
+        "autoDirected": { "type": "boolean" },
+        "durationSec": { "type": "number" },
+        "fileSizeBytes": { "type": "number" },
+        "audioFormat": {
+          "type": "string",
+          "enum": ["mp3", "wav"]
+        },
+        "storagePath": { "type": "string", "maxLength": 260 },
+        "audioUrl": { "type": "string", "maxLength": 1024 },
+        "usageModel": { "type": "string", "maxLength": 64 },
+        "usageInputTokens": { "type": "number" },
+        "usageOutputTokens": { "type": "number" },
+        "usageCostUsd": { "type": "number" },
+        "usageCostThb": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "title",
+        "textPreview",
+        "scriptText",
+        "mode",
+        "model",
+        "language",
+        "voiceName",
+        "voiceRef",
+        "secondaryVoiceName",
+        "secondaryVoiceRef",
+        "ultraHuman",
+        "autoDirected",
+        "durationSec",
+        "fileSizeBytes",
+        "audioFormat",
+        "storagePath",
+        "audioUrl",
+        "usageModel",
+        "usageInputTokens",
+        "usageOutputTokens",
+        "usageCostUsd",
+        "usageCostThb",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private profile document restricted strictly to the verified owner UID."
+    },
+    "/users/{userId}/meta/preferences": {
+      "schema": { "$ref": "StudioPreferencesDoc" },
+      "description": "Cross-device studio preferences for the verified owner."
+    },
+    "/users/{userId}/meta/costLedger": {
+      "schema": { "$ref": "CostLedgerDoc" },
+      "description": "All-time and current-month cumulative API cost tracker."
+    },
+    "/users/{userId}/favorites/{voiceId}": {
+      "schema": { "$ref": "SavedVoiceDoc" },
+      "description": "Favorited voice entries saved by the owner."
+    },
+    "/users/{userId}/customVoices/{voiceId}": {
+      "schema": { "$ref": "SavedVoiceDoc" },
+      "description": "Imported, cloned, or designed custom Voice IDs owned by the user."
+    },
+    "/users/{userId}/recordings/{recordId}": {
+      "schema": { "$ref": "RecordingDoc" },
+      "description": "Metadata and Firebase Storage link for each generated speech recording."
+    }
+  }
+}

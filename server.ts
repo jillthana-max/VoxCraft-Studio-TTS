@@ -1,0 +1,1650 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import {
+  createSlidingWindowLimiter,
+  extractBearerToken,
+  extractBotApiKey,
+  isAuthorizedIdentity,
+  parseAllowedEmails,
+  verifyBotApiKey,
+} from './src/server/authGuard.ts';
+import {
+  handleMcpJsonRpc,
+  validateBotSpeakPayload,
+  type BotSpeakInput,
+} from './src/server/botMcp.ts';
+import {
+  clearAllBotRecords,
+  deleteBotRecord,
+  getBotArchiveSnapshot,
+  getBotAudioBuffer,
+  recordBotDirectUsage,
+  recordBotSpeechArchive,
+  resetBotUsageLedger,
+  startBotCleanupScheduler,
+} from './src/server/botArchiveStore.ts';
+import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
+import {
+  buildStyleDirective,
+  buildVoiceConfig,
+  isCustomVoiceId,
+  sanitizeTextForModel,
+  supportsSpeechMetadata,
+  validateSpeakRequest,
+} from './src/server/ttsPayload.ts';
+import {
+  ensureWavBuffer,
+  getWavDurationSeconds,
+  stitchWavClips,
+} from './src/server/wavUtils.ts';
+import {
+  formatRateLimitMessage,
+  withRateLimitRetry,
+} from './src/server/retryUtils.ts';
+import { encodeWavBytesToMp3 } from './src/utils/mp3Encoder.ts';
+import { estimateUsageCost } from './src/shared/costUtils.ts';
+import { EMOTION_PRESETS, SUPPORTED_LANGUAGES } from './src/shared/catalog.ts';
+import {
+  normalizeContexts,
+  normalizeGender,
+  normalizePitch,
+} from './src/shared/voiceFilter.ts';
+import type { DirectRequestPayload, SpeakRequestPayload, VoiceEntry } from './src/shared/types.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+
+function getFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+      return parsed.projectId;
+    }
+  } catch {
+    // Fallback to env if config file is unavailable
+  }
+  return process.env.FIREBASE_PROJECT_ID || '';
+}
+
+function getFirebaseAdminAuth() {
+  const projectId = getFirebaseProjectId();
+  const adminApp = getApps().length
+    ? getApp()
+    : initializeApp(projectId ? { projectId } : undefined);
+  return getAdminAuth(adminApp);
+}
+
+let cachedClients: { apiKey: string; ai: GoogleGenAI; ttsAi: GoogleGenAI } | null = null;
+
+function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
+  const apiKey = process.env.GEMINI_API_KEY || '';
+  if (cachedClients && cachedClients.apiKey === apiKey) {
+    return { ai: cachedClients.ai, ttsAi: cachedClients.ttsAi };
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  // speechMetadata, speechConfig, and Gemini 3.8 TTS require v1beta
+  const ttsAi = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  cachedClients = { apiKey, ai, ttsAi };
+  return { ai, ttsAi };
+}
+
+function extractApiErrorMessage(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+    return {
+      status: 403,
+      message: 'Gemini API key is missing or lacks permission. Please verify your key in Settings > Secrets.',
+    };
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    return {
+      status: 429,
+      message: formatRateLimitMessage(raw),
+    };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return {
+      status: 404,
+      message: `Requested Gemini model or voice was not found: ${raw}`,
+    };
+  }
+  return { status: 500, message: raw || 'Unexpected server error while calling Gemini API.' };
+}
+
+interface SynthesizedClipResult {
+  wav: Buffer;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+async function synthesizeSingleCall(params: {
+  model: SpeakRequestPayload['model'];
+  voiceRef: string;
+  text: string;
+  style: string;
+}): Promise<SynthesizedClipResult> {
+  const cleanText = sanitizeTextForModel(params.text, params.model);
+  const useMetadata = supportsSpeechMetadata(params.model);
+
+  const part: Record<string, unknown> = useMetadata
+    ? {
+        text: cleanText,
+        ...(params.style ? { speechMetadata: { style: params.style } } : {}),
+      }
+    : {
+        text: params.style ? `Speak in this style (${params.style}): ${cleanText}` : cleanText,
+      };
+
+  const { ttsAi } = getClients();
+  const response = await withRateLimitRetry(
+    () =>
+      ttsAi.models.generateContent({
+        model: params.model,
+        contents: [
+          {
+            role: 'user',
+            parts: [part as never],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: buildVoiceConfig(params.voiceRef) as never,
+          },
+        },
+      }),
+    { maxRetries: 2 },
+  );
+
+  const audioPart = response.candidates?.[0]?.content?.parts?.find(
+    (p) => p.inlineData?.data,
+  );
+  const base64Audio = audioPart?.inlineData?.data;
+  if (!base64Audio) {
+    throw new Error('Gemini TTS did not return audio data for this text.');
+  }
+
+  const rawBuf = Buffer.from(base64Audio, 'base64');
+  const usageMeta = response.usageMetadata;
+  return {
+    wav: ensureWavBuffer(rawBuf),
+    inputTokens: Number(usageMeta?.promptTokenCount ?? 0),
+    outputTokens: Number(usageMeta?.candidatesTokenCount ?? 0),
+  };
+}
+
+async function synthesizeDualCall(data: SpeakRequestPayload): Promise<SynthesizedClipResult> {
+  const speakerA = data.speakerAName || 'SpeakerA';
+  const speakerB = data.speakerBName || 'SpeakerB';
+  const useMetadata = supportsSpeechMetadata(data.model);
+
+  // If the chosen model doesn't support dual speaker (e.g., flash-lite-tts), fall back cleanly per-segment stitching
+  const isLiteModel = data.model === 'gemini-3.8-flash-lite-tts';
+  if (isLiteModel) {
+    const clips: Array<{ wav: Buffer; pauseAfterMs: number }> = [];
+    let totalInput = 0;
+    let totalOutput = 0;
+    for (const seg of data.segments) {
+      const voiceRef = seg.speaker === 'B' ? data.secondaryVoiceRef || 'Puck' : data.voiceRef;
+      const style = buildStyleDirective({
+        emotion: seg.emotion,
+        customStyle: seg.customStyle || data.globalStyle,
+        language: data.language,
+        speed: seg.speed || data.globalSpeed,
+        ultraHuman: data.ultraHuman,
+      });
+      const result = await synthesizeSingleCall({
+        model: data.model,
+        voiceRef,
+        text: seg.text,
+        style,
+      });
+      totalInput += result.inputTokens;
+      totalOutput += result.outputTokens;
+      clips.push({ wav: result.wav, pauseAfterMs: seg.pauseAfterMs });
+    }
+    return {
+      wav: stitchWavClips(clips).wav,
+      inputTokens: totalInput,
+      outputTokens: totalOutput,
+    };
+  }
+
+  const parts = data.segments.map((seg) => {
+    const speakerLabel = seg.speaker === 'B' ? speakerB : speakerA;
+    const cleanText = sanitizeTextForModel(seg.text, data.model);
+    const style = buildStyleDirective({
+      emotion: seg.emotion,
+      customStyle: seg.customStyle || data.globalStyle,
+      language: data.language,
+      speed: seg.speed || data.globalSpeed,
+      ultraHuman: data.ultraHuman,
+    });
+
+    if (useMetadata) {
+      return {
+        text: `${speakerLabel}: ${cleanText}`,
+        speechMetadata: {
+          speaker: speakerLabel,
+          ...(style ? { style } : {}),
+        },
+      };
+    }
+
+    return {
+      text: `${speakerLabel}: ${cleanText}`,
+    };
+  });
+
+  const { ttsAi } = getClients();
+  const response = await withRateLimitRetry(
+    () =>
+      ttsAi.models.generateContent({
+        model: data.model,
+        contents: [
+          {
+            role: 'user',
+            parts: parts as never[],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            multiSpeakerVoiceConfig: {
+              speakerVoiceConfigs: [
+                {
+                  speaker: speakerA,
+                  voiceConfig: buildVoiceConfig(data.voiceRef) as never,
+                },
+                {
+                  speaker: speakerB,
+                  voiceConfig: buildVoiceConfig(data.secondaryVoiceRef || 'Puck') as never,
+                },
+              ],
+            },
+          },
+        },
+      }),
+    { maxRetries: 2 },
+  );
+
+  const audioPart = response.candidates?.[0]?.content?.parts?.find(
+    (p) => p.inlineData?.data,
+  );
+  const base64Audio = audioPart?.inlineData?.data;
+  if (!base64Audio) {
+    throw new Error('Gemini Dual-Speaker TTS did not return audio data.');
+  }
+
+  const usageMeta = response.usageMetadata;
+  return {
+    wav: ensureWavBuffer(Buffer.from(base64Audio, 'base64')),
+    inputTokens: Number(usageMeta?.promptTokenCount ?? 0),
+    outputTokens: Number(usageMeta?.candidatesTokenCount ?? 0),
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+  app.use(express.json({ limit: '35mb' }));
+
+  // Public health check for Cloud Run container readiness (exposes no secrets)
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      authRequired: true,
+      mcpPath: '/mcp',
+    });
+  });
+
+  const generalApiLimiter = createSlidingWindowLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const paidApiLimiter = createSlidingWindowLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+  });
+  const botGeneralLimiter = createSlidingWindowLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const botPaidLimiter = createSlidingWindowLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+  });
+
+  async function synthesizeForBot(input: BotSpeakInput) {
+    if (!process.env.GEMINI_API_KEY) {
+      throw new Error('GEMINI_API_KEY is not configured on the server.');
+    }
+
+    const style = buildStyleDirective({
+      emotion: input.emotion,
+      customStyle: input.style,
+      language: input.language,
+      speed: input.speed,
+      ultraHuman: input.ultraHuman,
+    });
+
+    const resSingle = await synthesizeSingleCall({
+      model: input.model,
+      voiceRef: input.voice,
+      text: input.text,
+      style,
+    });
+
+    const durationSec = getWavDurationSeconds(resSingle.wav);
+    const usage = estimateUsageCost({
+      model: input.model,
+      action: 'generate',
+      inputTokens: resSingle.inputTokens || undefined,
+      outputTokens: resSingle.outputTokens || undefined,
+      fallbackTextLength: input.text.length,
+      fallbackDurationSec: durationSec,
+    });
+
+    let outBuffer: Buffer = resSingle.wav;
+    let mimeType = 'audio/wav';
+    let format: 'mp3' | 'wav' = 'wav';
+
+    if (input.format === 'mp3') {
+      const mp3Bytes = encodeWavBytesToMp3(new Uint8Array(resSingle.wav), 128);
+      outBuffer = Buffer.from(mp3Bytes);
+      mimeType = 'audio/mpeg';
+      format = 'mp3';
+    }
+
+    return {
+      buffer: outBuffer,
+      audioBase64: outBuffer.toString('base64'),
+      mimeType,
+      format,
+      durationSec,
+      fileSizeBytes: outBuffer.length,
+      modelUsed: input.model,
+      voiceUsed: input.voice,
+      usage,
+    };
+  }
+
+  async function runAutoDirect(input: {
+    text: string;
+    language: string;
+    mode: 'segments' | 'dual';
+    ultraHuman: boolean;
+  }) {
+    if (!process.env.GEMINI_API_KEY) {
+      throw new Error('GEMINI_API_KEY is not configured on the server.');
+    }
+
+    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === input.language);
+    const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
+    const systemInstruction = [
+      'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
+      'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
+      `Allowed emotion IDs: ${validEmotions}.`,
+      'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
+      input.ultraHuman
+        ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
+        : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
+      input.mode === 'dual'
+        ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
+        : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
+      langInfo && langInfo.code !== 'auto'
+        ? `Target language context: ${langInfo.labelEn}.`
+        : 'Keep the same language as the input text.',
+    ].join('\n');
+
+    const { ai } = getClients();
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Direct this script for expressive speech synthesis:\n\n${input.text}`,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            directorNotes: {
+              type: Type.STRING,
+              description: 'Short 1-2 sentence director summary in the same language as the script.',
+            },
+            segments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
+                  text: {
+                    type: Type.STRING,
+                    description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
+                  },
+                  emotion: {
+                    type: Type.STRING,
+                    description: `One of: ${validEmotions}`,
+                  },
+                  customStyle: {
+                    type: Type.STRING,
+                    description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
+                  },
+                  speed: {
+                    type: Type.NUMBER,
+                    description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
+                  },
+                  pauseAfterMs: {
+                    type: Type.INTEGER,
+                    description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
+                  },
+                },
+                required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
+              },
+            },
+          },
+          required: ['directorNotes', 'segments'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const segments = Array.isArray(parsed.segments)
+      ? parsed.segments
+          .map((s: Record<string, unknown>) => ({
+            speaker: (s.speaker === 'B' ? 'B' : 'A') as 'A' | 'B',
+            text: String(s.text ?? '').trim(),
+            emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
+            customStyle: String(s.customStyle ?? ''),
+            speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
+            pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
+          }))
+          .filter((s: { text: string }) => s.text.length > 0)
+      : [];
+
+    const usage = estimateUsageCost({
+      model: 'gemini-4-hydrogen',
+      action: 'direct',
+      inputTokens: response.usageMetadata?.promptTokenCount,
+      outputTokens: response.usageMetadata?.candidatesTokenCount,
+      fallbackTextLength: input.text.length,
+      fallbackDurationSec: 4,
+    });
+
+    return {
+      directorNotes: String(parsed.directorNotes ?? ''),
+      segments,
+      usage,
+    };
+  }
+
+  async function fetchProjectCustomVoices() {
+    if (!process.env.GEMINI_API_KEY) return [];
+    const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': process.env.GEMINI_API_KEY,
+        'User-Agent': 'aistudio-build',
+      },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) return [];
+    const rawVoices = Array.isArray(data?.voices) ? data.voices : [];
+    return rawVoices
+      .filter((v: Record<string, unknown>) => {
+        const id = String(v.name ?? v.id ?? '');
+        const type = String(v.type ?? v.voiceType ?? '').toLowerCase();
+        return (
+          isCustomVoiceId(id) ||
+          id.includes('voices/voice_') ||
+          type.includes('prompted') ||
+          type.includes('replicated')
+        );
+      })
+      .map((v: Record<string, unknown>) => {
+        const rawId = String(v.id ?? v.name ?? '').replace(/^voices\//, '');
+        const typeStr = String(v.type ?? v.voiceType ?? '').toLowerCase();
+        return {
+          voiceRef: rawId,
+          name: String(v.displayName ?? v.display_name ?? rawId),
+          kind: typeStr.includes('prompted') ? 'designed' : 'replicated',
+          description: String(v.description ?? ''),
+        };
+      });
+  }
+
+  // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
+  // a verified Firebase ID token in the owner allowlist OR a valid server-side BOT_API_KEY.
+  app.use('/api', async (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+
+    const isOwnerOnlyRoute =
+      req.path === '/auth/me' ||
+      req.path.startsWith('/bot/history') ||
+      req.path.startsWith('/bot/usage');
+
+    const isPaidEndpoint =
+      req.method === 'POST' &&
+      (req.path.startsWith('/tts/') ||
+        req.path === '/bot/speak' ||
+        req.path === '/voices/replicate' ||
+        req.path === '/voices/design');
+
+    // Path A: Trusted Bot API Key authentication (for external bots / automation)
+    const providedBotKey = extractBotApiKey(req.headers);
+    if (isOwnerOnlyRoute && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+      res.status(403).json({
+        code: 'OWNER_AUTH_REQUIRED',
+        error: 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.',
+      });
+      return;
+    }
+
+    if (!isOwnerOnlyRoute) {
+      if (verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+        const botKey = `bot:${req.ip || 'default'}`;
+        const generalCheck = botGeneralLimiter.check(botKey);
+        if (!generalCheck.allowed) {
+          res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+          res.status(429).json({
+            code: 'RATE_LIMITED',
+            error: `Bot rate limit exceeded. Please wait ${generalCheck.retryAfterSec}s.`,
+          });
+          return;
+        }
+        if (isPaidEndpoint) {
+          const paidCheck = botPaidLimiter.check(botKey);
+          if (!paidCheck.allowed) {
+            res.setHeader('Retry-After', String(paidCheck.retryAfterSec));
+            res.status(429).json({
+              code: 'RATE_LIMITED',
+              error: `Bot synthesis rate limit reached to protect billing. Please wait ${paidCheck.retryAfterSec}s.`,
+            });
+            return;
+          }
+        }
+        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot' };
+        next();
+        return;
+      }
+    }
+
+    // Path B: Verified Firebase Google Sign-In ID token (owner allowlist)
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Authentication required. Sign in with an authorized Google account or provide a valid X-Bot-Api-Key.',
+      });
+      return;
+    }
+
+    try {
+      const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
+      const allowedEmails = parseAllowedEmails(process.env.ALLOWED_EMAILS);
+      if (!isAuthorizedIdentity(decoded, allowedEmails)) {
+        res.status(403).json({
+          code: 'EMAIL_NOT_ALLOWED',
+          email: decoded.email || null,
+          error: 'Access denied. This studio is restricted to authorized accounts only.',
+        });
+        return;
+      }
+
+      const limiterKey = decoded.uid || decoded.email || req.ip || 'unknown';
+      const generalCheck = generalApiLimiter.check(limiterKey);
+      if (!generalCheck.allowed) {
+        res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+        res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: `Too many requests. Please wait ${generalCheck.retryAfterSec}s and try again.`,
+        });
+        return;
+      }
+
+      if (isPaidEndpoint) {
+        const paidCheck = paidApiLimiter.check(limiterKey);
+        if (!paidCheck.allowed) {
+          res.setHeader('Retry-After', String(paidCheck.retryAfterSec));
+          res.status(429).json({
+            code: 'RATE_LIMITED',
+            error: `Synthesis rate limit reached to protect your billing. Please wait ${paidCheck.retryAfterSec}s.`,
+          });
+          return;
+        }
+      }
+
+      res.locals.authUser = {
+        uid: decoded.uid,
+        email: decoded.email || '',
+        actor: 'user',
+      };
+      next();
+    } catch {
+      res.status(401).json({
+        code: 'INVALID_TOKEN',
+        error: 'Session expired or invalid credentials.',
+      });
+    }
+  });
+
+  // Verified session check endpoint
+  app.get('/api/auth/me', (_req, res) => {
+    const authUser = res.locals.authUser as { uid: string; email: string } | undefined;
+    res.json({
+      authorized: true,
+      uid: authUser?.uid ?? '',
+      email: authUser?.email ?? '',
+    });
+  });
+
+  // 0. Simplified Bot REST API Endpoint (supports JSON base64 or raw MP3/WAV binary)
+  app.post('/api/bot/speak', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const validated = validateBotSpeakPayload(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    try {
+      const result = await synthesizeForBot(validated.data);
+      let archiveId = '';
+      try {
+        const archived = await recordBotSpeechArchive({
+          text: validated.data.text,
+          voiceUsed: result.voiceUsed,
+          modelUsed: result.modelUsed,
+          language: validated.data.language,
+          emotion: validated.data.emotion,
+          style: validated.data.style,
+          format: result.format,
+          mimeType: result.mimeType,
+          durationSec: result.durationSec,
+          buffer: result.buffer,
+          source: 'api',
+          usage: result.usage,
+        });
+        archiveId = archived.id;
+      } catch {
+        // Archiving must never block bot speech delivery
+      }
+
+      if (validated.data.responseType === 'audio') {
+        res.setHeader('Content-Type', result.mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="speech.${result.format}"`);
+        res.setHeader('X-Audio-Duration-Sec', result.durationSec.toFixed(2));
+        res.setHeader('X-Estimated-Cost-Usd', result.usage.estimatedCostUsd.toFixed(6));
+        if (archiveId) res.setHeader('X-Archive-Id', archiveId);
+        res.send(result.buffer);
+        return;
+      }
+
+      res.json({
+        archiveId: archiveId || undefined,
+        audioBase64: result.audioBase64,
+        mimeType: result.mimeType,
+        format: result.format,
+        durationSec: result.durationSec,
+        fileSizeBytes: result.fileSizeBytes,
+        modelUsed: result.modelUsed,
+        voiceUsed: result.voiceUsed,
+        usage: result.usage,
+      });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 0a. Owner-Only Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
+  app.get('/api/bot/history', async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string } | undefined;
+    if (authUser?.actor !== 'user') {
+      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+      return;
+    }
+    try {
+      const forceCleanup = req.query.cleanup === '1' || req.query.cleanup === 'true';
+      const snapshot = await getBotArchiveSnapshot({ forceCleanup });
+      res.json(snapshot);
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/bot/history/:id/audio', async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string } | undefined;
+    if (authUser?.actor !== 'user') {
+      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+      return;
+    }
+    const id = req.params.id;
+    if (!isSafeBotRecordId(id)) {
+      res.status(400).json({ error: 'Invalid bot recording ID.' });
+      return;
+    }
+    try {
+      const audio = await getBotAudioBuffer(id);
+      if (!audio) {
+        res.status(404).json({ error: 'Bot audio file not found or already expired.' });
+        return;
+      }
+      const isDownload = req.query.download === '1' || req.query.download === 'true';
+      res.setHeader('Content-Type', audio.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader(
+        'Content-Disposition',
+        `${isDownload ? 'attachment' : 'inline'}; filename="${audio.filename}"`,
+      );
+      res.send(audio.buffer);
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.delete('/api/bot/history/:id', async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string } | undefined;
+    if (authUser?.actor !== 'user') {
+      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+      return;
+    }
+    const id = req.params.id;
+    if (!isSafeBotRecordId(id)) {
+      res.status(400).json({ error: 'Invalid bot recording ID.' });
+      return;
+    }
+    try {
+      const deleted = await deleteBotRecord(id);
+      res.json({ deleted, id });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.delete('/api/bot/history', async (_req, res) => {
+    const authUser = res.locals.authUser as { actor?: string } | undefined;
+    if (authUser?.actor !== 'user') {
+      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+      return;
+    }
+    try {
+      const deletedCount = await clearAllBotRecords();
+      res.json({ deletedCount });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/bot/usage/reset', async (_req, res) => {
+    const authUser = res.locals.authUser as { actor?: string } | undefined;
+    if (authUser?.actor !== 'user') {
+      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+      return;
+    }
+    try {
+      const usage = await resetBotUsageLedger();
+      res.json({ usage });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 0b. Streamable HTTP MCP Server Endpoint for OpenBot & MCP-compatible AI agents
+  app.get('/mcp', (_req, res) => {
+    res.setHeader('Allow', 'POST, DELETE');
+    res.status(405).json({ error: 'Method Not Allowed. Use POST for Streamable HTTP MCP requests.' });
+  });
+
+  app.delete('/mcp', (req, res) => {
+    const providedBotKey = extractBotApiKey(req.headers);
+    if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+      res.status(401).json({ error: 'Unauthorized. Provide a valid X-Bot-Api-Key header.' });
+      return;
+    }
+    res.status(204).end();
+  });
+
+  app.post('/mcp', async (req, res) => {
+    const providedBotKey = extractBotApiKey(req.headers);
+    if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32001,
+          message: 'Unauthorized. Provide a valid X-Bot-Api-Key or Authorization: Bearer <BOT_API_KEY> header.',
+        },
+      });
+      return;
+    }
+
+    const botKey = `mcp:${req.ip || 'default'}`;
+    const generalCheck = botGeneralLimiter.check(botKey);
+    if (!generalCheck.allowed) {
+      res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+      res.status(429).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32029,
+          message: `Rate limit exceeded. Retry after ${generalCheck.retryAfterSec}s.`,
+        },
+      });
+      return;
+    }
+
+    const result = await handleMcpJsonRpc(req.body, {
+      generateSpeech: async (input) => {
+        const paidCheck = botPaidLimiter.check(botKey);
+        if (!paidCheck.allowed) {
+          throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
+        }
+        const generated = await synthesizeForBot(input);
+        try {
+          await recordBotSpeechArchive({
+            text: input.text,
+            voiceUsed: generated.voiceUsed,
+            modelUsed: generated.modelUsed,
+            language: input.language,
+            emotion: input.emotion,
+            style: input.style,
+            format: generated.format,
+            mimeType: generated.mimeType,
+            durationSec: generated.durationSec,
+            buffer: generated.buffer,
+            source: 'mcp',
+            usage: generated.usage,
+          });
+        } catch {
+          // Never fail MCP speech response if archiving encounters a transient error
+        }
+        return {
+          audioBase64: generated.audioBase64,
+          mimeType: generated.mimeType,
+          format: generated.format,
+          durationSec: generated.durationSec,
+          fileSizeBytes: generated.fileSizeBytes,
+          modelUsed: generated.modelUsed,
+          voiceUsed: generated.voiceUsed,
+          usage: generated.usage,
+        };
+      },
+      autoDirectScript: async (input) => {
+        const paidCheck = botPaidLimiter.check(botKey);
+        if (!paidCheck.allowed) {
+          throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
+        }
+        const directed = await runAutoDirect(input);
+        try {
+          await recordBotDirectUsage({ source: 'mcp', usage: directed.usage });
+        } catch {
+          // Ignore archive telemetry errors
+        }
+        return directed;
+      },
+      listCustomVoices: () => fetchProjectCustomVoices(),
+    });
+
+    if (result.status === 202 || result.body === null) {
+      res.status(202).end();
+      return;
+    }
+    res.status(result.status).json(result.body);
+  });
+
+  // 1. Speech Generation Endpoint
+  app.post('/api/tts/speak', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const validated = validateSpeakRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const data = validated.data;
+
+    try {
+      let finalWav: Buffer;
+      let durationSec: number;
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      const totalChars = data.segments.reduce((acc, seg) => acc + seg.text.length, 0);
+
+      if (data.mode === 'dual') {
+        const resDual = await synthesizeDualCall(data);
+        finalWav = resDual.wav;
+        totalInputTokens = resDual.inputTokens;
+        totalOutputTokens = resDual.outputTokens;
+        durationSec = getWavDurationSeconds(finalWav);
+      } else if (data.segments.length === 1) {
+        const seg = data.segments[0];
+        const style = buildStyleDirective({
+          emotion: seg.emotion,
+          customStyle: seg.customStyle || data.globalStyle,
+          language: data.language,
+          speed: seg.speed || data.globalSpeed,
+          ultraHuman: data.ultraHuman,
+        });
+        const resSingle = await synthesizeSingleCall({
+          model: data.model,
+          voiceRef: data.voiceRef,
+          text: seg.text,
+          style,
+        });
+        finalWav = resSingle.wav;
+        totalInputTokens = resSingle.inputTokens;
+        totalOutputTokens = resSingle.outputTokens;
+        durationSec = getWavDurationSeconds(finalWav);
+      } else {
+        // Multi-segment timeline: synthesize each segment with its individual emotion/speed and stitch with exact pause padding
+        const clips: Array<{ wav: Buffer; pauseAfterMs: number }> = [];
+        for (const seg of data.segments) {
+          const style = buildStyleDirective({
+            emotion: seg.emotion,
+            customStyle: seg.customStyle || data.globalStyle,
+            language: data.language,
+            speed: seg.speed || data.globalSpeed,
+            ultraHuman: data.ultraHuman,
+          });
+          const resSeg = await synthesizeSingleCall({
+            model: data.model,
+            voiceRef: data.voiceRef,
+            text: seg.text,
+            style,
+          });
+          totalInputTokens += resSeg.inputTokens;
+          totalOutputTokens += resSeg.outputTokens;
+          clips.push({ wav: resSeg.wav, pauseAfterMs: seg.pauseAfterMs });
+        }
+        const stitched = stitchWavClips(clips);
+        finalWav = stitched.wav;
+        durationSec = stitched.durationSec;
+      }
+
+      const usage = estimateUsageCost({
+        model: data.model,
+        action: 'generate',
+        inputTokens: totalInputTokens || undefined,
+        outputTokens: totalOutputTokens || undefined,
+        fallbackTextLength: totalChars,
+        fallbackDurationSec: durationSec,
+      });
+
+      res.json({
+        audioBase64: finalWav.toString('base64'),
+        mimeType: 'audio/wav',
+        durationSec,
+        fileSizeBytes: finalWav.length,
+        modelUsed: data.model,
+        usage,
+      });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 2. Auto-Context Emotion & Ultra-Human Script Director
+  app.post('/api/tts/direct', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = req.body as Partial<DirectRequestPayload>;
+    const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Please provide text to analyze and direct.' });
+      return;
+    }
+
+    const languageCode = body.language || 'auto';
+    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === languageCode);
+    const mode = body.mode === 'dual' ? 'dual' : 'segments';
+    const ultraHuman = Boolean(body.ultraHuman);
+    const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
+
+    try {
+      const systemInstruction = [
+        'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
+        'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
+        `Allowed emotion IDs: ${validEmotions}.`,
+        'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
+        ultraHuman
+          ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
+          : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
+        mode === 'dual'
+          ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
+          : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
+        langInfo && langInfo.code !== 'auto'
+          ? `Target language context: ${langInfo.labelEn}.`
+          : 'Keep the same language as the input text.',
+      ].join('\n');
+
+      const { ai } = getClients();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Direct this script for expressive speech synthesis:\n\n${rawText}`,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              directorNotes: {
+                type: Type.STRING,
+                description: 'Short 1-2 sentence director summary in the same language as the script.',
+              },
+              segments: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
+                    text: {
+                      type: Type.STRING,
+                      description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
+                    },
+                    emotion: {
+                      type: Type.STRING,
+                      description: `One of: ${validEmotions}`,
+                    },
+                    customStyle: {
+                      type: Type.STRING,
+                      description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
+                    },
+                    speed: {
+                      type: Type.NUMBER,
+                      description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
+                    },
+                    pauseAfterMs: {
+                      type: Type.INTEGER,
+                      description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
+                    },
+                  },
+                  required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
+                },
+              },
+            },
+            required: ['directorNotes', 'segments'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const segments = Array.isArray(parsed.segments)
+        ? parsed.segments.map((s: Record<string, unknown>) => ({
+            speaker: s.speaker === 'B' ? 'B' : 'A',
+            text: String(s.text ?? '').trim(),
+            emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
+            customStyle: String(s.customStyle ?? ''),
+            speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
+            pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
+          }))
+        : [];
+
+      const directUsage = estimateUsageCost({
+        model: 'gemini-4-hydrogen',
+        action: 'direct',
+        inputTokens: response.usageMetadata?.promptTokenCount,
+        outputTokens: response.usageMetadata?.candidatesTokenCount,
+        fallbackTextLength: rawText.length,
+        fallbackDurationSec: 4,
+      });
+
+      res.json({
+        directorNotes: String(parsed.directorNotes ?? ''),
+        segments: segments.filter((s: { text: string }) => s.text.length > 0),
+        usage: directUsage,
+      });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3. Microphone Audio Transcription via gemini-3.5-transcribe (requires v1beta)
+  app.post('/api/tts/transcribe', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const { audioBase64, mimeType, language } = req.body ?? {};
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      res.status(400).json({ error: 'Audio recording data is required.' });
+      return;
+    }
+
+    const cleanMime =
+      typeof mimeType === 'string' && mimeType.trim()
+        ? mimeType.split(';')[0].trim()
+        : 'audio/webm';
+
+    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+    const prompt =
+      langInfo && langInfo.code !== 'auto'
+        ? `Transcribe this audio accurately in ${langInfo.labelEn}. Return only the spoken text without timestamps or extra commentary.`
+        : 'Transcribe this audio accurately in the exact spoken language. Return only the spoken text without timestamps or extra commentary.';
+
+    try {
+      const { ttsAi } = getClients();
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: cleanMime,
+                data: audioBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+      });
+
+      const transcribeText = (response.text ?? '').trim();
+      const transcribeUsage = estimateUsageCost({
+        model: 'gemini-3.5-transcribe',
+        action: 'transcribe',
+        inputTokens: response.usageMetadata?.promptTokenCount,
+        outputTokens: response.usageMetadata?.candidatesTokenCount,
+        fallbackTextLength: Math.max(20, transcribeText.length * 2),
+        fallbackDurationSec: 3,
+      });
+
+      res.json({ text: transcribeText, usage: transcribeUsage });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 4. Gemini Voices API (v1beta) — List project custom/cloned voices
+  app.get('/api/voices', async (_req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    try {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': process.env.GEMINI_API_KEY,
+          'User-Agent': 'aistudio-build',
+        },
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = data?.error?.message || `Voices API returned HTTP ${resp.status}`;
+        res.status(resp.status).json({ error: errMsg });
+        return;
+      }
+
+      const rawVoices = Array.isArray(data?.voices) ? data.voices : [];
+      const customVoices = rawVoices
+        .filter((v: Record<string, unknown>) => {
+          const id = String(v.name ?? v.id ?? '');
+          const type = String(v.type ?? v.voiceType ?? '').toLowerCase();
+          return (
+            isCustomVoiceId(id) ||
+            id.includes('voices/voice_') ||
+            type.includes('prompted') ||
+            type.includes('replicated')
+          );
+        })
+        .map((v: Record<string, unknown>) => {
+          const rawId = String(v.id ?? v.name ?? '').replace(/^voices\//, '');
+          const typeStr = String(v.type ?? v.voiceType ?? '').toLowerCase();
+          return {
+            voiceRef: rawId,
+            name: String(v.displayName ?? v.display_name ?? rawId),
+            kind: typeStr.includes('prompted') ? 'designed' : 'replicated',
+            description: String(v.description ?? ''),
+          };
+        });
+
+      res.json({ voices: customVoices, rawCount: rawVoices.length });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 4b. Gemini Voices API (v1beta) — Server-side filtered 2,000+ prebuilt catalog
+  app.get('/api/voices/catalog', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.json({
+        voices: [],
+        nextPageToken: null,
+        source: 'classic',
+        fallback: true,
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const genderParam = typeof req.query.gender === 'string' ? req.query.gender.trim().toLowerCase() : '';
+    const langParam = typeof req.query.language_code === 'string' ? req.query.language_code.trim() : '';
+    const pitchParam = typeof req.query.pitch === 'string' ? req.query.pitch.trim().toLowerCase() : '';
+    const contextParam = typeof req.query.context === 'string' ? req.query.context.trim() : '';
+    const searchParam = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const pageToken = typeof req.query.page_token === 'string' ? req.query.page_token.trim() : '';
+    const parsedPageSize = Number(req.query.page_size);
+    const pageSize = Number.isFinite(parsedPageSize)
+      ? Math.max(1, Math.min(50, Math.round(parsedPageSize)))
+      : 20;
+
+    // Map studio use-cases to official Gemini v1beta Voices API `context` categories
+    const API_CONTEXT_MAP: Record<string, { apiContext: string; hintSearch?: string }> = {
+      Conversational: { apiContext: 'Conversational / Edu' },
+      Education: { apiContext: 'Conversational / Edu', hintSearch: 'Tutor' },
+      Podcast: { apiContext: 'Content & Media', hintSearch: 'Podcast' },
+      Audiobook: { apiContext: 'Content & Media', hintSearch: 'Narrator' },
+      News: { apiContext: 'Content & Media', hintSearch: 'News' },
+      Commercial: { apiContext: 'Growth & Marketing' },
+      Gaming: { apiContext: 'Entertainment & Gaming' },
+      Meditation: { apiContext: 'Wellness & Culture' },
+    };
+
+    const params = new URLSearchParams();
+    params.set('type', 'prebuilt');
+    params.set('page_size', String(pageSize));
+    if (genderParam && genderParam !== 'all') params.append('gender', genderParam);
+    if (langParam && langParam !== 'all') params.append('language_code', langParam);
+    if (pitchParam && pitchParam !== 'all') params.append('pitch', pitchParam);
+
+    const mappedCtx = contextParam && contextParam !== 'all' ? API_CONTEXT_MAP[contextParam] : undefined;
+    if (mappedCtx) {
+      params.append('context', mappedCtx.apiContext);
+      if (!searchParam && mappedCtx.hintSearch) {
+        params.set('search', mappedCtx.hintSearch);
+      }
+    }
+    if (searchParam) params.set('search', searchParam);
+    if (pageToken) params.set('page_token', pageToken);
+
+    try {
+      const fetchVoicesPage = async (queryParams: URLSearchParams) => {
+        const url = `https://generativelanguage.googleapis.com/v1beta/voices?${queryParams.toString()}`;
+        const r = await fetch(url, {
+          method: 'GET',
+          headers: {
+            'x-goog-api-key': process.env.GEMINI_API_KEY!,
+            'User-Agent': 'aistudio-build',
+          },
+        });
+        const json = await r.json().catch(() => ({}));
+        return { ok: r.ok, status: r.status, data: json };
+      };
+
+      let result = await fetchVoicesPage(params);
+
+      // If narrowed by hintSearch (e.g. Podcast/News + specific language) yielded 0, broaden to the parent API context
+      if (
+        result.ok &&
+        (!Array.isArray(result.data?.voices) || result.data.voices.length === 0) &&
+        mappedCtx?.hintSearch &&
+        !searchParam &&
+        !pageToken
+      ) {
+        params.delete('search');
+        result = await fetchVoicesPage(params);
+      }
+
+      if (!result.ok) {
+        const errMsg = result.data?.error?.message || `Voices catalog API returned HTTP ${result.status}`;
+        res.json({
+          voices: [],
+          nextPageToken: null,
+          source: 'classic',
+          fallback: true,
+          error: errMsg,
+        });
+        return;
+      }
+
+      const data = result.data;
+      const rawVoices = Array.isArray(data?.voices) ? data.voices : [];
+      const pitchLabelTh: Record<'low' | 'medium' | 'high', string> = {
+        low: 'โทนต่ำ',
+        medium: 'โทนกลาง',
+        high: 'โทนสูง',
+      };
+      const pitchLabelEn: Record<'low' | 'medium' | 'high', string> = {
+        low: 'Low pitch',
+        medium: 'Medium pitch',
+        high: 'High pitch',
+      };
+
+      const mapped: VoiceEntry[] = rawVoices
+        .map((v: Record<string, unknown>): VoiceEntry | null => {
+          const rawId = String(v.id ?? v.name ?? '').replace(/^voices\//, '').trim();
+          if (!rawId) return null;
+
+          const displayName = String(v.display_name ?? v.displayName ?? rawId).trim() || rawId;
+          const normalizedGender = normalizeGender(v.gender);
+          const gender =
+            normalizedGender !== 'neutral'
+              ? normalizedGender
+              : genderParam === 'female' || genderParam === 'male'
+                ? genderParam
+                : 'neutral';
+          const pitch =
+            normalizePitch(v.pitch) ??
+            (pitchParam === 'low' || pitchParam === 'medium' || pitchParam === 'high'
+              ? pitchParam
+              : undefined);
+          const rawLang =
+            v.language_code ??
+            v.languageCode ??
+            (Array.isArray(v.language_codes) ? v.language_codes[0] : undefined) ??
+            (Array.isArray(v.languageCodes) ? v.languageCodes[0] : undefined);
+          const languageCode = String(
+            rawLang ?? (langParam && langParam !== 'all' ? langParam : 'multilingual'),
+          );
+          const accent = typeof v.accent === 'string' && v.accent.trim() ? v.accent.trim() : undefined;
+          const persona = typeof v.persona === 'string' && v.persona.trim() ? v.persona.trim() : undefined;
+          const rawContextText = [
+            v.context,
+            v.contexts,
+            persona,
+            v.use_cases,
+            v.useCases,
+          ].flat();
+          const parsedContexts = normalizeContexts(rawContextText);
+          if (
+            contextParam &&
+            contextParam !== 'all' &&
+            !parsedContexts.includes(contextParam as never)
+          ) {
+            parsedContexts.unshift(contextParam as never);
+          }
+          const desc = String(v.description ?? '').trim();
+
+          const shortPersona = persona ? persona.split('/')[0].trim() : undefined;
+          const traitPartsEn = [accent, shortPersona ?? (pitch ? pitchLabelEn[pitch] : undefined)].filter(
+            Boolean,
+          );
+          const traitPartsTh = [accent, shortPersona ?? (pitch ? pitchLabelTh[pitch] : undefined)].filter(
+            Boolean,
+          );
+
+          return {
+            id: `ext-${rawId}`,
+            name: displayName,
+            kind: 'prebuilt',
+            voiceRef: rawId,
+            gender,
+            pitch,
+            languageCode,
+            accent,
+            contexts: parsedContexts,
+            fromExtendedCatalog: true,
+            traitEn: traitPartsEn.join(' · ') || 'Gemini Catalog',
+            traitTh: traitPartsTh.join(' · ') || 'คลังเสียง Gemini',
+            descriptionEn:
+              desc ||
+              `Gemini 3.8 prebuilt voice (${languageCode}${accent ? `, ${accent}` : ''}).`,
+            descriptionTh:
+              desc ||
+              `เสียงจากคลัง Gemini 3.8 (${languageCode}${accent ? `, ${accent}` : ''})`,
+          };
+        })
+        .filter((v: VoiceEntry | null): v is VoiceEntry => v !== null);
+
+      const nextToken =
+        typeof data?.nextPageToken === 'string' && data.nextPageToken
+          ? data.nextPageToken
+          : typeof data?.next_page_token === 'string' && data.next_page_token
+            ? data.next_page_token
+            : null;
+
+      res.json({
+        voices: mapped,
+        nextPageToken: nextToken,
+        source: 'api',
+        fallback: false,
+      });
+    } catch (err) {
+      const { message } = extractApiErrorMessage(err);
+      res.json({
+        voices: [],
+        nextPageToken: null,
+        source: 'classic',
+        fallback: true,
+        error: message,
+      });
+    }
+  });
+
+  // 5. Gemini Voices API (v1beta) — Replicate (Clone) a Voice with source_audio + consent_audio
+  app.post('/api/voices/replicate', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const { displayName, sourceAudioBase64, sourceMimeType, consentAudioBase64, consentMimeType, store = true } =
+      req.body ?? {};
+
+    if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
+      res.status(400).json({ error: 'Voice display name is required.' });
+      return;
+    }
+    if (!sourceAudioBase64 || !consentAudioBase64) {
+      res.status(400).json({
+        error: 'Both reference voice sample audio and spoken consent verification audio are required.',
+      });
+      return;
+    }
+
+    try {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+      const payload = {
+        store: Boolean(store),
+        voice: {
+          model: 'gemini-3.8-flash-tts',
+          type: 'replicated',
+          display_name: displayName.trim(),
+          source_audio: {
+            inline: {
+              mime_type: sourceMimeType || 'audio/wav',
+              data: sourceAudioBase64,
+            },
+          },
+          consent_audio: {
+            inline: {
+              mime_type: consentMimeType || 'audio/wav',
+              data: consentAudioBase64,
+            },
+          },
+        },
+      };
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': process.env.GEMINI_API_KEY,
+          'User-Agent': 'aistudio-build',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = data?.error?.message || `Voice replication failed (HTTP ${resp.status})`;
+        res.status(resp.status).json({ error: errMsg });
+        return;
+      }
+
+      const voiceRef = String(
+        data.id ??
+          data.voice_key ??
+          data.voiceKey ??
+          data.voice?.id ??
+          data.voice?.voice_key ??
+          data.name ??
+          '',
+      ).replace(/^voices\//, '');
+      res.json({
+        voiceRef,
+        displayName: String(
+          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
+        ),
+        kind: 'replicated',
+      });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 6. Gemini Voices API (v1beta) — Prompted Voice Design
+  app.post('/api/voices/design', async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const { displayName, prompt, sampleText, store = true } = req.body ?? {};
+    if (!displayName?.trim() || !prompt?.trim()) {
+      res.status(400).json({ error: 'Both voice name and voice description prompt are required.' });
+      return;
+    }
+
+    try {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+      const payload = {
+        store: Boolean(store),
+        voice: {
+          model: 'gemini-3.8-flash-tts',
+          type: 'prompted',
+          display_name: displayName.trim(),
+          prompt: prompt.trim(),
+          ...(sampleText?.trim() ? { sample_text: sampleText.trim() } : {}),
+        },
+      };
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': process.env.GEMINI_API_KEY,
+          'User-Agent': 'aistudio-build',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = data?.error?.message || `Voice design failed (HTTP ${resp.status})`;
+        res.status(resp.status).json({ error: errMsg });
+        return;
+      }
+
+      const voiceRef = String(
+        data.id ??
+          data.voice_key ??
+          data.voiceKey ??
+          data.voice?.id ??
+          data.voice?.voice_key ??
+          data.name ??
+          '',
+      ).replace(/^voices\//, '');
+      res.json({
+        voiceRef,
+        displayName: String(
+          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
+        ),
+        kind: 'designed',
+      });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Mount Vite middleware in dev or serve built assets in production
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  startBotCleanupScheduler();
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`VoxCraft Studio server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

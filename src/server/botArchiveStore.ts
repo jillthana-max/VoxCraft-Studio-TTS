@@ -1,0 +1,576 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
+import {
+  BOT_RETENTION_DAYS,
+  BOT_RETENTION_MS,
+  applyBotUsageToLedger,
+  buildBotDownloadFilename,
+  buildBotRecordTitle,
+  createEmptyBotUsageLedger,
+  isBotRecordExpired,
+  isSafeBotRecordId,
+  normalizeBotUsageLedger,
+  type BotHistoryRecord,
+  type BotHistoryResponse,
+  type BotUsageLedger,
+} from './botArchiveUtils.ts';
+import type { UsageCostSummary } from '../shared/types.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const BOT_SUMMARY_DOC_PATH = 'botArchive/summary';
+const BOT_RECORDS_COLLECTION_PATH = 'botArchive/summary/records';
+const MAX_STORED_AUDIO_BYTES = 24 * 1024 * 1024;
+const MAX_MEMORY_RECORDS = 50;
+const MAX_MEMORY_TOTAL_BYTES = 80 * 1024 * 1024;
+const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const WRITE_CLEANUP_THROTTLE_MS = 60 * 60 * 1000;
+const READ_CLEANUP_THROTTLE_MS = 15 * 60 * 1000;
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+}
+
+interface MemoryBotItem {
+  record: BotHistoryRecord;
+  buffer: Buffer | null;
+}
+
+let cachedConfig: FirebaseAppletConfig | null = null;
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  if (cachedConfig) return cachedConfig;
+  try {
+    const cfgPath = path.resolve(__dirname, '..', '..', 'firebase-applet-config.json');
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw) as FirebaseAppletConfig;
+    if (
+      parsed.projectId &&
+      parsed.projectId !== 'remixed-project-id' &&
+      parsed.firestoreDatabaseId !== 'remixed-firestore-database-id'
+    ) {
+      cachedConfig = parsed;
+      return parsed;
+    }
+  } catch {
+    // Ignore missing config in isolated tests
+  }
+  cachedConfig = {
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || '',
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
+  };
+  return cachedConfig;
+}
+
+function getAdminServices(): {
+  db: Firestore;
+  bucket: ReturnType<ReturnType<typeof getStorage>['bucket']> | null;
+} | null {
+  const cfg = loadFirebaseAppletConfig();
+  if (!cfg.projectId) return null;
+
+  const adminApp = getApps().length
+    ? getApp()
+    : initializeApp({
+        projectId: cfg.projectId,
+        ...(cfg.storageBucket ? { storageBucket: cfg.storageBucket } : {}),
+      });
+
+  const db =
+    cfg.firestoreDatabaseId && cfg.firestoreDatabaseId !== '(default)'
+      ? getFirestore(adminApp, cfg.firestoreDatabaseId)
+      : getFirestore(adminApp);
+
+  const bucket = cfg.storageBucket ? getStorage(adminApp).bucket(cfg.storageBucket) : null;
+  return { db, bucket };
+}
+
+// Resilient in-memory fallback used automatically if preview IAM is not yet granted
+let memoryLedger: BotUsageLedger = createEmptyBotUsageLedger();
+const memoryItems = new Map<string, MemoryBotItem>();
+let lastCleanupAtMs = 0;
+let lastPurgedCount = 0;
+let cleanupTimerStarted = false;
+
+function evictMemoryOverflow() {
+  // Always drop expired records first
+  const now = Date.now();
+  for (const [id, item] of memoryItems.entries()) {
+    if (isBotRecordExpired(item.record.createdAtMs, now)) {
+      memoryItems.delete(id);
+    }
+  }
+
+  // Enforce count and byte caps (oldest first)
+  const ordered = Array.from(memoryItems.values()).sort(
+    (a, b) => a.record.createdAtMs - b.record.createdAtMs,
+  );
+  let totalBytes = ordered.reduce((sum, item) => sum + (item.buffer?.length ?? 0), 0);
+  while (
+    ordered.length > MAX_MEMORY_RECORDS ||
+    (totalBytes > MAX_MEMORY_TOTAL_BYTES && ordered.length > 1)
+  ) {
+    const oldest = ordered.shift();
+    if (!oldest) break;
+    totalBytes -= oldest.buffer?.length ?? 0;
+    memoryItems.delete(oldest.record.id);
+  }
+}
+
+function deserializeFirestoreRecord(id: string, data: Record<string, unknown>): BotHistoryRecord | null {
+  if (!isSafeBotRecordId(id)) return null;
+  const createdAtMs = Number(data.createdAtMs) || 0;
+  const expiresAtMs = Number(data.expiresAtMs) || createdAtMs + BOT_RETENTION_MS;
+  const format = data.format === 'wav' ? 'wav' : 'mp3';
+  const rawUsage = (data.usage as Record<string, unknown>) || {};
+  const usage: UsageCostSummary = {
+    model: String(rawUsage.model ?? data.modelUsed ?? ''),
+    action: (rawUsage.action === 'direct' ? 'direct' : 'generate') as UsageCostSummary['action'],
+    inputTokens: Math.max(0, Number(rawUsage.inputTokens) || 0),
+    outputTokens: Math.max(0, Number(rawUsage.outputTokens) || 0),
+    estimatedCostUsd: Math.max(0, Number(rawUsage.estimatedCostUsd) || 0),
+    estimatedCostThb: Math.max(0, Number(rawUsage.estimatedCostThb) || 0),
+    timestamp: Number(rawUsage.timestamp) || createdAtMs,
+  };
+
+  return {
+    id,
+    title: String(data.title ?? 'Bot Audio'),
+    text: String(data.text ?? ''),
+    textPreview: String(data.textPreview ?? ''),
+    voiceUsed: String(data.voiceUsed ?? 'Kore'),
+    modelUsed: String(data.modelUsed ?? 'gemini-3.8-flash-tts'),
+    language: String(data.language ?? 'auto'),
+    emotion: String(data.emotion ?? 'natural'),
+    style: String(data.style ?? ''),
+    format,
+    mimeType: String(data.mimeType ?? (format === 'wav' ? 'audio/wav' : 'audio/mpeg')),
+    durationSec: Math.max(0, Number(data.durationSec) || 0),
+    fileSizeBytes: Math.max(0, Number(data.fileSizeBytes) || 0),
+    storagePath: String(data.storagePath ?? `bot-audio/${id}.${format}`),
+    source: data.source === 'api' ? 'api' : 'mcp',
+    usage,
+    createdAtMs,
+    expiresAtMs,
+    hasAudio: Boolean(data.hasAudio ?? true),
+  };
+}
+
+export async function purgeExpiredBotRecords(options?: { force?: boolean; minIntervalMs?: number }): Promise<number> {
+  const now = Date.now();
+  const minInterval = options?.minIntervalMs ?? READ_CLEANUP_THROTTLE_MS;
+  if (!options?.force && now - lastCleanupAtMs < minInterval) {
+    return 0;
+  }
+  lastCleanupAtMs = now;
+
+  let purged = 0;
+
+  // 1. Clean memory fallback
+  for (const [id, item] of memoryItems.entries()) {
+    if (isBotRecordExpired(item.record.createdAtMs, now)) {
+      memoryItems.delete(id);
+      purged += 1;
+    }
+  }
+
+  // 2. Clean Cloud Firestore + Firebase Storage
+  try {
+    const services = getAdminServices();
+    if (services) {
+      const expiredSnap = await services.db
+        .collection(BOT_RECORDS_COLLECTION_PATH)
+        .where('expiresAtMs', '<=', now)
+        .limit(100)
+        .get();
+
+      for (const docSnap of expiredSnap.docs) {
+        const data = docSnap.data() as Record<string, unknown>;
+        const storagePath = typeof data.storagePath === 'string' ? data.storagePath : '';
+        if (services.bucket && storagePath.startsWith('bot-audio/')) {
+          try {
+            await services.bucket.file(storagePath).delete({ ignoreNotFound: true });
+          } catch {
+            // Continue deleting metadata even if object was already removed
+          }
+        }
+        try {
+          await docSnap.ref.delete();
+          purged += 1;
+        } catch {
+          // Ignore individual deletion failure
+        }
+      }
+    }
+  } catch {
+    // Cloud Admin IAM may not be enabled in preview; memory cleanup already succeeded
+  }
+
+  if (purged > 0) {
+    lastPurgedCount = purged;
+  }
+  return purged;
+}
+
+export function startBotCleanupScheduler(): void {
+  if (cleanupTimerStarted) return;
+  cleanupTimerStarted = true;
+  const timer = setInterval(() => {
+    void purgeExpiredBotRecords({ force: true }).catch(() => {});
+  }, CLEANUP_INTERVAL_MS);
+  timer.unref();
+}
+
+export async function recordBotSpeechArchive(params: {
+  text: string;
+  voiceUsed: string;
+  modelUsed: string;
+  language: string;
+  emotion: string;
+  style: string;
+  format: 'mp3' | 'wav';
+  mimeType: string;
+  durationSec: number;
+  buffer: Buffer;
+  source: 'mcp' | 'api';
+  usage: UsageCostSummary;
+}): Promise<{ id: string; storageBackend: 'cloud' | 'memory' }> {
+  const now = Date.now();
+  const id = `bot_${now}_${crypto.randomBytes(4).toString('hex')}`;
+  const cleanText = params.text.slice(0, 15000);
+  const textPreview = cleanText.replace(/\s+/g, ' ').trim().slice(0, 280);
+  const title = buildBotRecordTitle(cleanText, params.voiceUsed);
+  const storagePath = `bot-audio/${id}.${params.format}`;
+  const canStoreBuffer = params.buffer.length > 0 && params.buffer.length <= MAX_STORED_AUDIO_BYTES;
+
+  const record: BotHistoryRecord = {
+    id,
+    title,
+    text: cleanText,
+    textPreview,
+    voiceUsed: params.voiceUsed.slice(0, 160),
+    modelUsed: params.modelUsed.slice(0, 64),
+    language: params.language.slice(0, 32),
+    emotion: params.emotion.slice(0, 64),
+    style: params.style.slice(0, 400),
+    format: params.format,
+    mimeType: params.mimeType,
+    durationSec: params.durationSec,
+    fileSizeBytes: params.buffer.length,
+    storagePath,
+    source: params.source,
+    usage: params.usage,
+    createdAtMs: now,
+    expiresAtMs: now + BOT_RETENTION_MS,
+    hasAudio: canStoreBuffer,
+  };
+
+  // Always update in-memory mirror first
+  memoryLedger = applyBotUsageToLedger(memoryLedger, params.usage, params.source, 'speak', now);
+  memoryItems.set(id, {
+    record,
+    buffer: canStoreBuffer ? Buffer.from(params.buffer) : null,
+  });
+  evictMemoryOverflow();
+
+  // Persist to Cloud Firestore + Firebase Storage when available
+  let storageBackend: 'cloud' | 'memory' = 'memory';
+  try {
+    const services = getAdminServices();
+    if (services) {
+      let uploadedToStorage = false;
+      if (services.bucket && canStoreBuffer) {
+        try {
+          await services.bucket.file(storagePath).save(params.buffer, {
+            resumable: false,
+            contentType: params.mimeType,
+            metadata: {
+              cacheControl: 'private, max-age=86400',
+              metadata: {
+                source: params.source,
+                voiceUsed: record.voiceUsed,
+                expiresAtMs: String(record.expiresAtMs),
+              },
+            },
+          });
+          uploadedToStorage = true;
+        } catch {
+          uploadedToStorage = false;
+        }
+      }
+
+      const persistedRecord: BotHistoryRecord = {
+        ...record,
+        hasAudio: uploadedToStorage,
+      };
+
+      const summaryRef = services.db.doc(BOT_SUMMARY_DOC_PATH);
+      await services.db.runTransaction(async (tx) => {
+        const snap = await tx.get(summaryRef);
+        const existing = snap.exists ? (snap.data() as Partial<BotUsageLedger>) : null;
+        const nextLedger = applyBotUsageToLedger(
+          normalizeBotUsageLedger(existing, now),
+          params.usage,
+          params.source,
+          'speak',
+          now,
+        );
+        tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
+        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), persistedRecord);
+      });
+
+      storageBackend = 'cloud';
+      // Run throttled non-blocking 30-day cleanup in background
+      void purgeExpiredBotRecords({ minIntervalMs: WRITE_CLEANUP_THROTTLE_MS }).catch(() => {});
+    }
+  } catch {
+    storageBackend = 'memory';
+  }
+
+  return { id, storageBackend };
+}
+
+export async function recordBotDirectUsage(params: {
+  source: 'mcp' | 'api';
+  usage: UsageCostSummary;
+}): Promise<void> {
+  const now = Date.now();
+  memoryLedger = applyBotUsageToLedger(memoryLedger, params.usage, params.source, 'direct', now);
+
+  try {
+    const services = getAdminServices();
+    if (!services) return;
+    const summaryRef = services.db.doc(BOT_SUMMARY_DOC_PATH);
+    await services.db.runTransaction(async (tx) => {
+      const snap = await tx.get(summaryRef);
+      const existing = snap.exists ? (snap.data() as Partial<BotUsageLedger>) : null;
+      const nextLedger = applyBotUsageToLedger(
+        normalizeBotUsageLedger(existing, now),
+        params.usage,
+        params.source,
+        'direct',
+        now,
+      );
+      tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
+    });
+  } catch {
+    // Graceful memory fallback
+  }
+}
+
+export async function getBotArchiveSnapshot(options?: {
+  forceCleanup?: boolean;
+}): Promise<BotHistoryResponse> {
+  const now = Date.now();
+  await purgeExpiredBotRecords({
+    force: options?.forceCleanup,
+    minIntervalMs: READ_CLEANUP_THROTTLE_MS,
+  });
+
+  try {
+    const services = getAdminServices();
+    if (services) {
+      const [summarySnap, recordsSnap] = await Promise.all([
+        services.db.doc(BOT_SUMMARY_DOC_PATH).get(),
+        services.db
+          .collection(BOT_RECORDS_COLLECTION_PATH)
+          .orderBy('createdAtMs', 'desc')
+          .limit(200)
+          .get(),
+      ]);
+
+      const usage = normalizeBotUsageLedger(
+        summarySnap.exists ? (summarySnap.data() as Partial<BotUsageLedger>) : null,
+        now,
+      );
+      const records: BotHistoryRecord[] = [];
+      let totalStorageBytes = 0;
+
+      for (const docSnap of recordsSnap.docs) {
+        const rec = deserializeFirestoreRecord(docSnap.id, docSnap.data() as Record<string, unknown>);
+        if (!rec || isBotRecordExpired(rec.createdAtMs, now)) continue;
+        // If audio is still cached in local memory even if Storage upload failed earlier, mark hasAudio true
+        const memHasAudio = Boolean(memoryItems.get(rec.id)?.buffer);
+        const finalRec: BotHistoryRecord = {
+          ...rec,
+          hasAudio: rec.hasAudio || memHasAudio,
+        };
+        records.push(finalRec);
+        totalStorageBytes += finalRec.fileSizeBytes;
+      }
+
+      return {
+        usage,
+        records,
+        retentionDays: BOT_RETENTION_DAYS,
+        storageBackend: 'cloud',
+        totalStorageBytes,
+        lastPurgedCount,
+      };
+    }
+  } catch {
+    // Fall through to memory snapshot
+  }
+
+  evictMemoryOverflow();
+  const records = Array.from(memoryItems.values())
+    .map((item) => item.record)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  const totalStorageBytes = records.reduce((sum, r) => sum + r.fileSizeBytes, 0);
+
+  return {
+    usage: normalizeBotUsageLedger(memoryLedger, now),
+    records,
+    retentionDays: BOT_RETENTION_DAYS,
+    storageBackend: 'memory',
+    totalStorageBytes,
+    lastPurgedCount,
+  };
+}
+
+export async function getBotAudioBuffer(recordId: string): Promise<{
+  buffer: Buffer;
+  mimeType: string;
+  format: 'mp3' | 'wav';
+  filename: string;
+} | null> {
+  if (!isSafeBotRecordId(recordId)) return null;
+
+  // Fast path: check memory buffer first
+  const mem = memoryItems.get(recordId);
+  if (mem?.buffer && !isBotRecordExpired(mem.record.createdAtMs)) {
+    return {
+      buffer: mem.buffer,
+      mimeType: mem.record.mimeType,
+      format: mem.record.format,
+      filename: buildBotDownloadFilename(mem.record),
+    };
+  }
+
+  try {
+    const services = getAdminServices();
+    if (!services) return null;
+    const docSnap = await services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${recordId}`).get();
+    if (!docSnap.exists) return null;
+    const rec = deserializeFirestoreRecord(docSnap.id, docSnap.data() as Record<string, unknown>);
+    if (!rec || isBotRecordExpired(rec.createdAtMs)) return null;
+
+    if (!services.bucket || !rec.storagePath.startsWith('bot-audio/')) {
+      return null;
+    }
+
+    const file = services.bucket.file(rec.storagePath);
+    const [exists] = await file.exists();
+    if (!exists) return null;
+    const [buffer] = await file.download();
+
+    return {
+      buffer,
+      mimeType: rec.mimeType,
+      format: rec.format,
+      filename: buildBotDownloadFilename(rec),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteBotRecord(recordId: string): Promise<boolean> {
+  if (!isSafeBotRecordId(recordId)) return false;
+
+  let removed = memoryItems.delete(recordId);
+
+  try {
+    const services = getAdminServices();
+    if (services) {
+      const docRef = services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${recordId}`);
+      const snap = await docRef.get();
+      if (snap.exists) {
+        const data = snap.data() as Record<string, unknown>;
+        const storagePath = typeof data.storagePath === 'string' ? data.storagePath : '';
+        if (services.bucket && storagePath.startsWith('bot-audio/')) {
+          try {
+            await services.bucket.file(storagePath).delete({ ignoreNotFound: true });
+          } catch {
+            // ignore missing object
+          }
+        }
+        await docRef.delete();
+        removed = true;
+      }
+    }
+  } catch {
+    // Ignore cloud error if running on memory fallback
+  }
+
+  return removed;
+}
+
+export async function clearAllBotRecords(): Promise<number> {
+  let deletedCount = memoryItems.size;
+  memoryItems.clear();
+
+  try {
+    const services = getAdminServices();
+    if (services) {
+      let cloudDeleted = 0;
+      // Delete in bounded batches of 100
+      for (let round = 0; round < 10; round++) {
+        const snap = await services.db
+          .collection(BOT_RECORDS_COLLECTION_PATH)
+          .limit(100)
+          .get();
+        if (snap.empty) break;
+
+        for (const docSnap of snap.docs) {
+          const data = docSnap.data() as Record<string, unknown>;
+          const storagePath = typeof data.storagePath === 'string' ? data.storagePath : '';
+          if (services.bucket && storagePath.startsWith('bot-audio/')) {
+            try {
+              await services.bucket.file(storagePath).delete({ ignoreNotFound: true });
+            } catch {
+              // ignore
+            }
+          }
+          await docSnap.ref.delete();
+          cloudDeleted += 1;
+        }
+      }
+      if (cloudDeleted > deletedCount) {
+        deletedCount = cloudDeleted;
+      }
+    }
+  } catch {
+    // Memory already cleared
+  }
+
+  return deletedCount;
+}
+
+export async function resetBotUsageLedger(): Promise<BotUsageLedger> {
+  const now = Date.now();
+  const empty = createEmptyBotUsageLedger(now);
+  memoryLedger = empty;
+
+  try {
+    const services = getAdminServices();
+    if (services) {
+      await services.db
+        .doc(BOT_SUMMARY_DOC_PATH)
+        .set({ ...empty, updatedAtMs: now }, { merge: false });
+    }
+  } catch {
+    // Memory already reset
+  }
+
+  return empty;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "VoxCraft Studio",
+  "description": "สตูดิโอสร้างเสียงพากย์จากข้อความด้วย Gemini TTS รองรับการพูดผ่านไมโครโฟน โหมดออโต้เหมือนคนจริง แบ่งท่อนปรับอารมณ์ บทสนทนา 2 คน โคลนเสียง/Voice ID และคลังประวัติพร้อมดาวน์โหลด ZIP",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
