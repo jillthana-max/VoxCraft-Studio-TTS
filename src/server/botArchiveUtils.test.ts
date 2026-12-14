@@ -7,6 +7,7 @@ import {
   buildBotDownloadFilename,
   buildBotRecordTitle,
   createEmptyBotUsageLedger,
+  getBangkokDayKey,
   getDaysRemainingBeforePurge,
   isBotRecordExpired,
   isSafeBotRecordId,
@@ -127,4 +128,32 @@ test('buildBotRecordTitle and buildBotDownloadFilename produce clean safe string
     format: 'mp3',
   });
   assert.equal(filename, 'voxcraft-bot-voice_my-custom-1-0_abcd1234.mp3');
+});
+
+test('getBangkokDayKey uses Thai time (UTC+7)', () => {
+  assert.equal(getBangkokDayKey(Date.UTC(2026, 11, 13, 16, 59)), '2026-12-13');
+  assert.equal(getBangkokDayKey(Date.UTC(2026, 11, 13, 17, 0)), '2026-12-14');
+});
+
+test('ledger counts speech, direct and cost per day', () => {
+  const now = Date.UTC(2026, 11, 14, 3, 0);
+  const usage = { model: 'm', action: 'generate' as const, inputTokens: 1, outputTokens: 1, estimatedCostUsd: 0.01, estimatedCostThb: 0.5, timestamp: now };
+  let l = applyBotUsageToLedger(createEmptyBotUsageLedger(now), usage, 'mcp', 'speak', now);
+  l = applyBotUsageToLedger(l, usage, 'mcp', 'direct', now);
+  assert.equal(l.dayKey, '2026-12-14');
+  assert.equal(l.daySpeakCalls, 1);
+  assert.equal(l.dayDirectCalls, 1);
+  assert.equal(l.dayCostThb, 1);
+});
+
+test('daily counters reset on a new Thai day but monthly totals stay', () => {
+  const day1 = Date.UTC(2026, 11, 14, 3, 0);
+  const day2 = Date.UTC(2026, 11, 15, 3, 0);
+  const usage = { model: 'm', action: 'generate' as const, inputTokens: 1, outputTokens: 1, estimatedCostUsd: 0.01, estimatedCostThb: 0.5, timestamp: day1 };
+  const l = applyBotUsageToLedger(createEmptyBotUsageLedger(day1), usage, 'api', 'speak', day1);
+  const next = normalizeBotUsageLedger(l, day2);
+  assert.equal(next.dayKey, '2026-12-15');
+  assert.equal(next.daySpeakCalls, 0);
+  assert.equal(next.dayCostThb, 0);
+  assert.equal(next.monthCostThb, 0.5);
 });

@@ -21,6 +21,15 @@ tools ที่มี:
 
 ตั้งค่าใน OpenBot: URL = `<APP_URL>/mcp`, header `X-Bot-Api-Key: <BOT_API_KEY>`
 
+## กันสร้างซ้ำและเพดาน (`src/server/botService.ts`, `src/server/botGuard.ts`)
+ทุกคำขอจาก bot (REST และ MCP) ผ่านขั้นตอนเดียวกัน:
+1. ทำ "ลายนิ้วมือ" ของคำขอ (SHA-256 ของทุกค่าที่มีผลต่อผลลัพธ์)
+2. เคยสร้างไว้และไฟล์ยังอยู่ → ส่งไฟล์เดิม (`reused: true`) ไม่เรียก Gemini ไม่คิดเงิน — ลายนิ้วมือเก็บใน field `requestHash` ของ record; ผลกำกับบทเก็บใน `botArchive/summary/directCache/{hash}` (30 วัน)
+3. ตรวจเพดานรายวัน/รายเดือน (ตัวนับ `day*` ใน `botArchive/summary`, ตัดรอบเวลาไทย) → เกิน = ปฏิเสธ
+4. คำขอเหมือนกันที่กำลังสร้างอยู่ → รอใช้ผลเดียวกัน
+5. สร้าง → บันทึกไฟล์ + คิดเงิน
+`forceNew: true` ข้ามขั้น 2 และ 4 · ค่าเพดาน: ดู [api-reference.md](../api-reference.md#เพดานการใช้งาน)
+
 ## คลังประวัติ bot
 - เก็บ 30 วันแล้วลบ (ตัวจับเวลาทุก 6 ชม. + ตอนอ่าน/เขียน)
 - มี Google credentials → Firestore `botArchive/summary/records` + Storage `bot-audio/`

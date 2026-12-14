@@ -30,6 +30,8 @@
 15. **ห้าม force-push** branch ที่คนอื่นใช้ และห้ามใช้ `--no-verify`
 16. **ห้ามลบ/แก้ Secret, service account, หรือ Cloud Run service ด้วยมือ** โดยไม่อัปเดต `scripts/gcp-bootstrap.sh` และ `docs/deploy.md`
 17. **ห้ามกลับไปใช้ `--legacy-peer-deps`** — ถ้าติด peer conflict ให้แก้เวอร์ชันให้ตรงกัน
+18. **ห้ามแก้หรือ deploy ผ่าน Google AI Studio อีก** — จะเปิดเซิร์ฟเวอร์เก่า `voxcraft-studio-jill-tts` ขึ้นมาใหม่และอาจ push ทับ GitHub; แก้โค้ดผ่าน repo นี้เท่านั้น
+19. **ห้ามเพิ่มทางเรียก Gemini ให้ bot ที่ไม่ผ่าน `botService`** — กันซ้ำและเพดานรายวัน/เดือนอยู่ที่นั่น
 
 ## ✅ ทำได้ / ควรทำ
 

@@ -22,6 +22,10 @@ import {
 import {
   clearAllBotRecords,
   deleteBotRecord,
+  findCachedBotDirect,
+  findReusableBotSpeech,
+  getBotUsageLedger,
+  saveBotDirect,
   getBotArchiveSnapshot,
   getBotAudioBuffer,
   recordBotDirectUsage,
@@ -33,6 +37,8 @@ import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
 import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
+import { parseBotLimits } from './src/server/botGuard.ts';
+import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -548,6 +554,45 @@ async function startServer() {
       });
   }
 
+  // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
+  const botService = createBotService({
+    limits: parseBotLimits(process.env),
+    synthesize: (input) => synthesizeForBot(input),
+    direct: (input) => runAutoDirect(input),
+    findReusableSpeech: findReusableBotSpeech,
+    archiveSpeech: async ({ hash, input, speech, source }) => {
+      try {
+        const archived = await recordBotSpeechArchive({
+          text: input.text,
+          voiceUsed: speech.voiceUsed,
+          modelUsed: speech.modelUsed,
+          language: input.language,
+          emotion: input.emotion,
+          style: input.style,
+          format: speech.format,
+          mimeType: speech.mimeType,
+          durationSec: speech.durationSec,
+          buffer: speech.buffer,
+          source,
+          usage: speech.usage,
+          requestHash: hash,
+        });
+        return archived.id;
+      } catch {
+        return ''; // archiving must never block bot speech delivery
+      }
+    },
+    findCachedDirect: (hash) => findCachedBotDirect(hash),
+    saveDirect: async (args) => {
+      try {
+        await saveBotDirect(args);
+      } catch {
+        // telemetry/cache errors must not fail the request
+      }
+    },
+    getLedger: getBotUsageLedger,
+  });
+
   // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
   // a verified Firebase ID token in the owner allowlist OR a valid server-side BOT_API_KEY.
   app.use('/api', async (req, res, next) => {
@@ -690,33 +735,15 @@ async function startServer() {
     }
 
     try {
-      const result = await synthesizeForBot(validated.data);
-      let archiveId = '';
-      try {
-        const archived = await recordBotSpeechArchive({
-          text: validated.data.text,
-          voiceUsed: result.voiceUsed,
-          modelUsed: result.modelUsed,
-          language: validated.data.language,
-          emotion: validated.data.emotion,
-          style: validated.data.style,
-          format: result.format,
-          mimeType: result.mimeType,
-          durationSec: result.durationSec,
-          buffer: result.buffer,
-          source: 'api',
-          usage: result.usage,
-        });
-        archiveId = archived.id;
-      } catch {
-        // Archiving must never block bot speech delivery
-      }
+      const result = await botService.speak(validated.data, 'api');
+      const archiveId = result.archiveId;
 
       if (validated.data.responseType === 'audio') {
         res.setHeader('Content-Type', result.mimeType);
         res.setHeader('Content-Disposition', `inline; filename="speech.${result.format}"`);
         res.setHeader('X-Audio-Duration-Sec', result.durationSec.toFixed(2));
         res.setHeader('X-Estimated-Cost-Usd', result.usage.estimatedCostUsd.toFixed(6));
+        res.setHeader('X-Reused', result.reused ? 'true' : 'false');
         if (archiveId) res.setHeader('X-Archive-Id', archiveId);
         res.send(result.buffer);
         return;
@@ -724,16 +751,21 @@ async function startServer() {
 
       res.json({
         archiveId: archiveId || undefined,
-        audioBase64: result.audioBase64,
+        reused: result.reused,
+        audioBase64: result.buffer.toString('base64'),
         mimeType: result.mimeType,
         format: result.format,
         durationSec: result.durationSec,
-        fileSizeBytes: result.fileSizeBytes,
+        fileSizeBytes: result.buffer.length,
         modelUsed: result.modelUsed,
         voiceUsed: result.voiceUsed,
         usage: result.usage,
       });
     } catch (err) {
+      if (err instanceof BotLimitError) {
+        res.status(429).json({ code: err.code, error: err.message });
+        return;
+      }
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -888,34 +920,17 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const generated = await synthesizeForBot(input);
-        try {
-          await recordBotSpeechArchive({
-            text: input.text,
-            voiceUsed: generated.voiceUsed,
-            modelUsed: generated.modelUsed,
-            language: input.language,
-            emotion: input.emotion,
-            style: input.style,
-            format: generated.format,
-            mimeType: generated.mimeType,
-            durationSec: generated.durationSec,
-            buffer: generated.buffer,
-            source: 'mcp',
-            usage: generated.usage,
-          });
-        } catch {
-          // Never fail MCP speech response if archiving encounters a transient error
-        }
+        const generated = await botService.speak(input, 'mcp');
         return {
-          audioBase64: generated.audioBase64,
+          audioBase64: generated.buffer.toString('base64'),
           mimeType: generated.mimeType,
           format: generated.format,
           durationSec: generated.durationSec,
-          fileSizeBytes: generated.fileSizeBytes,
+          fileSizeBytes: generated.buffer.length,
           modelUsed: generated.modelUsed,
           voiceUsed: generated.voiceUsed,
           usage: generated.usage,
+          reused: generated.reused,
         };
       },
       autoDirectScript: async (input) => {
@@ -923,12 +938,7 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const directed = await runAutoDirect(input);
-        try {
-          await recordBotDirectUsage({ source: 'mcp', usage: directed.usage });
-        } catch {
-          // Ignore archive telemetry errors
-        }
+        const { reused: _reused, ...directed } = await botService.direct(input, 'mcp');
         return directed;
       },
       listCustomVoices: () => fetchProjectCustomVoices(),

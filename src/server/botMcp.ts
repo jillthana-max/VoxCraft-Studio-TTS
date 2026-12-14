@@ -24,6 +24,8 @@ export interface BotSpeakInput {
   ultraHuman: boolean;
   format: 'mp3' | 'wav';
   responseType: 'json' | 'audio';
+  /** Skip reuse of an identical earlier result and generate a new take (charged normally). */
+  forceNew: boolean;
 }
 
 export function validateBotSpeakPayload(
@@ -89,6 +91,7 @@ export function validateBotSpeakPayload(
       ultraHuman,
       format: rawFormat,
       responseType,
+      forceNew: obj.forceNew === true,
     },
   };
 }
@@ -146,6 +149,11 @@ export const MCP_TOOLS = [
           enum: ['mp3', 'wav'],
           description: 'Output audio format ("mp3" recommended for smaller payload, or "wav"). Defaults to "mp3".',
         },
+        forceNew: {
+          type: 'boolean',
+          description:
+            'An identical earlier request returns the stored file at no cost. Set true ONLY when the user explicitly asks for a new take (charged normally). Default false.',
+        },
       },
       required: ['text'],
     },
@@ -173,6 +181,10 @@ export const MCP_TOOLS = [
         ultraHuman: {
           type: 'boolean',
           description: 'Insert organic human vocal burst cues when helpful (default true).',
+        },
+        forceNew: {
+          type: 'boolean',
+          description: 'Identical earlier scripts are returned from cache at no cost. Set true only to force a fresh analysis. Default false.',
         },
       },
       required: ['text'],
@@ -213,12 +225,15 @@ export interface McpToolHandlers {
     modelUsed: string;
     voiceUsed: string;
     usage: UsageCostSummary;
+    /** true when an identical earlier result was returned without a new Gemini call. */
+    reused?: boolean;
   }>;
   autoDirectScript: (input: {
     text: string;
     language: string;
     mode: 'segments' | 'dual';
     ultraHuman: boolean;
+    forceNew: boolean;
   }) => Promise<{
     directorNotes: string;
     segments: Array<{
@@ -403,6 +418,7 @@ async function processSingleRpc(
           language: typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'th',
           mode: args.mode === 'dual' ? 'dual' : 'segments',
           ultraHuman: args.ultraHuman !== false,
+          forceNew: args.forceNew === true,
         });
         return {
           jsonrpc: '2.0',
@@ -436,6 +452,7 @@ async function processSingleRpc(
           voiceUsed: generated.voiceUsed,
           estimatedCostUsd: generated.usage.estimatedCostUsd,
           estimatedCostThb: generated.usage.estimatedCostThb,
+          reused: generated.reused === true,
         };
         return {
           jsonrpc: '2.0',

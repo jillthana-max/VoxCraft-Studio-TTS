@@ -5,15 +5,14 @@
 ลำดับความสำคัญ: **P0** ต้องทำก่อนขั้นถัดไป · **P1** ต้องทำก่อนเปิดให้คนนอกใช้ · **P2** ควรทำ · **P3** ทำเมื่อว่าง
 อ้างอิง "spec §" = [design spec](superpowers/specs/2026-12-14-voxcraft-public-launch-design.md)
 
-## 🔥 กำลังทำ — ปิดเฟส 1
+## 🔥 กำลังทำ
 
 | ID | งาน | P | ใคร | หมายเหตุ |
 |---|---|---|---|---|
-| BL-001 | รัน `scripts/gcp-bootstrap.sh` (ใส่ secrets 3 ตัว) | P0 | เจ้าของ | ต้องใช้ Git Bash, gcloud ล็อกอินแล้ว |
-| BL-002 | merge `feat/public-launch` → `main` (PR) = deploy ครั้งแรก | P0 | เจ้าของอนุมัติ | deploy ได้จาก `main` เท่านั้น |
-| BL-003 | เพิ่มโดเมน `*.run.app` ใน Firebase Authorized domains + ตั้ง `APP_URL` แล้ว redeploy | P0 | เจ้าของ | ทำหลัง BL-002 |
-| BL-004 | ทดสอบจริงบน run.app: ล็อกอิน, สร้างเสียง, ประวัติ, หน้า bot | P0 | เจ้าของ + AI | ยืนยันว่าไม่มี error `NO_ADC` ใน log |
 | BL-005 | อัปเกรด Node ในเครื่องเป็น 24.12+ | P2 | เจ้าของ | `winget install OpenJS.NodeJS` |
+| BL-059 | เปลี่ยน URL ใน OpenBot เป็น `https://voxcraft-studio-frkhygtj2q-as.a.run.app/mcp` | P1 | เจ้าของ | บอทใช้ไม่ได้จนกว่าจะเปลี่ยน (ตัวเก่าปิดแล้ว) |
+| BL-060 | ลบเซิร์ฟเวอร์เก่าของ AI Studio `voxcraft-studio-jill-tts` (asia-east1) ถาวร | P2 | AI (เจ้าของอนุมัติ) | ปิดไม่ให้คนนอกเข้าแล้ว 2026-12-14; ลบหลัง BL-059 + ผ่านไปสักพัก |
+| BL-061 | `generate_speech` รับผลจาก `auto_direct_script` (segments) ได้ตรงๆ — บอทเคยส่ง JSON มาเป็นข้อความ | P2 | AI | |
 
 ## 📋 เฟส 2 — หลายผู้ใช้ + ความปลอดภัย (spec §5.1, 5.6, 5.9)
 
@@ -77,6 +76,8 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| BL-001–004 | ตั้งค่า Google Cloud, deploy ครั้งแรก, เพิ่มโดเมนใน Firebase, ทดสอบบนเว็บจริง | PR #1, #2 (2026-12-14) |
+| — | bot ส่งคำขอซ้ำแล้วถูกคิดเงินซ้ำ + ไม่มีเพดานรายวัน/เดือน | branch `feat/bot-dedup-limits` |
 | — | เซิร์ฟเวอร์ crash เมื่อไม่มี Google credentials | `6408217` |
 | — | `npm install` ต้องใช้ `--legacy-peer-deps` | `0138fdc` |
 | — | อีเมลเจ้าของฝังในโค้ดเซิร์ฟเวอร์ | `6ff6bbf` |
