@@ -46,11 +46,13 @@ jobs:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_REGION: ${{ vars.GCP_REGION }}
           GCP_RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+          GCP_BUILD_SA: ${{ vars.GCP_BUILD_SA }}
           APP_URL: ${{ vars.APP_URL }}
         run: |
           gcloud run deploy "$SERVICE" --source . \
             --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
             --service-account "$GCP_RUNTIME_SA" \
+            --build-service-account "projects/$GCP_PROJECT_ID/serviceAccounts/$GCP_BUILD_SA" \
             --allow-unauthenticated \
             --set-secrets "GEMINI_API_KEY=gemini-api-key:latest,BOT_API_KEY=bot-api-key:latest,OWNER_EMAILS=owner-emails:latest" \
             --set-env-vars "APP_URL=$APP_URL" \

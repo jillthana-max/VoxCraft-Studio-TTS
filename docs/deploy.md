@@ -3,6 +3,7 @@
 VoxCraft runs on **Google Cloud Run** in project `gen-lang-client-0941658607`, region `asia-southeast1`.
 Every push to `main` runs the tests and deploys automatically (`.github/workflows/deploy.yml`).
 GitHub signs in to Google with Workload Identity Federation, so no Google key file is stored in GitHub.
+Google only accepts that sign-in from workflows of this repository running on `main`.
 
 ## One-time setup
 
@@ -18,11 +19,12 @@ GitHub signs in to Google with Workload Identity Federation, so no Google key fi
    ```bash
    bash scripts/gcp-bootstrap.sh
    ```
-4. First deploy (from any branch, without merging):
+4. First deploy: merge the work into `main` (only workflows running on `main` are allowed to
+   deploy — other branches are refused by Google). The deploy starts by itself; watch it with:
    ```powershell
-   gh workflow run deploy.yml --ref feat/public-launch
    gh run watch
    ```
+   To redeploy `main` without a new commit: `gh workflow run deploy.yml --ref main`.
 5. Run `bash scripts/gcp-bootstrap.sh` once more so it records the new service URL as `APP_URL`
    (answer **N** when it asks to replace secrets), then redeploy.
 6. Firebase Console → **Authentication → Settings → Authorized domains** → add the host of the
@@ -31,7 +33,7 @@ GitHub signs in to Google with Workload Identity Federation, so no Google key fi
 ## Everyday use
 
 - Merge or push to `main` → tests → deploy → health check. Watch with `gh run watch`.
-- Deploy a branch by hand: `gh workflow run deploy.yml --ref <branch>`.
+- Redeploy by hand: `gh workflow run deploy.yml --ref main` (other branches cannot deploy).
 - Change a secret: `printf '%s' 'NEW VALUE' | gcloud secrets versions add gemini-api-key --data-file=-`, then redeploy.
 - Logs: `gcloud run services logs read voxcraft-studio --region asia-southeast1 --limit 100`.
 
