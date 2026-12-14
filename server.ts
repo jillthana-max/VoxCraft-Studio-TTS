@@ -26,6 +26,7 @@ import {
   deleteBotRecord,
   findCachedBotDirect,
   findReusableBotSpeech,
+  getAdminServices,
   getBotUsageLedger,
   saveBotDirect,
   getBotArchiveSnapshot,
@@ -41,6 +42,13 @@ import { expressErrorHandler, installProcessGuards } from './src/server/processG
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits } from './src/server/botGuard.ts';
 import { syncRoleClaim } from './src/server/roleClaims.ts';
+import {
+  checkVoiceAccess,
+  collectVoiceRefs,
+  voiceLimitFor,
+  VoiceNotAllowedError,
+} from './src/server/voiceOwnership.ts';
+import { getVoice, listVoicesOwnedBy, markVoiceDeleted, registerVoice } from './src/server/voiceRegistry.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -560,10 +568,62 @@ async function startServer() {
       });
   }
 
+  // Voice ownership: who is calling, and may they use these voices?
+  type Actor = { uid: string; role: StudioRole };
+  let botOwnerUidCache = '';
+  async function resolveBotOwnerUid(): Promise<string> {
+    if (botOwnerUidCache) return botOwnerUidCache;
+    const firstOwner = [...parseEmailList(process.env.OWNER_EMAILS)][0];
+    try {
+      if (firstOwner) botOwnerUidCache = (await getFirebaseAdminAuth().getUserByEmail(firstOwner)).uid;
+    } catch (err) {
+      console.warn('[voices] Could not resolve the owner account for BOT_API_KEY:', err instanceof Error ? err.message : err);
+    }
+    return botOwnerUidCache || 'bot-owner';
+  }
+  async function actorFrom(res: express.Response): Promise<Actor> {
+    const a = res.locals.authUser as { uid: string; actor: 'user' | 'bot'; role: StudioRole };
+    if (a.actor === 'bot') return { uid: await resolveBotOwnerUid(), role: 'owner' };
+    return { uid: a.uid, role: a.role };
+  }
+  async function assertVoicesAllowed(refs: string[], actor: Actor): Promise<void> {
+    const access = await checkVoiceAccess(refs, actor, getVoice);
+    if (!access.ok) throw new VoiceNotAllowedError(access.voiceRef);
+  }
+  function sendVoiceNotAllowed(res: express.Response, err: VoiceNotAllowedError) {
+    res.status(403).json({ code: 'VOICE_NOT_ALLOWED', voiceRef: err.voiceRef, error: err.message });
+  }
+  /** Voice cap (spec §5.11): false (and a 409 sent) when the account already has its maximum. */
+  async function hasVoiceSlot(res: express.Response, actor: Actor): Promise<boolean> {
+    const limit = voiceLimitFor(actor.role, process.env);
+    if ((await listVoicesOwnedBy(actor.uid)).length < limit) return true;
+    res.status(409).json({ code: 'VOICE_LIMIT', limit, error: `Voice limit reached (${limit}). Delete a voice first.` });
+    return false;
+  }
+  /** Keeps a server-side copy of the spoken consent as evidence (spec §5.6). Best effort. */
+  async function storeConsentAudio(uid: string, voiceRef: string, base64: string, mimeType?: string): Promise<string> {
+    const bucket = getAdminServices()?.bucket;
+    if (!bucket || !/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return '';
+    const path = `consent/${uid}/${voiceRef}.audio`;
+    try {
+      await bucket.file(path).save(Buffer.from(base64, 'base64'), {
+        resumable: false,
+        contentType: typeof mimeType === 'string' && mimeType.startsWith('audio/') ? mimeType : 'audio/wav',
+      });
+      return path;
+    } catch (err) {
+      console.error('[voices] Could not store consent audio:', err instanceof Error ? err.message : err);
+      return '';
+    }
+  }
+
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
   const botService = createBotService({
     limits: parseBotLimits(process.env),
-    synthesize: (input) => synthesizeForBot(input),
+    synthesize: async (input) => {
+      await assertVoicesAllowed([input.voice], { uid: await resolveBotOwnerUid(), role: 'owner' });
+      return synthesizeForBot(input);
+    },
     direct: (input) => runAutoDirect(input),
     findReusableSpeech: findReusableBotSpeech,
     archiveSpeech: async ({ hash, input, speech, source }) => {
@@ -797,6 +857,10 @@ async function startServer() {
         res.status(429).json({ code: err.code, error: err.message });
         return;
       }
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -972,7 +1036,17 @@ async function startServer() {
         const { reused: _reused, ...directed } = await botService.direct(input, 'mcp');
         return directed;
       },
-      listCustomVoices: () => fetchProjectCustomVoices(),
+      listCustomVoices: async () => {
+        // the bot acts as the owner: its own registered voices plus legacy unregistered ones
+        const ownerUid = await resolveBotOwnerUid();
+        const voices = await fetchProjectCustomVoices();
+        const out = [];
+        for (const v of voices) {
+          const rec = await getVoice(v.voiceRef);
+          if (rec ? rec.ownerUid === ownerUid && !rec.deletedAtMs : true) out.push(v);
+        }
+        return out;
+      },
     });
 
     if (result.status === 202 || result.body === null) {
@@ -998,6 +1072,16 @@ async function startServer() {
     }
 
     const data = validated.data;
+
+    try {
+      await assertVoicesAllowed(collectVoiceRefs(data), await actorFrom(res));
+    } catch (err) {
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
+      throw err;
+    }
 
     try {
       let finalWav: Buffer;
@@ -1260,6 +1344,10 @@ async function startServer() {
 
   // 4. Gemini Voices API (v1beta) — List project custom/cloned voices
   app.get('/api/voices', async (_req, res) => {
+    const actor = await actorFrom(res);
+    const mine = new Set((await listVoicesOwnedBy(actor.uid)).map((v) => v.voiceRef));
+    const visible = async (ref: string) =>
+      mine.has(ref) || (actor.role === 'owner' && (await getVoice(ref)) === null);
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1304,7 +1392,54 @@ async function startServer() {
           };
         });
 
-      res.json({ voices: customVoices, rawCount: rawVoices.length });
+      const ownVoices = [];
+      for (const v of customVoices) {
+        if (await visible(v.voiceRef)) ownVoices.push(v);
+      }
+      res.json({ voices: ownVoices, rawCount: ownVoices.length });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
+  app.delete('/api/voices/:voiceRef', async (req, res) => {
+    const voiceRef = String(req.params.voiceRef ?? '');
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !isCustomVoiceId(voiceRef)) {
+      res.status(400).json({ error: 'Invalid voice id.' });
+      return;
+    }
+    const actor = await actorFrom(res);
+    const rec = await getVoice(voiceRef);
+    const allowed = rec ? rec.ownerUid === actor.uid && !rec.deletedAtMs : actor.role === 'owner';
+    if (!allowed) {
+      sendVoiceNotAllowed(res, new VoiceNotAllowedError(voiceRef));
+      return;
+    }
+    try {
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/voices/${voiceRef}`, {
+        method: 'DELETE',
+        headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY || '', 'User-Agent': USER_AGENT },
+      });
+      if (!resp.ok && resp.status !== 404) {
+        const data = await resp.json().catch(() => ({}));
+        res.status(resp.status).json({ error: data?.error?.message || `Voice delete failed (HTTP ${resp.status})` });
+        return;
+      }
+      if (rec) {
+        await markVoiceDeleted(voiceRef);
+      } else {
+        await registerVoice({
+          voiceRef,
+          ownerUid: actor.uid,
+          kind: 'replicated',
+          displayName: '',
+          createdAtMs: Date.now(),
+          deletedAtMs: Date.now(),
+        });
+      }
+      res.json({ deleted: true, voiceRef });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
@@ -1539,6 +1674,9 @@ async function startServer() {
       return;
     }
 
+    const actor = await actorFrom(res);
+    if (!(await hasVoiceSlot(res, actor))) return;
+
     try {
       const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
       const payload = {
@@ -1588,13 +1726,17 @@ async function startServer() {
           data.name ??
           '',
       ).replace(/^voices\//, '');
-      res.json({
+      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+      const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+      await registerVoice({
         voiceRef,
-        displayName: String(
-          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
-        ),
+        ownerUid: actor.uid,
         kind: 'replicated',
+        displayName: finalName.slice(0, 160),
+        createdAtMs: Date.now(),
+        ...(consentStoragePath ? { consentStoragePath } : {}),
       });
+      res.json({ voiceRef, displayName: finalName, kind: 'replicated' });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
@@ -1613,6 +1755,9 @@ async function startServer() {
       res.status(400).json({ error: 'Both voice name and voice description prompt are required.' });
       return;
     }
+
+    const actor = await actorFrom(res);
+    if (!(await hasVoiceSlot(res, actor))) return;
 
     try {
       const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
@@ -1653,13 +1798,15 @@ async function startServer() {
           data.name ??
           '',
       ).replace(/^voices\//, '');
-      res.json({
+      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+      await registerVoice({
         voiceRef,
-        displayName: String(
-          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
-        ),
+        ownerUid: actor.uid,
         kind: 'designed',
+        displayName: finalName.slice(0, 160),
+        createdAtMs: Date.now(),
       });
+      res.json({ voiceRef, displayName: finalName, kind: 'designed' });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });

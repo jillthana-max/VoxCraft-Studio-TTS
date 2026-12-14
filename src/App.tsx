@@ -1105,7 +1105,12 @@ export default function App() {
               }
             }}
             onDeleteCustomVoice={(id) => {
+              const target = customVoices.find((v) => v.id === id);
               setCustomVoices((prev) => prev.filter((v) => v.id !== id));
+              // spec §5.6: deleting removes the voice at Gemini too (server keeps the consent evidence)
+              if (target?.voiceRef && /^voice(key)?_/.test(target.voiceRef)) {
+                void authFetch(`/api/voices/${encodeURIComponent(target.voiceRef)}`, { method: 'DELETE' }).catch(() => {});
+              }
               if (authUser?.uid && cloudHydratedRef.current) {
                 void deleteCloudCustomVoice(authUser.uid, id).catch(() => {});
               }

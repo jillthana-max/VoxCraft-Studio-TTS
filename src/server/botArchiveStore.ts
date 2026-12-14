@@ -74,7 +74,8 @@ export function isCloudArchiveEnabled(): boolean {
   return cloudArchiveEnabled;
 }
 
-function getAdminServices(): {
+/** Firestore + Storage bucket via firebase-admin, or null when Google credentials are unavailable. */
+export function getAdminServices(): {
   db: Firestore;
   bucket: ReturnType<ReturnType<typeof getStorage>['bucket']> | null;
 } | null {
