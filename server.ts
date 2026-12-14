@@ -1420,7 +1420,18 @@ async function startServer() {
 
       const ownVoices = [];
       for (const v of customVoices) {
-        if (await visible(v.voiceRef)) ownVoices.push(v);
+        if (!(await visible(v.voiceRef))) continue;
+        ownVoices.push(v);
+        // Legacy voices (cloned before the registry existed) become the owner's on first listing
+        if (actor.role === 'owner' && !mine.has(v.voiceRef)) {
+          await registerVoice({
+            voiceRef: v.voiceRef,
+            ownerUid: actor.uid,
+            kind: v.kind === 'designed' ? 'designed' : 'replicated',
+            displayName: String(v.name).slice(0, 160),
+            createdAtMs: Date.now(),
+          }).catch((err) => console.error('[voices] Could not register legacy voice:', err));
+        }
       }
       res.json({ voices: ownVoices, rawCount: ownVoices.length });
     } catch (err) {

@@ -157,3 +157,12 @@ test('daily counters reset on a new Thai day but monthly totals stay', () => {
   assert.equal(next.dayCostThb, 0);
   assert.equal(next.monthCostThb, 0.5);
 });
+
+test('toFirestoreBotRecord adds an expiresAt Date matching expiresAtMs (for Firestore TTL)', async () => {
+  const { toFirestoreBotRecord } = await import('./botArchiveUtils.ts');
+  const rec = { id: 'bot_1', createdAtMs: 1000, expiresAtMs: 1000 + BOT_RETENTION_MS } as never;
+  const doc = toFirestoreBotRecord(rec);
+  assert.ok(doc.expiresAt instanceof Date);
+  assert.equal((doc.expiresAt as Date).getTime(), 1000 + BOT_RETENTION_MS);
+  assert.equal(doc.id, 'bot_1');
+});

@@ -18,6 +18,7 @@ import {
   isBotRecordExpired,
   isSafeBotRecordId,
   normalizeBotUsageLedger,
+  toFirestoreBotRecord,
   type BotHistoryRecord,
   type BotHistoryResponse,
   type BotUsageLedger,
@@ -333,7 +334,7 @@ export async function recordBotSpeechArchive(params: {
           now,
         );
         tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
-        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), persistedRecord);
+        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), toFirestoreBotRecord(persistedRecord));
       });
 
       storageBackend = 'cloud';
