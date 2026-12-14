@@ -93,6 +93,8 @@ import {
 } from './src/shared/pricing.ts';
 import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES, SUPPORTED_LANGUAGES, getVoicePreviewSample } from './src/shared/catalog.ts';
 import { getOrCreatePreview, previewObjectPath } from './src/server/previewCache.ts';
+import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from './src/server/slipStore.ts';
+import { createCreditRouter } from './src/server/creditRoutes.ts';
 import {
   normalizeContexts,
   normalizeGender,
@@ -370,8 +372,12 @@ async function startServer() {
   app.set('case sensitive routing', true);
   app.use(securityHeaders);
   const jsonSmall = express.json({ limit: bodyLimitFor('/') });
-  const jsonLarge = express.json({ limit: '35mb' });
-  app.use((req, res, next) => (bodyLimitFor(req.path) === '35mb' ? jsonLarge : jsonSmall)(req, res, next));
+  const jsonParsers = {
+    '1mb': jsonSmall,
+    '12mb': express.json({ limit: '12mb' }),
+    '35mb': express.json({ limit: '35mb' }),
+  };
+  app.use((req, res, next) => jsonParsers[bodyLimitFor(req.path)](req, res, next));
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
@@ -640,6 +646,17 @@ async function startServer() {
   const configStore = createConfigStore(
     adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
   );
+  const slipService = createSlipService({
+    repo: (() => {
+      if (adminServices?.bucket) return createFirestoreSlipRepo(adminServices.db, adminServices.bucket);
+      if (process.env.NODE_ENV === 'production' && process.env.ALLOW_MEMORY_CREDIT_STORE !== 'true') {
+        throw new Error('Slip store requires Firestore and a Storage bucket in production');
+      }
+      return createMemorySlipRepo();
+    })(),
+    credits: creditStore,
+    getPacks: () => configStore.getPacks(),
+  });
   async function billingActorFrom(res: express.Response): Promise<BillingActor> {
     const a = res.locals.authUser as { actor: 'user' | 'bot' };
     const actor = await actorFrom(res);
@@ -873,6 +890,9 @@ async function startServer() {
       });
     }
   });
+
+  // Wallet + slip top-ups for the signed-in user (spec §5.5)
+  app.use('/api/credits', createCreditRouter({ credits: creditStore, config: configStore, slips: slipService }));
 
   // Verified session check endpoint
   app.get('/api/auth/me', asyncRoute(async (_req, res) => {

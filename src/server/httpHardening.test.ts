@@ -10,6 +10,11 @@ test('bodyLimitFor gives 35mb only to transcribe and replicate', () => {
   }
 });
 
+test('slip upload path gets 12mb', () => {
+  assert.equal(bodyLimitFor('/api/credits/slips'), '12mb');
+  assert.equal(bodyLimitFor('/api/credits'), '1mb');
+});
+
 test('securityHeaders sets HSTS, frame denial, nosniff, referrer policy and report-only CSP', () => {
   const headers: Record<string, string> = {};
   let nextCalled = false;

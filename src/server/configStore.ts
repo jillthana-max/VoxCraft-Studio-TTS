@@ -50,6 +50,31 @@ export function createFirestoreConfigBackend(db: Firestore): ConfigBackend {
 
 const TTL_MS = 60_000;
 
+/** Owner's bank details shown on the top-up page; typed by the owner in admin, never in code. */
+export interface PaymentInfo {
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  promptPayId: string;
+  note: string;
+}
+const PAYMENT_FIELDS = ['bankName', 'accountName', 'accountNumber', 'promptPayId', 'note'] as const;
+const EMPTY_PAYMENT: PaymentInfo = { bankName: '', accountName: '', accountNumber: '', promptPayId: '', note: '' };
+
+export function validatePaymentInfo(input: unknown): { ok: true; info: PaymentInfo } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object') return { ok: false, error: 'Payment info must be an object.' };
+  const info = { ...EMPTY_PAYMENT };
+  for (const k of PAYMENT_FIELDS) {
+    const v = (input as Record<string, unknown>)[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'string') return { ok: false, error: `${k} must be text.` };
+    const t = v.trim();
+    if (t.length > 120) return { ok: false, error: `${k} must be at most 120 characters.` };
+    info[k] = t;
+  }
+  return { ok: true, info };
+}
+
 export function createConfigStore(backend: ConfigBackend) {
   const cache = new Map<string, { at: number; value: unknown }>();
 
@@ -94,6 +119,18 @@ export function createConfigStore(backend: ConfigBackend) {
       if (!v.ok) throw new ConfigValidationError(v.error);
       await save('packs', v.packs, adminUid);
       return v.packs;
+    },
+    getPaymentInfo(): Promise<PaymentInfo> {
+      return cached('paymentInfo', (raw) => {
+        const v = raw == null ? null : validatePaymentInfo(raw);
+        return v && v.ok ? v.info : { ...EMPTY_PAYMENT };
+      });
+    },
+    async savePaymentInfo(input: unknown, adminUid: string): Promise<PaymentInfo> {
+      const v = validatePaymentInfo(input);
+      if (!v.ok) throw new ConfigValidationError(v.error);
+      await save('paymentInfo', v.info, adminUid);
+      return v.info;
     },
   };
 }

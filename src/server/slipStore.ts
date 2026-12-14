@@ -1,0 +1,288 @@
+/**
+ * Slip top-up (spec §5.5, method ก: owner approves by hand). The server reads the slip QR and
+ * claims `slipRefs/{sha256}` with create semantics, so one slip can never be used twice — even
+ * after rejection. Approval flips the slip status inside the same transaction as the topup.
+ */
+import { randomUUID } from 'node:crypto';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { CreditPack } from '../shared/pricing.ts';
+import type { CreditStore } from './creditStore.ts';
+import { readSlipQr, slipRefKey } from './slipQr.ts';
+
+export type SlipStatus = 'pending' | 'approved' | 'rejected';
+
+export interface SlipDoc {
+  id: string;
+  uid: string;
+  email: string;
+  packId: string;
+  packThb: number;
+  packCredits: number;
+  status: SlipStatus;
+  qrReadable: boolean;
+  qrKey: string | null;
+  imagePath: string;
+  mime: string;
+  createdAt: Date;
+  decidedAt?: Date;
+  decidedBy?: string;
+  transferredThb?: number;
+  creditsGranted?: number;
+  rejectReason?: string;
+}
+
+export type SlipErrorCode =
+  | 'UNKNOWN_PACK'
+  | 'TOO_MANY_PENDING'
+  | 'SLIP_DUPLICATE'
+  | 'SLIP_NOT_PENDING'
+  | 'SLIP_NOT_FOUND'
+  | 'BAD_IMAGE'
+  | 'BAD_INPUT';
+
+const STATUS: Record<SlipErrorCode, number> = {
+  UNKNOWN_PACK: 400,
+  TOO_MANY_PENDING: 429,
+  SLIP_DUPLICATE: 409,
+  SLIP_NOT_PENDING: 409,
+  SLIP_NOT_FOUND: 404,
+  BAD_IMAGE: 400,
+  BAD_INPUT: 400,
+};
+
+export class SlipError extends Error {
+  status: number;
+  constructor(public code: SlipErrorCode, message?: string) {
+    super(message ?? code);
+    this.name = 'SlipError';
+    this.status = STATUS[code];
+  }
+}
+
+/** Pluggable check (spec §5.5.5): `manual` leaves slips pending; slipok/easyslip can auto-approve later. */
+export interface SlipVerifier {
+  name: string;
+  check(slip: SlipDoc): Promise<{ decision: 'pending' }>;
+}
+export const manualVerifier: SlipVerifier = { name: 'manual', check: async () => ({ decision: 'pending' }) };
+
+export const MAX_PENDING_SLIPS = 3;
+export const MAX_SLIP_BYTES = 8 * 1024 * 1024;
+
+export interface SlipRepo {
+  /** Create-only claim; false when the key already exists. */
+  claimRef(qrKey: string, slipId: string, uid: string): Promise<boolean>;
+  releaseRef(qrKey: string): Promise<void>;
+  saveImage(path: string, image: Buffer, mime: string): Promise<void>;
+  create(slip: SlipDoc): Promise<void>;
+  get(id: string): Promise<SlipDoc | null>;
+  listByUid(uid: string): Promise<SlipDoc[]>;
+  listByStatus(status: SlipStatus): Promise<SlipDoc[]>;
+  /** Inside a transaction (tx null for memory): require pending + uid, then apply patch. */
+  decide(tx: Transaction | null, id: string, uid: string, patch: Partial<SlipDoc>): Promise<void>;
+}
+
+const newest = (a: SlipDoc, b: SlipDoc) => b.createdAt.getTime() - a.createdAt.getTime();
+
+export function createSlipService(deps: {
+  repo: SlipRepo;
+  credits: CreditStore;
+  getPacks: () => Promise<CreditPack[]>;
+  verifier?: SlipVerifier;
+}) {
+  const { repo, credits } = deps;
+  const verifier = deps.verifier ?? manualVerifier;
+
+  return {
+    async submitSlip(input: { uid: string; email: string; packId: string; image: Buffer; mime: string }): Promise<SlipDoc> {
+      const pack = (await deps.getPacks()).find((p) => p.id === input.packId);
+      if (!pack) throw new SlipError('UNKNOWN_PACK', 'Unknown pack.');
+      if (input.mime !== 'image/jpeg' && input.mime !== 'image/png') throw new SlipError('BAD_IMAGE', 'Only JPEG and PNG slips are accepted.');
+      if (input.image.length === 0 || input.image.length > MAX_SLIP_BYTES) throw new SlipError('BAD_IMAGE', 'Slip image must be at most 8 MB.');
+      const pending = (await repo.listByUid(input.uid)).filter((s) => s.status === 'pending');
+      if (pending.length >= MAX_PENDING_SLIPS) throw new SlipError('TOO_MANY_PENDING', 'You already have 3 slips waiting for review.');
+
+      let qrText: string | null;
+      try {
+        qrText = readSlipQr(input.image, input.mime);
+      } catch (err) {
+        throw new SlipError('BAD_IMAGE', err instanceof Error ? err.message : 'Unreadable image.');
+      }
+
+      const id = `s_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+      const qrKey = qrText ? slipRefKey(qrText) : null;
+      if (qrKey && !(await repo.claimRef(qrKey, id, input.uid))) {
+        throw new SlipError('SLIP_DUPLICATE', 'This slip has already been submitted.');
+      }
+      const slip: SlipDoc = {
+        id,
+        uid: input.uid,
+        email: input.email,
+        packId: pack.id,
+        packThb: pack.thb,
+        packCredits: pack.credits,
+        status: 'pending',
+        qrReadable: Boolean(qrKey),
+        qrKey,
+        imagePath: `slips/${input.uid}/${id}.${input.mime === 'image/png' ? 'png' : 'jpg'}`,
+        mime: input.mime,
+        createdAt: new Date(),
+      };
+      try {
+        await repo.saveImage(slip.imagePath, input.image, input.mime);
+        await repo.create(slip);
+      } catch (err) {
+        if (qrKey) await repo.releaseRef(qrKey).catch(() => undefined);
+        throw err;
+      }
+      await verifier.check(slip);
+      return slip;
+    },
+
+    async listSlips(q: { uid?: string; status?: SlipStatus; limit?: number }): Promise<SlipDoc[]> {
+      const rows = q.uid ? await repo.listByUid(q.uid) : await repo.listByStatus(q.status ?? 'pending');
+      return rows.filter((s) => !q.status || s.status === q.status).sort(newest).slice(0, q.limit ?? 100);
+    },
+
+    getSlip: (id: string) => repo.get(id),
+
+    async approveSlip(input: { slipId: string; adminUid: string; transferredThb: number; credits: number }): Promise<SlipDoc> {
+      if (!Number.isFinite(input.transferredThb) || input.transferredThb <= 0 || input.transferredThb > 1_000_000) {
+        throw new SlipError('BAD_INPUT', 'Transferred amount must be a positive number.');
+      }
+      if (!Number.isInteger(input.credits) || input.credits <= 0 || input.credits > 100_000_000) {
+        throw new SlipError('BAD_INPUT', 'Credits must be a whole number ≥ 1.');
+      }
+      const slip = await repo.get(input.slipId);
+      if (!slip) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+      if (slip.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
+      const patch: Partial<SlipDoc> = {
+        status: 'approved',
+        decidedAt: new Date(),
+        decidedBy: input.adminUid,
+        transferredThb: input.transferredThb,
+        creditsGranted: input.credits,
+      };
+      await credits.topup(
+        slip.uid,
+        input.credits,
+        { slipId: slip.id, packId: slip.packId, transferredThb: input.transferredThb, adminUid: input.adminUid },
+        (tx) => repo.decide(tx, slip.id, slip.uid, patch),
+      );
+      return { ...slip, ...patch };
+    },
+
+    async rejectSlip(input: { slipId: string; adminUid: string; reason: string }): Promise<SlipDoc> {
+      const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+      if (reason.length < 3 || reason.length > 300) throw new SlipError('BAD_INPUT', 'A reason of 3–300 characters is required.');
+      const slip = await repo.get(input.slipId);
+      if (!slip) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+      const patch: Partial<SlipDoc> = { status: 'rejected', decidedAt: new Date(), decidedBy: input.adminUid, rejectReason: reason };
+      await repo.decide(null, slip.id, slip.uid, patch);
+      return { ...slip, ...patch };
+    },
+  };
+}
+
+export type SlipService = ReturnType<typeof createSlipService>;
+
+// ---------------------------------------------------------------- memory repo (tests / local dev)
+
+export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer> } {
+  const refs = new Map<string, string>();
+  const slips = new Map<string, SlipDoc>();
+  const images = new Map<string, Buffer>();
+  return {
+    images,
+    async claimRef(key, slipId) {
+      if (refs.has(key)) return false;
+      refs.set(key, slipId);
+      return true;
+    },
+    async releaseRef(key) {
+      refs.delete(key);
+    },
+    async saveImage(path, image) {
+      images.set(path, image);
+    },
+    async create(slip) {
+      slips.set(slip.id, { ...slip });
+    },
+    async get(id) {
+      const s = slips.get(id);
+      return s ? { ...s } : null;
+    },
+    async listByUid(uid) {
+      return [...slips.values()].filter((s) => s.uid === uid).map((s) => ({ ...s }));
+    },
+    async listByStatus(status) {
+      return [...slips.values()].filter((s) => s.status === status).map((s) => ({ ...s }));
+    },
+    async decide(_tx, id, uid, patch) {
+      const s = slips.get(id);
+      if (!s || s.uid !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+      if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
+      slips.set(id, { ...s, ...patch });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Firestore + Storage repo
+
+type Bucket = { file(path: string): { save(data: Buffer, opts: object): Promise<unknown> } };
+
+function fromDoc(d: FirebaseFirestore.DocumentData): SlipDoc {
+  const toDate = (v: unknown) => (v && typeof (v as { toDate?: () => Date }).toDate === 'function' ? (v as { toDate: () => Date }).toDate() : (v as Date));
+  return { ...(d as SlipDoc), createdAt: toDate(d.createdAt), ...(d.decidedAt ? { decidedAt: toDate(d.decidedAt) } : {}) };
+}
+
+function clean<T extends object>(o: T): T {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+}
+
+export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo {
+  const slips = db.collection('slips');
+  const refs = db.collection('slipRefs');
+  return {
+    async claimRef(key, slipId, uid) {
+      try {
+        await refs.doc(key).create({ slipId, uid, at: new Date() });
+        return true;
+      } catch (err) {
+        if ((err as { code?: number }).code === 6) return false; // ALREADY_EXISTS
+        throw err;
+      }
+    },
+    async releaseRef(key) {
+      await refs.doc(key).delete();
+    },
+    async saveImage(path, image, mime) {
+      await bucket.file(path).save(image, { resumable: false, contentType: mime });
+    },
+    async create(slip) {
+      await slips.doc(slip.id).create(clean(slip));
+    },
+    async get(id) {
+      const snap = await slips.doc(id).get();
+      return snap.exists ? fromDoc(snap.data()!) : null;
+    },
+    async listByUid(uid) {
+      const snap = await slips.where('uid', '==', uid).limit(200).get();
+      return snap.docs.map((d) => fromDoc(d.data()));
+    },
+    async listByStatus(status) {
+      const snap = await slips.where('status', '==', status).limit(500).get();
+      return snap.docs.map((d) => fromDoc(d.data()));
+    },
+    async decide(tx, id, uid, patch) {
+      const apply = async (t: Transaction) => {
+        const snap = await t.get(slips.doc(id));
+        if (!snap.exists || snap.get('uid') !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+        if (snap.get('status') !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
+        t.update(slips.doc(id), clean(patch));
+      };
+      if (tx) await apply(tx);
+      else await db.runTransaction(apply);
+    },
+  };
+}

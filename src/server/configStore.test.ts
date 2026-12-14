@@ -26,3 +26,14 @@ test('a stored table that became invalid falls back to defaults', async () => {
   const cfg = createConfigStore(backend);
   assert.deepEqual(await cfg.getPricing(), DEFAULT_PRICING);
 });
+
+test('payment info defaults to empty and rejects fields over 120 chars', async () => {
+  const cfg = createConfigStore(createMemoryConfigBackend());
+  assert.deepEqual(await cfg.getPaymentInfo(), { bankName: '', accountName: '', accountNumber: '', promptPayId: '', note: '' });
+  await assert.rejects(() => cfg.savePaymentInfo({ bankName: 'x'.repeat(121) }, 'admin'));
+  await assert.rejects(() => cfg.savePaymentInfo({ bankName: 42 }, 'admin'));
+  const saved = await cfg.savePaymentInfo({ bankName: ' Test Bank ', accountName: 'Example Co', accountNumber: '000-0-00000-0' }, 'admin');
+  assert.equal(saved.bankName, 'Test Bank');
+  assert.equal(saved.note, '');
+  assert.deepEqual(await cfg.getPaymentInfo(), saved);
+});
