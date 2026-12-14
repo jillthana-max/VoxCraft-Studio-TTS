@@ -32,6 +32,7 @@ import {
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
 import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
+import { USER_AGENT } from './src/server/userAgent.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -95,7 +96,7 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     },
   });
@@ -106,7 +107,7 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
     apiVersion: 'v1beta',
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     },
   });
@@ -518,7 +519,7 @@ async function startServer() {
       method: 'GET',
       headers: {
         'x-goog-api-key': process.env.GEMINI_API_KEY,
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     });
     const data = await resp.json().catch(() => ({}));
@@ -1229,7 +1230,7 @@ async function startServer() {
         method: 'GET',
         headers: {
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
       });
       const data = await resp.json().catch(() => ({}));
@@ -1329,7 +1330,7 @@ async function startServer() {
           method: 'GET',
           headers: {
             'x-goog-api-key': process.env.GEMINI_API_KEY!,
-            'User-Agent': 'aistudio-build',
+            'User-Agent': USER_AGENT,
           },
         });
         const json = await r.json().catch(() => ({}));
@@ -1525,7 +1526,7 @@ async function startServer() {
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
         body: JSON.stringify(payload),
       });
@@ -1590,7 +1591,7 @@ async function startServer() {
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
         body: JSON.stringify(payload),
       });
