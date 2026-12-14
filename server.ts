@@ -50,6 +50,7 @@ import {
 } from './src/server/voiceOwnership.ts';
 import { getVoice, listVoicesOwnedBy, markVoiceDeleted, registerVoice } from './src/server/voiceRegistry.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
+import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -342,12 +343,12 @@ async function startServer() {
   }
   const app = express();
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
-  app.use(express.json({ limit: '35mb' }));
+  // Cloud Run sits behind one Google front end: trust it so req.ip is the real client
+  app.set('trust proxy', 1);
+  app.use(securityHeaders);
+  const jsonSmall = express.json({ limit: bodyLimitFor('/') });
+  const jsonLarge = express.json({ limit: '35mb' });
+  app.use((req, res, next) => (bodyLimitFor(req.path) === '35mb' ? jsonLarge : jsonSmall)(req, res, next));
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
