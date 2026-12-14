@@ -35,6 +35,8 @@ import type {
   VoicePitch,
 } from '../shared/types';
 import { convertBlobToWavBase64, formatDuration } from '../utils/audioClient';
+import { formatCredits } from '../utils/creditFormat';
+import { quoteVoiceCreation, type PricingTable } from '../shared/pricing';
 import { authFetch } from '../utils/firebase';
 import { t } from '../utils/i18n';
 
@@ -62,6 +64,8 @@ interface VoiceLabViewProps {
   onPreviewVoice: (voice: VoiceEntry) => void;
   onAddCustomVoice: (voice: VoiceEntry) => void;
   onDeleteCustomVoice: (id: string) => void;
+  /** Price table for credit labels; null for free roles (owner/trusted). */
+  pricing?: PricingTable | null;
 }
 
 interface AudioCaptureSlotProps {
@@ -261,6 +265,7 @@ export function VoiceLabView({
   onPreviewVoice,
   onAddCustomVoice,
   onDeleteCustomVoice,
+  pricing = null,
 }: VoiceLabViewProps) {
   const [subTab, setSubTab] = useState<VoiceLabSubTab>('library');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -1289,7 +1294,10 @@ export function VoiceLabView({
                   ) : (
                     <Mic className="h-4 w-4" aria-hidden="true" />
                   )}
-                  <span>{cloning ? t(locale, 'cloningBtn') : t(locale, 'createCloneBtn')}</span>
+                  <span>
+                    {cloning ? t(locale, 'cloningBtn') : t(locale, 'createCloneBtn')}
+                    {!cloning && pricing && <span className="font-mono-num opacity-80"> · {formatCredits(quoteVoiceCreation(pricing, 'clone'))}</span>}
+                  </span>
                 </button>
               </form>
             )}
@@ -1406,7 +1414,10 @@ export function VoiceLabView({
                   ) : (
                     <Wand2 className="h-4 w-4" aria-hidden="true" />
                   )}
-                  <span>{designing ? t(locale, 'designingBtn') : t(locale, 'createDesignBtn')}</span>
+                  <span>
+                    {designing ? t(locale, 'designingBtn') : t(locale, 'createDesignBtn')}
+                    {!designing && pricing && <span className="font-mono-num opacity-80"> · {formatCredits(quoteVoiceCreation(pricing, 'design'))}</span>}
+                  </span>
                 </button>
               </form>
             )}

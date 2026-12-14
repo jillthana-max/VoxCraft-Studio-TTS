@@ -71,6 +71,8 @@ import {
 import {
   ensureWavBuffer,
   getWavDurationSeconds,
+  isWavBuffer,
+  parseWavBuffer,
   stitchWavClips,
 } from './src/server/wavUtils.ts';
 import {
@@ -1491,10 +1493,23 @@ async function startServer() {
         : 'Transcribe this audio accurately in the exact spoken language. Return only the spoken text without timestamps or extra commentary.';
 
     const payer = await billingActorFrom(res);
-    const audioBytes = Buffer.byteLength(audioBase64, 'base64');
+    const audioBuf = Buffer.from(audioBase64, 'base64');
+    const audioBytes = audioBuf.length;
+    // WAV carries its exact length in the header — bill that; other formats use the byte floor.
+    let wavSec: number | null = null;
+    if (cleanMime === 'audio/wav' || cleanMime === 'audio/x-wav') {
+      // Trust the header only for a real PCM WAV with a normal sample rate; else use the byte floor
+      if (isWavBuffer(audioBuf)) {
+        const info = parseWavBuffer(audioBuf);
+        if (info.sampleRate >= 8000 && info.sampleRate <= 48000 && [8, 16, 24, 32].includes(info.bitsPerSample)) {
+          const sec = getWavDurationSeconds(audioBuf);
+          wavSec = Number.isFinite(sec) && sec > 0 ? sec : null;
+        }
+      }
+    }
     try {
       const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
-        quoteTranscribe(t, Number(durationSec), audioBytes).credits,
+        wavSec !== null ? quoteTranscribe(t, wavSec, 0).credits : quoteTranscribe(t, Number(durationSec), audioBytes).credits,
       );
       const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
         const { ttsAi } = getClients();
