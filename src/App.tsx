@@ -14,7 +14,6 @@ import {
   STARTER_SCRIPTS,
   SUPPORTED_LANGUAGES,
   getVoicePreviewCacheKey,
-  getVoicePreviewSample,
 } from './shared/catalog';
 import {
   appendNewCatalogVoices,
@@ -47,7 +46,6 @@ import type {
 } from './shared/types';
 import type { BotHistoryRecord, BotHistoryResponse } from './server/botArchiveUtils';
 import {
-  base64ToBlob,
   downloadBlob,
   downloadRecordMp3,
   sanitizeFilename,
@@ -837,7 +835,6 @@ export default function App() {
     const langObj =
       SUPPORTED_LANGUAGES.find((l) => l.code === langCode) ?? SUPPORTED_LANGUAGES[0];
     const cacheKey = getVoicePreviewCacheKey(voice.voiceRef, langObj.code, voice.gender);
-    const previewText = getVoicePreviewSample(langObj.code, voice.gender);
 
     const cached = await getCachedPreview(cacheKey);
     if (cached) {
@@ -854,38 +851,15 @@ export default function App() {
 
     setPreviewingVoiceRef(voice.voiceRef);
     try {
-      const modelForPreview = 'gemini-3.8-flash-lite-tts';
-      const resp = await authFetch('/api/tts/speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: modelForPreview,
-          mode: 'single',
-          language: langObj.code,
-          voiceRef: voice.voiceRef,
-          ultraHuman: false,
-          globalSpeed: 1.0,
-          segments: [
-            {
-              speaker: 'A',
-              text: previewText,
-              emotion: 'natural',
-              customStyle: '',
-              speed: 1.0,
-              pauseAfterMs: 0,
-            },
-          ],
-        }),
-      });
-      const data = await resp.json();
+      // Free server-cached preview (spec §5.4.3) — no credits, shared by everyone
+      const qs = new URLSearchParams({ voiceRef: voice.voiceRef, language: langObj.code, gender: voice.gender });
+      const resp = await authFetch(`/api/voices/preview?${qs.toString()}`);
       if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
         setPreviewError(data.error || 'Voice preview failed.');
         return;
       }
-      if (data.usage) {
-        handleRecordUsageCost({ ...data.usage, action: 'preview' });
-      }
-      const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
+      const blob = await resp.blob();
       await setCachedPreview(cacheKey, blob);
       playPreviewBlob(blob);
     } catch (err) {

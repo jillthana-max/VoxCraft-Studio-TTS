@@ -91,7 +91,8 @@ import {
   type PaidFeature,
   type PricingTable,
 } from './src/shared/pricing.ts';
-import { EMOTION_PRESETS, SUPPORTED_LANGUAGES } from './src/shared/catalog.ts';
+import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES, SUPPORTED_LANGUAGES, getVoicePreviewSample } from './src/shared/catalog.ts';
+import { getOrCreatePreview, previewObjectPath } from './src/server/previewCache.ts';
 import {
   normalizeContexts,
   normalizeGender,
@@ -1553,6 +1554,106 @@ async function startServer() {
   }));
 
   // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
+  // Free cached voice previews (spec §5.4.3): synthesized once, stored server-only, shared.
+  const memoryPreviews = new Map<string, Buffer>();
+  app.get('/api/voices/preview', asyncRoute(async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const voiceRef = typeof req.query.voiceRef === 'string' ? req.query.voiceRef.trim() : '';
+    const langCode = typeof req.query.language === 'string' ? req.query.language : 'th';
+    const langObj = SUPPORTED_LANGUAGES.find((l) => l.code === langCode) ?? SUPPORTED_LANGUAGES[0];
+    const prebuilt = PREBUILT_GEMINI_VOICES.find((v) => v.voiceRef === voiceRef);
+    const actor = await actorFrom(res);
+
+    let objectPath: string;
+    let gender: VoiceEntry['gender'];
+    try {
+      if (prebuilt) {
+        gender = prebuilt.gender; // from the catalog, never from the client
+        objectPath = previewObjectPath(voiceRef, langObj.code, gender);
+      } else {
+        if (!isCustomVoiceId(voiceRef)) {
+          res.status(400).json({ error: 'Unknown voice.' });
+          return;
+        }
+        await assertVoicesAllowed([voiceRef], actor);
+        const g = req.query.gender;
+        gender = g === 'male' || g === 'female' ? g : 'neutral';
+        objectPath = previewObjectPath(voiceRef, langObj.code, gender, actor.uid);
+      }
+    } catch (err) {
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid preview request.' });
+      return;
+    }
+
+    const bucket = getAdminServices()?.bucket ?? null;
+    const previewModel = 'gemini-3.8-flash-lite-tts';
+    try {
+      const result = await getOrCreatePreview(
+        {
+          read: async (p) => {
+            if (!bucket) return memoryPreviews.get(p) ?? null;
+            const file = bucket.file(p);
+            const [exists] = await file.exists();
+            return exists ? (await file.download())[0] : null;
+          },
+          write: async (p, wav) => {
+            if (!bucket) {
+              memoryPreviews.set(p, wav);
+              return;
+            }
+            await bucket.file(p).save(wav, { resumable: false, contentType: 'audio/wav' });
+          },
+          synth: async (ref, text) => {
+            const style = buildStyleDirective({
+              emotion: 'natural',
+              customStyle: '',
+              language: langObj.code,
+              speed: 1,
+              ultraHuman: false,
+            });
+            const r = await synthesizeSingleCall({ model: previewModel, voiceRef: ref, text, style });
+            const usage = estimateUsageCost({
+              model: previewModel,
+              action: 'preview',
+              inputTokens: r.inputTokens || undefined,
+              outputTokens: r.outputTokens || undefined,
+              fallbackTextLength: text.length,
+              fallbackDurationSec: getWavDurationSeconds(r.wav),
+            });
+            return { wav: r.wav, usage };
+          },
+        },
+        objectPath,
+        voiceRef,
+        getVoicePreviewSample(langObj.code, gender),
+      );
+      if (result.usage) {
+        creditStore
+          .recordUsage({
+            uid: actor.uid,
+            role: actor.role,
+            feature: 'speak',
+            model: previewModel,
+            credits: 0,
+            costThb: result.usage.estimatedCostThb,
+          })
+          .catch((err) => console.error('[previews] Could not record usage:', err instanceof Error ? err.message : err));
+      }
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.type('audio/wav').send(result.wav);
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  }));
+
   app.delete('/api/voices/:voiceRef', asyncRoute(async (req, res) => {
     const voiceRef = String(req.params.voiceRef ?? '');
     if (!/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !isCustomVoiceId(voiceRef)) {
@@ -1575,6 +1676,12 @@ async function startServer() {
         const data = await resp.json().catch(() => ({}));
         res.status(resp.status).json({ error: data?.error?.message || `Voice delete failed (HTTP ${resp.status})` });
         return;
+      }
+      const previewBucket = getAdminServices()?.bucket;
+      if (previewBucket && /^[a-zA-Z0-9_-]{1,128}$/.test(actor.uid)) {
+        await previewBucket
+          .deleteFiles({ prefix: `voice-previews/custom/${actor.uid}/${voiceRef}_` })
+          .catch((err) => console.error('[previews] Could not delete previews:', err instanceof Error ? err.message : err));
       }
       if (rec) {
         await markVoiceDeleted(voiceRef);
