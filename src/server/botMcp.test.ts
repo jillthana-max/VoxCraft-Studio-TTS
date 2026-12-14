@@ -156,3 +156,38 @@ test('MCP tools/call executes list_voices and generate_speech cleanly', async ()
   assert.equal(speakBody.result.content[0].mimeType, 'audio/mpeg');
   assert.equal(speakBody.result.content[0].data, 'SUQzAwAAAA==');
 });
+
+test('validateBotSpeakPayload reads forceNew (default false)', () => {
+  const plain = validateBotSpeakPayload({ text: 'hi' });
+  assert.equal(plain.ok && plain.data.forceNew, false);
+  const forced = validateBotSpeakPayload({ text: 'hi', forceNew: true });
+  assert.equal(forced.ok && forced.data.forceNew, true);
+});
+
+test('MCP generate_speech reports reused and auto_direct_script forwards forceNew', async () => {
+  let directForceNew: boolean | undefined;
+  const usage = { model: 'm', action: 'generate' as const, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0, estimatedCostThb: 0, timestamp: 1 };
+  const handlers = {
+    generateSpeech: async () => ({
+      audioBase64: 'AA==', mimeType: 'audio/mpeg', format: 'mp3' as const, durationSec: 1, fileSizeBytes: 1,
+      modelUsed: 'm', voiceUsed: 'Kore', usage, reused: true,
+    }),
+    autoDirectScript: async (input: { forceNew: boolean }) => {
+      directForceNew = input.forceNew;
+      return { directorNotes: '', segments: [], usage };
+    },
+    listCustomVoices: async () => [],
+  };
+  const speak = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'generate_speech', arguments: { text: 'x' } } },
+    handlers,
+  );
+  const content = (speak.body as { result: { content: Array<{ type: string; text?: string }> } }).result.content;
+  assert.equal(JSON.parse(content[1].text as string).reused, true);
+
+  await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'auto_direct_script', arguments: { text: 'x', forceNew: true } } },
+    handlers,
+  );
+  assert.equal(directForceNew, true);
+});

@@ -9,6 +9,10 @@ export interface BotUsageLedger {
   monthCostUsd: number;
   monthCostThb: number;
   monthCalls: number;
+  dayKey: string;
+  dayCostThb: number;
+  daySpeakCalls: number;
+  dayDirectCalls: number;
   totalCostUsd: number;
   totalCostThb: number;
   totalCalls: number;
@@ -42,6 +46,8 @@ export interface BotHistoryRecord {
   createdAtMs: number;
   expiresAtMs: number;
   hasAudio: boolean;
+  /** Fingerprint of the generation inputs; identical requests reuse this file. */
+  requestHash?: string;
 }
 
 export interface BotHistoryResponse {
@@ -79,12 +85,21 @@ export function getDaysRemainingBeforePurge(
   return Math.min(retentionDays, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
 }
 
+/** Calendar day in Thai time (UTC+7), e.g. "2026-12-14". */
+export function getBangkokDayKey(nowMs: number = Date.now()): string {
+  return new Date(nowMs + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export function createEmptyBotUsageLedger(nowMs: number = Date.now()): BotUsageLedger {
   return {
     monthKey: getCurrentMonthKey(new Date(nowMs)),
     monthCostUsd: 0,
     monthCostThb: 0,
     monthCalls: 0,
+    dayKey: getBangkokDayKey(nowMs),
+    dayCostThb: 0,
+    daySpeakCalls: 0,
+    dayDirectCalls: 0,
     totalCostUsd: 0,
     totalCostThb: 0,
     totalCalls: 0,
@@ -108,11 +123,17 @@ export function normalizeBotUsageLedger(
   if (!raw || typeof raw !== 'object') return base;
 
   const sameMonth = raw.monthKey === currentMonth;
+  const currentDay = getBangkokDayKey(nowMs);
+  const sameDay = raw.dayKey === currentDay;
   return {
     monthKey: currentMonth,
     monthCostUsd: sameMonth ? Math.max(0, Number(raw.monthCostUsd) || 0) : 0,
     monthCostThb: sameMonth ? Math.max(0, Number(raw.monthCostThb) || 0) : 0,
     monthCalls: sameMonth ? Math.max(0, Math.round(Number(raw.monthCalls) || 0)) : 0,
+    dayKey: currentDay,
+    dayCostThb: sameDay ? Math.max(0, Number(raw.dayCostThb) || 0) : 0,
+    daySpeakCalls: sameDay ? Math.max(0, Math.round(Number(raw.daySpeakCalls) || 0)) : 0,
+    dayDirectCalls: sameDay ? Math.max(0, Math.round(Number(raw.dayDirectCalls) || 0)) : 0,
     totalCostUsd: Math.max(0, Number(raw.totalCostUsd) || 0),
     totalCostThb: Math.max(0, Number(raw.totalCostThb) || 0),
     totalCalls: Math.max(0, Math.round(Number(raw.totalCalls) || 0)),
@@ -143,6 +164,9 @@ export function applyBotUsageToLedger(
     monthCostUsd: normalized.monthCostUsd + addUsd,
     monthCostThb: normalized.monthCostThb + addThb,
     monthCalls: normalized.monthCalls + 1,
+    dayCostThb: normalized.dayCostThb + addThb,
+    daySpeakCalls: normalized.daySpeakCalls + (kind === 'speak' ? 1 : 0),
+    dayDirectCalls: normalized.dayDirectCalls + (kind === 'direct' ? 1 : 0),
     totalCostUsd: normalized.totalCostUsd + addUsd,
     totalCostThb: normalized.totalCostThb + addThb,
     totalCalls: normalized.totalCalls + 1,

@@ -165,6 +165,7 @@ function deserializeFirestoreRecord(id: string, data: Record<string, unknown>): 
     createdAtMs,
     expiresAtMs,
     hasAudio: Boolean(data.hasAudio ?? true),
+    ...(typeof data.requestHash === 'string' ? { requestHash: data.requestHash } : {}),
   };
 }
 
@@ -246,6 +247,8 @@ export async function recordBotSpeechArchive(params: {
   buffer: Buffer;
   source: 'mcp' | 'api';
   usage: UsageCostSummary;
+  /** Request fingerprint used to reuse this file for identical later requests. */
+  requestHash?: string;
 }): Promise<{ id: string; storageBackend: 'cloud' | 'memory' }> {
   const now = Date.now();
   const id = `bot_${now}_${crypto.randomBytes(4).toString('hex')}`;
@@ -275,6 +278,7 @@ export async function recordBotSpeechArchive(params: {
     createdAtMs: now,
     expiresAtMs: now + BOT_RETENTION_MS,
     hasAudio: canStoreBuffer,
+    ...(params.requestHash ? { requestHash: params.requestHash } : {}),
   };
 
   // Always update in-memory mirror first
@@ -368,6 +372,124 @@ export async function recordBotDirectUsage(params: {
   } catch {
     // Graceful memory fallback
   }
+}
+
+const DIRECT_CACHE_COLLECTION_PATH = 'botArchive/summary/directCache';
+const memoryDirectCache = new Map<string, { result: unknown; expiresAtMs: number }>();
+const SAFE_HASH_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
+
+/** Current usage ledger (normalized to today / this month). */
+export async function getBotUsageLedger(): Promise<BotUsageLedger> {
+  const now = Date.now();
+  try {
+    const services = getAdminServices();
+    if (services) {
+      const snap = await services.db.doc(BOT_SUMMARY_DOC_PATH).get();
+      return normalizeBotUsageLedger(snap.exists ? (snap.data() as Partial<BotUsageLedger>) : null, now);
+    }
+  } catch {
+    // fall through to memory
+  }
+  return normalizeBotUsageLedger(memoryLedger, now);
+}
+
+/** Unexpired archived speech generated from an identical request, with its audio. */
+export async function findReusableBotSpeech(hash: string): Promise<{
+  archiveId: string;
+  buffer: Buffer;
+  speech: {
+    mimeType: string;
+    format: 'mp3' | 'wav';
+    durationSec: number;
+    modelUsed: string;
+    voiceUsed: string;
+    usage: UsageCostSummary;
+  };
+} | null> {
+  if (!SAFE_HASH_REGEX.test(hash)) return null;
+  const toHit = (rec: BotHistoryRecord, buffer: Buffer) => ({
+    archiveId: rec.id,
+    buffer,
+    speech: {
+      mimeType: rec.mimeType,
+      format: rec.format,
+      durationSec: rec.durationSec,
+      modelUsed: rec.modelUsed,
+      voiceUsed: rec.voiceUsed,
+      usage: rec.usage,
+    },
+  });
+
+  for (const item of memoryItems.values()) {
+    if (item.record.requestHash === hash && item.buffer && !isBotRecordExpired(item.record.createdAtMs)) {
+      return toHit(item.record, item.buffer);
+    }
+  }
+
+  try {
+    const services = getAdminServices();
+    if (!services?.bucket) return null;
+    const snap = await services.db.collection(BOT_RECORDS_COLLECTION_PATH).where('requestHash', '==', hash).limit(5).get();
+    const candidates = snap.docs
+      .map((d) => deserializeFirestoreRecord(d.id, d.data() as Record<string, unknown>))
+      .filter((r): r is BotHistoryRecord => !!r && r.hasAudio && !isBotRecordExpired(r.createdAtMs))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    for (const rec of candidates) {
+      if (!rec.storagePath.startsWith('bot-audio/')) continue;
+      const file = services.bucket.file(rec.storagePath);
+      const [exists] = await file.exists();
+      if (!exists) continue;
+      const [buffer] = await file.download();
+      return toHit(rec, buffer);
+    }
+  } catch {
+    // On lookup failure generate normally
+  }
+  return null;
+}
+
+export async function findCachedBotDirect<T = unknown>(hash: string): Promise<T | null> {
+  if (!SAFE_HASH_REGEX.test(hash)) return null;
+  const now = Date.now();
+  const mem = memoryDirectCache.get(hash);
+  if (mem && mem.expiresAtMs > now) return mem.result as T;
+  try {
+    const services = getAdminServices();
+    if (!services) return null;
+    const snap = await services.db.doc(`${DIRECT_CACHE_COLLECTION_PATH}/${hash}`).get();
+    const data = snap.exists ? (snap.data() as { result?: unknown; expiresAtMs?: number }) : null;
+    if (data?.result && Number(data.expiresAtMs) > now) return data.result as T;
+  } catch {
+    // treat as cache miss
+  }
+  return null;
+}
+
+/** Caches a direct-scripting result for reuse and charges its usage once. */
+export async function saveBotDirect(params: {
+  hash: string;
+  result: { usage: UsageCostSummary };
+  source: 'mcp' | 'api';
+}): Promise<void> {
+  const expiresAtMs = Date.now() + BOT_RETENTION_MS;
+  if (SAFE_HASH_REGEX.test(params.hash)) {
+    memoryDirectCache.set(params.hash, { result: params.result, expiresAtMs });
+    if (memoryDirectCache.size > 500) {
+      const oldest = memoryDirectCache.keys().next().value;
+      if (oldest) memoryDirectCache.delete(oldest);
+    }
+    try {
+      const services = getAdminServices();
+      if (services) {
+        await services.db
+          .doc(`${DIRECT_CACHE_COLLECTION_PATH}/${params.hash}`)
+          .set({ result: params.result, expiresAtMs, createdAtMs: Date.now() });
+      }
+    } catch {
+      // caching is best effort
+    }
+  }
+  await recordBotDirectUsage({ source: params.source, usage: params.result.usage });
 }
 
 export async function getBotArchiveSnapshot(options?: {
