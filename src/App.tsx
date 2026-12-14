@@ -200,8 +200,15 @@ export default function App() {
         if (!active) return;
         if (resp.ok) {
           // A new/changed vcRole claim only reaches Firestore/Storage rules after a token refresh
-          const me = (await resp.json().catch(() => ({}))) as { claimsUpdated?: boolean };
-          if (me.claimsUpdated) {
+          const me = (await resp.json().catch(() => ({}))) as {
+            claimsUpdated?: boolean;
+            refreshToken?: boolean;
+            claimSyncFailed?: boolean;
+          };
+          if (me.claimSyncFailed) {
+            console.error('[auth] The server could not set your access role; cloud history may not load.');
+          }
+          if (me.refreshToken || me.claimsUpdated) {
             await user.getIdToken(true).catch(() => undefined);
           }
           if (!active) return;

@@ -51,6 +51,7 @@ import {
 import { getVoice, listVoicesOwnedBy, markVoiceDeleted, registerVoice } from './src/server/voiceRegistry.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
+import { authorizeApiRequest, classifyApiPath, needsTokenRefresh } from './src/server/apiAccess.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -345,6 +346,8 @@ async function startServer() {
   app.disable('x-powered-by');
   // Cloud Run sits behind one Google front end: trust it so req.ip is the real client
   app.set('trust proxy', 1);
+  // "/API/Bot/History" must not reach "/api/bot/history" handlers (defense in depth; the gate also lowercases)
+  app.set('case sensitive routing', true);
   app.use(securityHeaders);
   const jsonSmall = express.json({ limit: bodyLimitFor('/') });
   const jsonLarge = express.json({ limit: '35mb' });
@@ -674,16 +677,11 @@ async function startServer() {
       return;
     }
 
-    // Owner-management routes: bot keys never; signed-in users only with role "owner"
-    const isOwnerOnlyRoute = req.path.startsWith('/bot/history') || req.path.startsWith('/bot/usage');
-    const isSessionRoute = req.path === '/auth/me';
-
-    const isPaidEndpoint =
-      req.method === 'POST' &&
-      (req.path.startsWith('/tts/') ||
-        req.path === '/bot/speak' ||
-        req.path === '/voices/replicate' ||
-        req.path === '/voices/design');
+    // Case-insensitive classification (Express routing ignores case) — see apiAccess.ts
+    const route = classifyApiPath(req.path, req.method);
+    const isOwnerOnlyRoute = route.ownerOnly;
+    const isSessionRoute = route.session;
+    const isPaidEndpoint = route.paid;
 
     // Path A: Trusted Bot API Key authentication (for external bots / automation)
     const providedBotKey = extractBotApiKey(req.headers);
@@ -751,13 +749,15 @@ async function startServer() {
         });
         return;
       }
-      if (isOwnerOnlyRoute && role !== 'owner') {
-        res.status(403).json({ code: 'OWNER_ONLY', error: 'Only the studio owner can use this endpoint.' });
-        return;
-      }
-      if (isPaidEndpoint && role === 'user') {
-        // Phase 3 replaces this with the credit check
-        res.status(402).json({ code: 'CREDITS_REQUIRED', error: 'Credits are required for this feature.' });
+      const access = authorizeApiRequest({ path: req.path, method: req.method, actor: 'user', role });
+      if (!access.ok) {
+        res.status(access.status).json({
+          code: access.code,
+          error:
+            access.code === 'CREDITS_REQUIRED'
+              ? 'Credits are required for this feature.'
+              : 'Only the studio owner can use this endpoint.',
+        });
         return;
       }
 
@@ -789,6 +789,7 @@ async function startServer() {
         email: decoded.email || '',
         actor: 'user',
         role,
+        tokenRole: (decoded as { vcRole?: unknown }).vcRole,
       };
       next();
     } catch {
@@ -801,12 +802,16 @@ async function startServer() {
 
   // Verified session check endpoint
   app.get('/api/auth/me', async (_req, res) => {
-    const authUser = res.locals.authUser as { uid: string; email: string; role: StudioRole } | undefined;
+    const authUser = res.locals.authUser as
+      | { uid: string; email: string; role: StudioRole; tokenRole?: unknown }
+      | undefined;
     let claimsUpdated = false;
+    let claimSyncFailed = false;
     if (authUser?.uid) {
       try {
         claimsUpdated = await syncRoleClaim(getFirebaseAdminAuth(), authUser.uid, authUser.role);
       } catch (err) {
+        claimSyncFailed = true;
         console.error('[auth] Could not sync vcRole claim:', err instanceof Error ? err.message : err);
       }
     }
@@ -816,6 +821,9 @@ async function startServer() {
       email: authUser?.email ?? '',
       role: authUser?.role ?? null,
       claimsUpdated,
+      // true also for a second device whose cached token predates the claim
+      refreshToken: authUser ? needsTokenRefresh(claimsUpdated, authUser.tokenRole, authUser.role) : false,
+      claimSyncFailed,
     });
   });
 
@@ -875,8 +883,8 @@ async function startServer() {
 
   // 0a. Owner-Only Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
   app.get('/api/bot/history', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -891,8 +899,8 @@ async function startServer() {
   });
 
   app.get('/api/bot/history/:id/audio', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -923,8 +931,8 @@ async function startServer() {
   });
 
   app.delete('/api/bot/history/:id', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -943,8 +951,8 @@ async function startServer() {
   });
 
   app.delete('/api/bot/history', async (_req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -958,8 +966,8 @@ async function startServer() {
   });
 
   app.post('/api/bot/usage/reset', async (_req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
