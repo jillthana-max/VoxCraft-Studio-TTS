@@ -46,3 +46,37 @@ test('voiceLimitFor exempts owner and reads VOICE_LIMIT_PER_USER', () => {
   assert.equal(voiceLimitFor('user', { VOICE_LIMIT_PER_USER: '2' }), 2);
   assert.equal(voiceLimitFor('user', { VOICE_LIMIT_PER_USER: 'abc' }), 5);
 });
+
+test('finalizeVoiceCreation retries registration and does not roll back when it succeeds', async () => {
+  const { finalizeVoiceCreation } = await import('./voiceOwnership.ts');
+  let tries = 0;
+  let rolledBack = 0;
+  await finalizeVoiceCreation(
+    async () => {
+      tries += 1;
+      if (tries === 1) throw new Error('transient');
+    },
+    async () => {
+      rolledBack += 1;
+    },
+  );
+  assert.equal(tries, 2);
+  assert.equal(rolledBack, 0);
+});
+
+test('finalizeVoiceCreation rolls back the Gemini voice and throws when registration keeps failing', async () => {
+  const { finalizeVoiceCreation, VoiceRegistrationError } = await import('./voiceOwnership.ts');
+  let rolledBack = 0;
+  await assert.rejects(
+    finalizeVoiceCreation(
+      async () => {
+        throw new Error('firestore down');
+      },
+      async () => {
+        rolledBack += 1;
+      },
+    ),
+    VoiceRegistrationError,
+  );
+  assert.equal(rolledBack, 1);
+});

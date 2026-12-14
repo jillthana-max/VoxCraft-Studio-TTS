@@ -46,6 +46,35 @@ export class VoiceNotAllowedError extends Error {
   }
 }
 
+export class VoiceRegistrationError extends Error {
+  constructor() {
+    super('The voice was created but could not be saved to your account. It was removed; please try again.');
+    this.name = 'VoiceRegistrationError';
+  }
+}
+
+/**
+ * After Gemini created a voice, record its owner. A voice left unregistered would be
+ * invisible to its creator and later claimable by the studio owner, so retry and,
+ * if it still fails, delete the voice at Gemini.
+ */
+export async function finalizeVoiceCreation(
+  register: () => Promise<void>,
+  rollback: () => Promise<void>,
+  attempts = 2,
+): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      await register();
+      return;
+    } catch (err) {
+      console.error(`[voices] registration attempt ${i + 1} failed:`, err instanceof Error ? err.message : err);
+    }
+  }
+  await rollback().catch((err) => console.error('[voices] rollback failed:', err));
+  throw new VoiceRegistrationError();
+}
+
 export const DEFAULT_VOICE_LIMIT = 5;
 
 export function voiceLimitFor(role: StudioRole, env: NodeJS.ProcessEnv): number {

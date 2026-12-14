@@ -25,3 +25,14 @@ test('voice registry stores, lists per owner and soft-deletes (memory mode)', as
   assert.deepEqual((await reg.listVoicesOwnedBy('u1')).map((v) => v.voiceRef), ['voice_r2']);
   assert.ok((await reg.getVoice('voice_r1'))?.deletedAtMs);
 });
+
+test('claimVoiceIfUnregistered never overwrites an existing registration (memory mode)', async () => {
+  const reg = await import('./voiceRegistry.ts');
+  await reg.registerVoice({ voiceRef: 'voice_c1', ownerUid: 'creator', kind: 'replicated', displayName: 'C', createdAtMs: 1 });
+  const claimed = await reg.claimVoiceIfUnregistered({ voiceRef: 'voice_c1', ownerUid: 'boss', kind: 'replicated', displayName: 'C', createdAtMs: 2 });
+  assert.equal(claimed, false);
+  assert.equal((await reg.getVoice('voice_c1'))?.ownerUid, 'creator');
+  const fresh = await reg.claimVoiceIfUnregistered({ voiceRef: 'voice_c2', ownerUid: 'boss', kind: 'designed', displayName: 'D', createdAtMs: 3 });
+  assert.equal(fresh, true);
+  assert.equal((await reg.getVoice('voice_c2'))?.ownerUid, 'boss');
+});

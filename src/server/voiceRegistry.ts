@@ -39,6 +39,25 @@ export async function registerVoice(rec: VoiceRecord): Promise<void> {
   await services.db.collection(COLLECTION).doc(rec.voiceRef).set({ ...rec });
 }
 
+/** Registers only if no record exists (legacy auto-claim); never overwrites. Returns true when it claimed. */
+export async function claimVoiceIfUnregistered(rec: VoiceRecord): Promise<boolean> {
+  if (!SAFE_REF.test(rec.voiceRef)) return false;
+  const services = getAdminServices();
+  if (!services) {
+    if (memory.has(rec.voiceRef)) return false;
+    memory.set(rec.voiceRef, { ...rec });
+    return true;
+  }
+  try {
+    await services.db.collection(COLLECTION).doc(rec.voiceRef).create({ ...rec });
+    return true;
+  } catch (err) {
+    // ALREADY_EXISTS (code 6): someone registered it first — keep theirs
+    if ((err as { code?: number }).code === 6) return false;
+    throw err;
+  }
+}
+
 export async function listVoicesOwnedBy(uid: string): Promise<VoiceRecord[]> {
   const services = getAdminServices();
   const all = services
