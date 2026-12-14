@@ -9,6 +9,10 @@
 | โครงสร้างโฟลเดอร์และไฟล์ | [manual/project-structure.md](manual/project-structure.md) |
 | **ห้ามทำอะไร / ทำอะไรได้ / ข้อควรระวัง** | [rules.md](rules.md) |
 | งานค้าง ปัญหาที่รู้แล้ว แผนเฟสถัดไป | [backlog.md](backlog.md) |
+| **เกิดเหตุฉุกเฉิน** (key หลุด, เว็บล่ม, deploy พัง, rollback) | [runbook.md](runbook.md) |
+| เชื่อม bot (REST/MCP): request/response/error | [api-reference.md](api-reference.md) |
+| เก็บข้อมูลส่วนบุคคลอะไร ที่ไหน นานเท่าไร (PDPA) | [privacy-data.md](privacy-data.md) |
+| กติกาสำหรับ AI ผู้ช่วย (อ่านอัตโนมัติทุก session) | [../CLAUDE.md](../CLAUDE.md) |
 | วิธี deploy, ตั้งค่า Google Cloud, rollback | [deploy.md](deploy.md) |
 | เริ่มรันในเครื่อง | [../README.md](../README.md) |
 | เอกสารออกแบบที่อนุมัติแล้ว (ทำไมถึงทำแบบนี้) | [superpowers/specs/](superpowers/specs/) |

@@ -37,6 +37,7 @@
 | POST | `/api/bot/speak` | bot | bot / เจ้าของ (คิดเงิน) |
 | GET/DELETE | `/api/bot/history[/:id[/audio]]` | bot | เจ้าของเท่านั้น |
 | POST | `/api/bot/usage/reset` | bot | เจ้าของเท่านั้น |
-| GET/POST/DELETE | `/mcp` | bot | bot / เจ้าของ |
+| POST/DELETE | `/mcp` | bot | bot เท่านั้น (`BOT_API_KEY`) |
 
 "คิดเงิน" = เรียก Gemini ที่มีค่าใช้จ่าย และมี rate limit ที่เข้มกว่า
+รายละเอียด request/response ของ bot: [../api-reference.md](../api-reference.md)

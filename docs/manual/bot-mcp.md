@@ -6,10 +6,11 @@
 bot ภายนอก (เช่น OpenBot หรือในอนาคต LINE AutoCut) เรียกสร้างเสียงโดยไม่ต้องล็อกอิน Google ใช้ `BOT_API_KEY` แทน
 
 ## REST
-- `POST /api/bot/speak` — รับ JSON (ข้อความ, เสียง, ภาษา ฯลฯ; ไฟล์เสียงอ้างอิงเป็น base64) หรือไฟล์ MP3/WAV ดิบ → คืนเสียง และบันทึกลงคลัง bot
+- `POST /api/bot/speak` — รับ JSON (ข้อความ, เสียง, ภาษา, อารมณ์ ฯลฯ) → คืนเสียงเป็น JSON (base64) หรือไฟล์ MP3/WAV ตรงๆ (`responseType: "audio"`) และบันทึกลงคลัง bot — รายละเอียด field: [../api-reference.md](../api-reference.md)
 - `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history[/:id]`, `POST /api/bot/usage/reset` — **เจ้าของเท่านั้น** (หน้า Bot ในเว็บ)
 
 ## MCP (`/mcp`, JSON-RPC แบบ Streamable HTTP)
+อยู่นอก `/api` จึงตรวจเฉพาะ `BOT_API_KEY` — ล็อกอิน Google ใช้กับ `/mcp` ไม่ได้
 tools ที่มี:
 
 | Tool | ทำอะไร |

@@ -55,6 +55,9 @@
 | BL-041 | เก็บหลักฐานยินยอม 1 ปีหลังลบเสียงแล้วลบอัตโนมัติ | P1 |
 | BL-042 | security audit เต็มรูปแบบ (OWASP Top 10) หลังเปลี่ยนระบบสิทธิ์ | P1 |
 | BL-043 | ลบไฟล์ 30 วันต้องทำงานแม้ Cloud Run ไม่มี instance (Firestore TTL + Storage lifecycle หรือ Cloud Scheduler) | P1 |
+| BL-044 | ปุ่ม "ลบบัญชีและข้อมูลทั้งหมด" + ขั้นตอนรับคำขอเจ้าของข้อมูล (เข้าถึง/ลบ/ถอนยินยอม) — ดู [privacy-data.md](privacy-data.md) | P1 |
+| BL-045 | ให้ทนายตรวจประเด็น ⚖️ ใน [privacy-data.md](privacy-data.md) (เสียง = biometric?, ส่งข้อมูลต่างประเทศ, เก็บสลิปนานเท่าไร) และกำหนดช่องทางติดต่อเรื่องข้อมูล | P1 |
+| BL-046 | ตั้ง budget alert ใน Cloud Billing / Gemini เพื่อจับค่าใช้จ่ายพุ่ง (runbook ข้อ 5) | P1 |
 
 ## 🔧 เรื่องเล็กจาก code review เฟส 1 (เลื่อนไว้)
 
