@@ -30,7 +30,7 @@ export function buildRecordingDoc(args: {
   audioUrl: string;
   usage?: UsageCostSummary;
   /** Where each segment sits in the audio; stored only when it matches the segments one to one. */
-  segmentTimes?: Array<{ startSec: number; endSec: number }>;
+  segmentTimes?: Array<{ startSec: number; endSec: number; silences?: Array<{ startSec: number; endSec: number }> }>;
   nowMs: number;
 }): Record<string, unknown> {
   const { meta, payload, usage, nowMs } = args;
@@ -40,6 +40,14 @@ export function buildRecordingDoc(args: {
         text: clamp(seg.text, 5000),
         startSec: Math.max(0, Number(times[i].startSec) || 0),
         endSec: Math.max(0, Number(times[i].endSec) || 0),
+        ...(times[i].silences?.length
+          ? {
+              silences: times[i].silences!.slice(0, 200).map((g) => ({
+                startSec: Math.max(0, Number(g.startSec) || 0),
+                endSec: Math.max(0, Number(g.endSec) || 0),
+              })),
+            }
+          : {}),
       }))
     : undefined;
   const dual = payload.mode === 'dual';
@@ -87,7 +95,7 @@ export async function saveUserRecording(args: {
   wav: Buffer;
   durationSec: number;
   usage?: UsageCostSummary;
-  segmentTimes?: Array<{ startSec: number; endSec: number }>;
+  segmentTimes?: Array<{ startSec: number; endSec: number; silences?: Array<{ startSec: number; endSec: number }> }>;
 }): Promise<SpeakResponsePayload['cloud'] | null> {
   const services = getAdminServices();
   if (!services?.bucket || !/^[a-zA-Z0-9_-]{1,128}$/.test(args.uid)) return null;
