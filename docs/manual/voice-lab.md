@@ -20,6 +20,11 @@
 
 ทั้งหมดเรียก `https://generativelanguage.googleapis.com/v1beta/voices` ด้วยโมเดล `gemini-3.8-flash-tts`
 
-## ข้อควรระวัง
-- เสียงที่โคลนทั้งหมดอยู่ใต้ API key เดียว **ยังไม่มีบันทึกว่าเสียงไหนเป็นของใคร** — ปลอดภัยเพราะตอนนี้มีผู้ใช้คนเดียว แต่ต้องแก้ก่อนเปิดให้คนนอก (backlog: ความเป็นเจ้าของเสียง)
-- custom voices เก็บฝั่ง client (localStorage + Firestore `customVoices`) — ถ้าลบในเว็บ ไม่ได้ลบที่ Gemini
+## ความเป็นเจ้าของเสียง (`src/server/voiceOwnership.ts`, `src/server/voiceRegistry.ts`)
+- ทุกเสียงที่โคลน/ออกแบบถูกบันทึกใน Firestore `voices/{voiceRef}` (เซิร์ฟเวอร์เท่านั้น): `ownerUid`, ชนิด, ชื่อ, ที่เก็บเสียงยินยอม
+- ก่อนสังเคราะห์ทุกครั้ง (เว็บ, REST bot, MCP) ตรวจว่าเสียง custom ทุกตัวในคำขอ (รวมผู้พูด B ในโหมด 2 คน) เป็นของผู้เรียก → ไม่ใช่ = 403 `VOICE_NOT_ALLOWED` ไม่เรียก Gemini
+- เสียงเก่าที่ยังไม่อยู่ในทะเบียน: ใช้ได้เฉพาะ owner และถูกบันทึกเป็นของ owner อัตโนมัติเมื่อ owner เปิดรายการเสียง
+- `/api/voices` แสดงเฉพาะเสียงของตัวเอง
+- เพดาน `VOICE_LIMIT_PER_USER` (ค่าเริ่มต้น 5) ต่อบัญชี — owner ไม่จำกัด — เกิน = 409 `VOICE_LIMIT`
+- โคลนเสียง: เซิร์ฟเวอร์เก็บสำเนาเสียงยินยอมที่ Storage `consent/{uid}/{voiceRef}.audio`
+- ลบเสียงในเว็บ = `DELETE /api/voices/:voiceRef` → ลบที่ Gemini + ทำเครื่องหมายลบในทะเบียน (เก็บหลักฐานยินยอมไว้)
