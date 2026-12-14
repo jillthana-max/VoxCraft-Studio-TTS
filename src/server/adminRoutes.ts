@@ -27,11 +27,12 @@ export function summarize(days: DayStats[]) {
       chargedCredits: a.chargedCredits + (d.chargedCredits || 0),
       costThb: a.costThb + (d.costThb || 0),
       paidCostThb: a.paidCostThb + (d.paidCostThb || 0),
+      paidCredits: a.paidCredits + (d.paidCredits || 0),
       calls: a.calls + (d.calls || 0),
     }),
-    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, calls: 0 },
+    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, calls: 0 },
   );
-  return { ...t, effectiveMultiplier: t.paidCostThb > 0 ? t.chargedCredits / 100 / t.paidCostThb : null };
+  return { ...t, effectiveMultiplier: t.paidCostThb > 0 ? t.paidCredits / 100 / t.paidCostThb : null };
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;

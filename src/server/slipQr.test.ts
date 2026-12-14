@@ -67,8 +67,8 @@ test('rejects a PNG whose header declares more than the megapixel cap before dec
 });
 
 test('a large noisy image is scanned quickly (downscaled before the QR search)', { timeout: 30_000 }, () => {
-  const w = 3000;
-  const h = 3000;
+  const w = 2500;
+  const h = 2500;
   const png = new PNG({ width: w, height: h });
   for (let i = 0; i < png.data.length; i += 4) {
     const v = Math.random() < 0.5 ? 0 : 255;

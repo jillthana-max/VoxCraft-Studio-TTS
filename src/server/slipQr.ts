@@ -10,7 +10,7 @@ import { PNG } from 'pngjs';
 /** Slips are phone screenshots/photos; anything larger is refused before decoding (decompression bombs). */
 const MAX_MEGAPIXELS = 16;
 /** The QR search runs on at most this many pixels so one upload cannot block the event loop. */
-const QR_SCAN_PIXELS = 1_200_000;
+const QR_SCAN_PIXELS = 600_000;
 
 export interface RawImage {
   width: number;

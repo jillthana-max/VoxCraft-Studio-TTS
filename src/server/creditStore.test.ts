@@ -123,13 +123,16 @@ test('recordUsage increments the Bangkok-day stats', async () => {
   const at = new Date('2026-12-14T18:30:00Z');
   await store.recordUsage({ uid: 'u1', role: 'user', feature: 'speak', model: 'm', credits: 40, costThb: 0.1, at });
   await store.recordUsage({ uid: 'o', role: 'owner', feature: 'direct', model: 'm', credits: 0, costThb: 0.05, at });
+  // a clone has no measured Gemini cost: its credits count as charged but not toward the multiplier
+  await store.recordUsage({ uid: 'u1', role: 'user', feature: 'clone', model: 'm', credits: 1000, costThb: 0, at });
   await store.topup('u1', 10000, { slipId: 's', packId: 'p100', transferredThb: 100, adminUid: 'a', at });
   const [day] = await store.getStats('2026-12-15', '2026-12-15');
   assert.equal(day.day, '2026-12-15');
-  assert.equal(day.chargedCredits, 40);
-  assert.equal(day.calls, 2);
+  assert.equal(day.chargedCredits, 1040);
+  assert.equal(day.calls, 3);
   assert.ok(Math.abs(day.costThb - 0.15) < 1e-9);
   assert.ok(Math.abs(day.paidCostThb - 0.1) < 1e-9, 'only calls that charged credits count as paid cost');
+  assert.equal(day.paidCredits, 40);
   assert.equal(day.byFeature.speak.credits, 40);
   assert.equal(day.byFeature.direct.calls, 1);
   assert.equal(day.topupThb, 100);
