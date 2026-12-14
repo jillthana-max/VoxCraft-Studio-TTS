@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import { DEFAULT_PACKS } from '../shared/pricing.ts';
+import { createAdminRouter, summarize } from './adminRoutes.ts';
+import { createConfigStore, createMemoryConfigBackend } from './configStore.ts';
+import { createMemoryCreditStore, type DayStats } from './creditStore.ts';
+import { createMemorySlipRepo, createSlipService } from './slipStore.ts';
+
+const day = (d: string, over: Partial<DayStats>): DayStats => ({
+  day: d,
+  chargedCredits: 0,
+  costThb: 0,
+  paidCostThb: 0,
+  calls: 0,
+  topupThb: 0,
+  topupCredits: 0,
+  byFeature: {},
+  ...over,
+});
+
+test('summarize computes the effective multiplier and handles zero cost', () => {
+  const s = summarize([
+    day('2026-12-01', { chargedCredits: 400, paidCostThb: 0.5, costThb: 2, topupThb: 100, topupCredits: 10000 }),
+    day('2026-12-02', { chargedCredits: 400, paidCostThb: 0.5, costThb: 1 }),
+  ]);
+  assert.equal(s.topupThb, 100);
+  assert.equal(s.topupCredits, 10000);
+  assert.equal(s.chargedCredits, 800);
+  assert.equal(s.costThb, 3);
+  assert.equal(s.effectiveMultiplier, 8); // ฿8 charged / ฿1 paid cost
+  assert.equal(summarize([day('2026-12-03', { chargedCredits: 50 })]).effectiveMultiplier, null);
+});
+
+async function startApp() {
+  const credits = createMemoryCreditStore();
+  const config = createConfigStore(createMemoryConfigBackend());
+  const slips = createSlipService({ repo: createMemorySlipRepo(), credits, getPacks: async () => DEFAULT_PACKS });
+  const app = express();
+  app.use(express.json());
+  app.use((_req, res, next) => {
+    res.locals.authUser = { uid: 'admin', email: 'owner@example.com', role: 'owner', actor: 'user' };
+    next();
+  });
+  app.use(
+    '/api/admin',
+    createAdminRouter({
+      credits,
+      config,
+      slips,
+      readSlipImage: async () => null,
+      findUserByEmail: async (email) => (email === 'u@example.com' ? { uid: 'u1', email } : null),
+      roleOfEmail: () => 'user',
+    }),
+  );
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/admin`;
+  return { credits, base, close: () => server.close() };
+}
+
+const post = (url: string, body: unknown) =>
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+test('adjust route rejects a fractional amount with 400 and accepts a whole one', async () => {
+  const t = await startApp();
+  try {
+    assert.equal((await post(`${t.base}/users/u1/adjust`, { amount: 1.5, reason: 'goodwill' })).status, 400);
+    assert.equal((await post(`${t.base}/users/u1/adjust`, { amount: 100, reason: 'x' })).status, 400);
+    const ok = await post(`${t.base}/users/u1/adjust`, { amount: 100, reason: 'goodwill' });
+    assert.equal(ok.status, 200);
+    assert.equal(await t.credits.getBalance('u1'), 100);
+  } finally {
+    t.close();
+  }
+});
+
+test('summary rejects ranges over 92 days or bad dates', async () => {
+  const t = await startApp();
+  try {
+    assert.equal((await fetch(`${t.base}/summary?from=2026-01-01&to=2026-12-01`)).status, 400);
+    assert.equal((await fetch(`${t.base}/summary?from=bad&to=2026-12-01`)).status, 400);
+    assert.equal((await fetch(`${t.base}/summary?from=2026-12-02&to=2026-12-01`)).status, 400);
+    const ok = await fetch(`${t.base}/summary?from=2026-12-01&to=2026-12-31`);
+    assert.equal(ok.status, 200);
+    assert.deepEqual((await ok.json()).totals.effectiveMultiplier, null);
+  } finally {
+    t.close();
+  }
+});
+
+test('user lookup by email returns uid, role and balance', async () => {
+  const t = await startApp();
+  try {
+    const r = await fetch(`${t.base}/users?email=${encodeURIComponent('u@example.com')}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { uid: 'u1', email: 'u@example.com', role: 'user', balance: 0 });
+    assert.equal((await fetch(`${t.base}/users?email=none@example.com`)).status, 404);
+  } finally {
+    t.close();
+  }
+});
+
+test('pricing and payment info validation errors answer 400', async () => {
+  const t = await startApp();
+  try {
+    const bad = await fetch(`${t.base}/pricing`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"clone":-1}' });
+    assert.equal(bad.status, 400);
+    const pay = await fetch(`${t.base}/payment-info`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bankName: 'x'.repeat(121) }),
+    });
+    assert.equal(pay.status, 400);
+  } finally {
+    t.close();
+  }
+});

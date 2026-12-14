@@ -37,7 +37,10 @@ export interface FeatureStats {
 export interface DayStats {
   day: string;
   chargedCredits: number;
+  /** Gemini cost of every call (free roles included). */
   costThb: number;
+  /** Gemini cost of calls that charged credits — the base of the effective multiplier. */
+  paidCostThb: number;
   calls: number;
   topupThb: number;
   topupCredits: number;
@@ -112,7 +115,7 @@ function checkAdjust(amount: number, reason: string) {
 const newEntryId = () => `e_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
 
 function emptyDay(day: string): DayStats {
-  return { day, chargedCredits: 0, costThb: 0, calls: 0, topupThb: 0, topupCredits: 0, byFeature: {} };
+  return { day, chargedCredits: 0, costThb: 0, paidCostThb: 0, calls: 0, topupThb: 0, topupCredits: 0, byFeature: {} };
 }
 
 // ---------------------------------------------------------------- memory (tests / local dev)
@@ -198,6 +201,7 @@ export function createMemoryCreditStore(): CreditStore {
       const d = dayOf(getBangkokDayKey((u.at ?? new Date()).getTime()));
       d.chargedCredits += u.credits;
       d.costThb += u.costThb;
+      if (u.credits > 0) d.paidCostThb += u.costThb;
       d.calls += 1;
       const f = (d.byFeature[u.feature] ??= { calls: 0, credits: 0, costThb: 0 });
       f.calls += 1;
@@ -316,6 +320,7 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
           day: getBangkokDayKey(at.getTime()),
           chargedCredits: FieldValue.increment(u.credits),
           costThb: FieldValue.increment(u.costThb),
+          paidCostThb: FieldValue.increment(u.credits > 0 ? u.costThb : 0),
           calls: FieldValue.increment(1),
           byFeature: {
             [u.feature]: {

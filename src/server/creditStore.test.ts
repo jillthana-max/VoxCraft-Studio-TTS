@@ -129,6 +129,7 @@ test('recordUsage increments the Bangkok-day stats', async () => {
   assert.equal(day.chargedCredits, 40);
   assert.equal(day.calls, 2);
   assert.ok(Math.abs(day.costThb - 0.15) < 1e-9);
+  assert.ok(Math.abs(day.paidCostThb - 0.1) < 1e-9, 'only calls that charged credits count as paid cost');
   assert.equal(day.byFeature.speak.credits, 40);
   assert.equal(day.byFeature.direct.calls, 1);
   assert.equal(day.topupThb, 100);

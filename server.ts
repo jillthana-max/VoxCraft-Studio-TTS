@@ -95,6 +95,7 @@ import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES, SUPPORTED_LANGUAGES, getVoiceP
 import { getOrCreatePreview, previewObjectPath } from './src/server/previewCache.ts';
 import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from './src/server/slipStore.ts';
 import { createCreditRouter } from './src/server/creditRoutes.ts';
+import { createAdminRouter } from './src/server/adminRoutes.ts';
 import {
   normalizeContexts,
   normalizeGender,
@@ -893,6 +894,40 @@ async function startServer() {
 
   // Wallet + slip top-ups for the signed-in user (spec §5.5)
   app.use('/api/credits', createCreditRouter({ credits: creditStore, config: configStore, slips: slipService }));
+
+  // Owner-only admin (spec §5.8) — the /api gate answers 403 OWNER_ONLY to everyone else
+  app.use(
+    '/api/admin',
+    createAdminRouter({
+      credits: creditStore,
+      config: configStore,
+      slips: slipService,
+      readSlipImage: async (p) => {
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket || !p.startsWith('slips/')) return null;
+        const file = bucket.file(p);
+        const [exists] = await file.exists();
+        return exists ? (await file.download())[0] : null;
+      },
+      findUserByEmail: async (email) => {
+        try {
+          const u = await getFirebaseAdminAuth().getUserByEmail(email);
+          return { uid: u.uid, email: u.email ?? email };
+        } catch (err) {
+          if ((err as { code?: string }).code === 'auth/user-not-found') return null;
+          throw err;
+        }
+      },
+      roleOfEmail: (email) =>
+        resolveRole(
+          { email, email_verified: true },
+          parseEmailList(process.env.OWNER_EMAILS),
+          parseEmailList(process.env.ALLOWED_EMAILS),
+          parseEmailList(process.env.USER_EMAILS),
+          parsePublicSignup(process.env.PUBLIC_SIGNUP),
+        ),
+    }),
+  );
 
   // Verified session check endpoint
   app.get('/api/auth/me', asyncRoute(async (_req, res) => {
