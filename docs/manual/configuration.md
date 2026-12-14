@@ -1,0 +1,25 @@
+# การตั้งค่าและตัวแปรแวดล้อม
+
+[← สารบัญคู่มือ](README.md) · โค้ด: `.env.example`, `src/server/firebaseConfig.ts`, `firebase-applet-config.json`
+
+## ตัวแปรแวดล้อม
+
+| ตัวแปร | จำเป็น | ในเครื่อง (`.env`) | Production (Cloud Run) | ความหมาย |
+|---|---|---|---|---|
+| `GEMINI_API_KEY` | ✔ | `.env` | Secret `gemini-api-key` | key ของ Gemini API |
+| `OWNER_EMAILS` | ✔ | `.env` | Secret `owner-emails` | อีเมลเจ้าของ คั่นด้วย `,` — ว่าง = ไม่มีใครเข้าได้ |
+| `ALLOWED_EMAILS` | | `.env` | — | อีเมลเพิ่มเติมที่ให้เข้า |
+| `BOT_API_KEY` | | `.env` | Secret `bot-api-key` | key ของ bot ≥ 16 ตัว; ว่าง = ปิด bot |
+| `PORT` | | `.env` (ตอนนี้ 6060) | Cloud Run ตั้งให้ (8080) | พอร์ตเซิร์ฟเวอร์ |
+| `APP_URL` | | `.env` | GitHub variable `APP_URL` | URL ของแอป |
+| `FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` / `FIREBASE_STORAGE_BUCKET` | | ไม่ต้อง | ไม่ต้อง | override ค่าใน `firebase-applet-config.json` |
+| `GOOGLE_APPLICATION_CREDENTIALS` | | ไม่แนะนำ | ไม่ต้อง | ไฟล์ service account; ใช้ `gcloud auth application-default login` แทนดีกว่า |
+| `NODE_ENV` | | — | `production` (ใน Docker) | production = เสิร์ฟ `dist/` แทน Vite |
+
+## Firebase config
+`firebase-applet-config.json` ใช้ 2 ที่:
+- client import ตรง (`src/utils/firebase.ts`) — ค่าในไฟล์นี้ **เปิดเผยได้** (Firebase web config ไม่ใช่ความลับ)
+- server อ่าน `projectId`, `firestoreDatabaseId`, `storageBucket` จากไฟล์นี้ใน working directory (ถ้าไม่มี env override)
+
+## GitHub repository variables (ตั้งโดย `scripts/gcp-bootstrap.sh`)
+`GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_RUNTIME_SA`, `GCP_BUILD_SA`, `APP_URL` — ไม่ใช่ความลับ (เป็นชื่อ/ตัวระบุ)

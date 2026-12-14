@@ -44,6 +44,10 @@ Without Google Cloud credentials the bot history archive is kept in memory; see
 | `npm run build` | Client to `dist/`, server to `server.js` |
 | `npm start` | Run the production build |
 
+## Documentation
+
+Start at [docs/README.md](docs/README.md) — index of the manual, changelog, rules (do / don't) and backlog.
+
 ## Deploy
 
 Pushes to `main` deploy to Cloud Run automatically. One-time setup and operations:

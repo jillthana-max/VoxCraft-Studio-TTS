@@ -1,0 +1,15 @@
+# Changelog — สารบัญ
+
+บันทึกการเปลี่ยนแปลงของ VoxCraft Studio ใหม่สุดอยู่บนสุด
+แต่ละรายการสรุปสั้นๆ และลิงก์ไปไฟล์รายละเอียดใน [docs/changelog/](docs/changelog/)
+
+| วันที่ | รายการ | สถานะ | รายละเอียด |
+|---|---|---|---|
+| 2026-12-14 | **เฟส 1 — เซิร์ฟเวอร์เสถียร, ออกจาก AI Studio, deploy อัตโนมัติ** — แก้เซิร์ฟเวอร์ crash, ย้ายอีเมลเจ้าของไป env, build สำหรับ production, Docker, GitHub Actions → Cloud Run | branch `feat/public-launch` (ยังไม่ merge, ยังไม่ deploy) | [2026-12-14-phase1-foundation.md](docs/changelog/2026-12-14-phase1-foundation.md) |
+| 2026-12-14 | **เอกสารออกแบบและแผน** — design spec การเปิดให้คนภายนอกใช้ + แผนเฟส 1 | branch `feat/public-launch` | [2026-12-14-design-and-plan.md](docs/changelog/2026-12-14-design-and-plan.md) |
+| 2026-12-14 | **นำเข้าโปรเจกต์จาก Google AI Studio** — โค้ดตั้งต้นทั้งหมด | `main` | [2026-12-14-initial-import.md](docs/changelog/2026-12-14-initial-import.md) |
+
+## วิธีเพิ่มรายการ
+
+1. สร้างไฟล์ `docs/changelog/YYYY-MM-DD-<หัวข้อ>.md` ตามรูปแบบไฟล์ที่มีอยู่ (สรุป → สิ่งที่เปลี่ยน → ผลกระทบ → commits)
+2. เพิ่มแถวบนสุดของตารางนี้
