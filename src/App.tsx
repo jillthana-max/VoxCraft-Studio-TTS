@@ -200,6 +200,12 @@ export default function App() {
         const resp = await authFetch('/api/auth/me');
         if (!active) return;
         if (resp.ok) {
+          // A new/changed vcRole claim only reaches Firestore/Storage rules after a token refresh
+          const me = (await resp.json().catch(() => ({}))) as { claimsUpdated?: boolean };
+          if (me.claimsUpdated) {
+            await user.getIdToken(true).catch(() => undefined);
+          }
+          if (!active) return;
           setAuthStatus('authorized');
           try {
             // Ensure /users/{uid} exists first (required by Firestore Master Gate rules)

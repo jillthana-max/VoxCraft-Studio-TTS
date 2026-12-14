@@ -16,15 +16,36 @@ function addEmails(target: Set<string>, rawEnv?: string): void {
   }
 }
 
+/** Comma/semicolon/newline separated env value → lower-case email set. */
+export function parseEmailList(rawEnv?: string): Set<string> {
+  const list = new Set<string>();
+  addEmails(list, rawEnv);
+  return list;
+}
+
+export type StudioRole = 'owner' | 'trusted' | 'user';
+
+export function parsePublicSignup(raw?: string): boolean {
+  const v = (raw ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1';
+}
+
 /**
- * Allowlist = OWNER_EMAILS + ALLOWED_EMAILS (both comma-separated env values).
- * Fails closed: with neither set, nobody can sign in.
+ * owner = OWNER_EMAILS, trusted = ALLOWED_EMAILS, user = any other verified Google
+ * account but only when public sign-up is on. null = not allowed in (fails closed).
  */
-export function parseAllowedEmails(ownerEnv?: string, extraEnv?: string): Set<string> {
-  const allowed = new Set<string>();
-  addEmails(allowed, ownerEnv);
-  addEmails(allowed, extraEnv);
-  return allowed;
+export function resolveRole(
+  identity: VerifiedTokenIdentity,
+  owners: Set<string>,
+  trusted: Set<string>,
+  publicSignup: boolean,
+): StudioRole | null {
+  if (identity.email_verified !== true || typeof identity.email !== 'string') return null;
+  const email = identity.email.trim().toLowerCase();
+  if (!email) return null;
+  if (owners.has(email)) return 'owner';
+  if (trusted.has(email)) return 'trusted';
+  return publicSignup ? 'user' : null;
 }
 
 export function extractBearerToken(authHeader?: string | string[]): string | null {
@@ -76,16 +97,6 @@ export function verifyBotApiKey(
 export interface VerifiedTokenIdentity {
   email?: string;
   email_verified?: boolean;
-}
-
-export function isAuthorizedIdentity(
-  decoded: VerifiedTokenIdentity,
-  allowedEmails: Set<string>,
-): boolean {
-  if (decoded.email_verified !== true) return false;
-  if (typeof decoded.email !== 'string') return false;
-  const normalized = decoded.email.trim().toLowerCase();
-  return normalized.length > 0 && allowedEmails.has(normalized);
 }
 
 export interface RateLimitResult {

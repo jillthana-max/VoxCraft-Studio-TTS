@@ -10,8 +10,10 @@ import {
   createSlidingWindowLimiter,
   extractBearerToken,
   extractBotApiKey,
-  isAuthorizedIdentity,
-  parseAllowedEmails,
+  parseEmailList,
+  parsePublicSignup,
+  resolveRole,
+  type StudioRole,
   verifyBotApiKey,
 } from './src/server/authGuard.ts';
 import {
@@ -38,6 +40,7 @@ import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
 import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits } from './src/server/botGuard.ts';
+import { syncRoleClaim } from './src/server/roleClaims.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -320,6 +323,9 @@ async function synthesizeDualCall(data: SpeakRequestPayload): Promise<Synthesize
 
 async function startServer() {
   installProcessGuards(process, console.error);
+  if (parseEmailList(process.env.OWNER_EMAILS).size === 0 && parseEmailList(process.env.ALLOWED_EMAILS).size === 0) {
+    console.warn('[auth] OWNER_EMAILS and ALLOWED_EMAILS are both empty — nobody can sign in.');
+  }
   const app = express();
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -601,10 +607,9 @@ async function startServer() {
       return;
     }
 
-    const isOwnerOnlyRoute =
-      req.path === '/auth/me' ||
-      req.path.startsWith('/bot/history') ||
-      req.path.startsWith('/bot/usage');
+    // Owner-management routes: bot keys never; signed-in users only with role "owner"
+    const isOwnerOnlyRoute = req.path.startsWith('/bot/history') || req.path.startsWith('/bot/usage');
+    const isSessionRoute = req.path === '/auth/me';
 
     const isPaidEndpoint =
       req.method === 'POST' &&
@@ -615,7 +620,7 @@ async function startServer() {
 
     // Path A: Trusted Bot API Key authentication (for external bots / automation)
     const providedBotKey = extractBotApiKey(req.headers);
-    if (isOwnerOnlyRoute && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+    if ((isOwnerOnlyRoute || isSessionRoute) && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
       res.status(403).json({
         code: 'OWNER_AUTH_REQUIRED',
         error: 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.',
@@ -623,7 +628,7 @@ async function startServer() {
       return;
     }
 
-    if (!isOwnerOnlyRoute) {
+    if (!isOwnerOnlyRoute && !isSessionRoute) {
       if (verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
         const botKey = `bot:${req.ip || 'default'}`;
         const generalCheck = botGeneralLimiter.check(botKey);
@@ -646,7 +651,8 @@ async function startServer() {
             return;
           }
         }
-        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot' };
+        // Transitional (spec §5.11): BOT_API_KEY acts as the owner
+        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot', role: 'owner' };
         next();
         return;
       }
@@ -664,13 +670,27 @@ async function startServer() {
 
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      const allowedEmails = parseAllowedEmails(process.env.OWNER_EMAILS, process.env.ALLOWED_EMAILS);
-      if (!isAuthorizedIdentity(decoded, allowedEmails)) {
+      const role = resolveRole(
+        decoded,
+        parseEmailList(process.env.OWNER_EMAILS),
+        parseEmailList(process.env.ALLOWED_EMAILS),
+        parsePublicSignup(process.env.PUBLIC_SIGNUP),
+      );
+      if (!role) {
         res.status(403).json({
           code: 'EMAIL_NOT_ALLOWED',
           email: decoded.email || null,
           error: 'Access denied. This studio is restricted to authorized accounts only.',
         });
+        return;
+      }
+      if (isOwnerOnlyRoute && role !== 'owner') {
+        res.status(403).json({ code: 'OWNER_ONLY', error: 'Only the studio owner can use this endpoint.' });
+        return;
+      }
+      if (isPaidEndpoint && role === 'user') {
+        // Phase 3 replaces this with the credit check
+        res.status(402).json({ code: 'CREDITS_REQUIRED', error: 'Credits are required for this feature.' });
         return;
       }
 
@@ -701,6 +721,7 @@ async function startServer() {
         uid: decoded.uid,
         email: decoded.email || '',
         actor: 'user',
+        role,
       };
       next();
     } catch {
@@ -712,12 +733,22 @@ async function startServer() {
   });
 
   // Verified session check endpoint
-  app.get('/api/auth/me', (_req, res) => {
-    const authUser = res.locals.authUser as { uid: string; email: string } | undefined;
+  app.get('/api/auth/me', async (_req, res) => {
+    const authUser = res.locals.authUser as { uid: string; email: string; role: StudioRole } | undefined;
+    let claimsUpdated = false;
+    if (authUser?.uid) {
+      try {
+        claimsUpdated = await syncRoleClaim(getFirebaseAdminAuth(), authUser.uid, authUser.role);
+      } catch (err) {
+        console.error('[auth] Could not sync vcRole claim:', err instanceof Error ? err.message : err);
+      }
+    }
     res.json({
       authorized: true,
       uid: authUser?.uid ?? '',
       email: authUser?.email ?? '',
+      role: authUser?.role ?? null,
+      claimsUpdated,
     });
   });
 
@@ -1660,4 +1691,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[startup]', err);
+  process.exit(1);
+});

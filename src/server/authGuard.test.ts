@@ -4,28 +4,52 @@ import {
   createSlidingWindowLimiter,
   extractBearerToken,
   extractBotApiKey,
-  isAuthorizedIdentity,
-  parseAllowedEmails,
+  parseEmailList,
+  parsePublicSignup,
+  resolveRole,
   verifyBotApiKey,
 } from './authGuard.ts';
 
 const OWNER = 'owner@example.com';
+const owners = parseEmailList('Owner@Example.com');
+const trusted = parseEmailList('friend@example.com');
 
-test('parseAllowedEmails includes owners from OWNER_EMAILS and comma-separated extras', () => {
-  const ownersOnly = parseAllowedEmails('Owner@Example.com', '');
-  assert.equal(ownersOnly.has(OWNER), true);
-  assert.equal(ownersOnly.size, 1);
-
-  const extended = parseAllowedEmails(OWNER, 'Friend@Example.com, teammate@studio.io ; invalid-entry');
-  assert.equal(extended.has(OWNER), true);
-  assert.equal(extended.has('friend@example.com'), true);
-  assert.equal(extended.has('teammate@studio.io'), true);
-  assert.equal(extended.has('invalid-entry'), false);
+test('parseEmailList lowercases, splits on comma/semicolon/newline and drops non-emails', () => {
+  const list = parseEmailList('Friend@Example.com, teammate@studio.io ; invalid-entry');
+  assert.deepEqual([...list].sort(), ['friend@example.com', 'teammate@studio.io']);
+  assert.equal(parseEmailList(undefined).size, 0);
+  assert.equal(parseEmailList('').size, 0);
 });
 
-test('parseAllowedEmails fails closed when OWNER_EMAILS and ALLOWED_EMAILS are empty', () => {
-  assert.equal(parseAllowedEmails(undefined, undefined).size, 0);
-  assert.equal(parseAllowedEmails('', '').size, 0);
+test('resolveRole gives owner for OWNER_EMAILS', () => {
+  assert.equal(resolveRole({ email: 'OWNER@example.com', email_verified: true }, owners, trusted, false), 'owner');
+});
+
+test('resolveRole gives trusted for ALLOWED_EMAILS', () => {
+  assert.equal(resolveRole({ email: 'friend@example.com', email_verified: true }, owners, trusted, false), 'trusted');
+});
+
+test('resolveRole returns null for strangers when public signup is off', () => {
+  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, false), null);
+});
+
+test('resolveRole gives user for strangers when public signup is on', () => {
+  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, true), 'user');
+});
+
+test('resolveRole returns null for unverified email even if listed', () => {
+  assert.equal(resolveRole({ email: OWNER, email_verified: false }, owners, trusted, true), null);
+  assert.equal(resolveRole({ email_verified: true }, owners, trusted, true), null);
+});
+
+test('resolveRole fails closed with empty lists and signup off', () => {
+  assert.equal(resolveRole({ email: OWNER, email_verified: true }, new Set(), new Set(), false), null);
+});
+
+test('parsePublicSignup is true only for "true" or "1"', () => {
+  assert.equal(parsePublicSignup('true'), true);
+  assert.equal(parsePublicSignup('1'), true);
+  for (const v of [undefined, '', 'false', 'yes', '0']) assert.equal(parsePublicSignup(v), false, String(v));
 });
 
 test('extractBearerToken extracts valid Bearer JWTs and rejects malformed headers', () => {
@@ -48,19 +72,6 @@ test('extractBotApiKey and verifyBotApiKey enforce minimum length and constant-t
   assert.equal(verifyBotApiKey('', ''), false);
   assert.equal(verifyBotApiKey('shortkey', 'shortkey'), false);
   assert.equal(verifyBotApiKey(secret, undefined), false);
-});
-
-test('isAuthorizedIdentity requires email_verified=true and allowlist membership', () => {
-  const allowed = parseAllowedEmails(OWNER, 'guest@example.com');
-  assert.equal(isAuthorizedIdentity({ email: OWNER, email_verified: true }, allowed), true);
-  assert.equal(isAuthorizedIdentity({ email: 'OWNER@EXAMPLE.COM', email_verified: true }, allowed), true);
-  assert.equal(isAuthorizedIdentity({ email: 'guest@example.com', email_verified: true }, allowed), true);
-  // Spoofed/unverified email MUST be rejected
-  assert.equal(isAuthorizedIdentity({ email: OWNER, email_verified: false }, allowed), false);
-  assert.equal(
-    isAuthorizedIdentity({ email: 'stranger@gmail.com', email_verified: true }, allowed),
-    false,
-  );
 });
 
 test('createSlidingWindowLimiter blocks bursts over limit and recovers after window elapses', () => {
