@@ -336,9 +336,18 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
   };
 }
 
-export function createCreditStore(opts: { hasCredentials: boolean; production: boolean; db?: Firestore }): CreditStore {
+/**
+ * allowMemoryInProduction exists only for the local production smoke test
+ * (env ALLOW_MEMORY_CREDIT_STORE=true); never set it on Cloud Run.
+ */
+export function createCreditStore(opts: {
+  hasCredentials: boolean;
+  production: boolean;
+  db?: Firestore;
+  allowMemoryInProduction?: boolean;
+}): CreditStore {
   if (opts.hasCredentials && opts.db) return createFirestoreCreditStore(opts.db);
-  if (opts.production) throw new Error('Credit store requires Firestore credentials in production');
+  if (opts.production && !opts.allowMemoryInProduction) throw new Error('Credit store requires Firestore credentials in production');
   console.warn('[credits] No Firestore credentials — using an in-memory credit store (local dev only).');
   return createMemoryCreditStore();
 }

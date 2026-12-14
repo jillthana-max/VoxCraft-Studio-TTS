@@ -28,7 +28,7 @@ test(
     const port = await freePort();
     const child = spawn(process.execPath, ['server.js'], {
       cwd: root,
-      env: { ...process.env, NODE_ENV: 'production', PORT: String(port) },
+      env: { ...process.env, NODE_ENV: 'production', PORT: String(port), ALLOW_MEMORY_CREDIT_STORE: 'true' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     try {

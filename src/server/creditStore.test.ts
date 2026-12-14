@@ -143,3 +143,7 @@ test('createCreditStore refuses memory fallback in production', () => {
   );
   assert.ok(createCreditStore({ hasCredentials: false, production: false }));
 });
+
+test('createCreditStore allows memory in production only with an explicit test opt-out', () => {
+  assert.ok(createCreditStore({ hasCredentials: false, production: true, allowMemoryInProduction: true }));
+});

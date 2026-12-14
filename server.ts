@@ -634,6 +634,7 @@ async function startServer() {
     hasCredentials: Boolean(adminServices),
     production: process.env.NODE_ENV === 'production',
     db: adminServices?.db,
+    allowMemoryInProduction: process.env.ALLOW_MEMORY_CREDIT_STORE === 'true',
   });
   const configStore = createConfigStore(
     adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
