@@ -1,7 +1,10 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { hasGoogleCredentials } from './gcpCredentials.ts';
+import { loadFirebaseServerConfig, type FirebaseServerConfig } from './firebaseConfig.ts';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -33,50 +36,50 @@ const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const WRITE_CLEANUP_THROTTLE_MS = 60 * 60 * 1000;
 const READ_CLEANUP_THROTTLE_MS = 15 * 60 * 1000;
 
-interface FirebaseAppletConfig {
-  projectId?: string;
-  firestoreDatabaseId?: string;
-  storageBucket?: string;
-}
-
 interface MemoryBotItem {
   record: BotHistoryRecord;
   buffer: Buffer | null;
 }
 
-let cachedConfig: FirebaseAppletConfig | null = null;
+let cachedConfig: FirebaseServerConfig | null = null;
+let cloudArchiveEnabled: boolean | null = null;
 
-function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  if (cachedConfig) return cachedConfig;
+function safeReadFile(p: string): string | null {
   try {
-    const cfgPath = path.resolve(__dirname, '..', '..', 'firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as FirebaseAppletConfig;
-    if (
-      parsed.projectId &&
-      parsed.projectId !== 'remixed-project-id' &&
-      parsed.firestoreDatabaseId !== 'remixed-firestore-database-id'
-    ) {
-      cachedConfig = parsed;
-      return parsed;
-    }
+    return fs.readFileSync(p, 'utf8');
   } catch {
-    // Ignore missing config in isolated tests
+    return null;
   }
-  cachedConfig = {
-    projectId: process.env.FIREBASE_PROJECT_ID || '',
-    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || '',
-    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
-  };
+}
+
+function loadConfig(): FirebaseServerConfig {
+  if (!cachedConfig) {
+    cachedConfig = loadFirebaseServerConfig(process.env, safeReadFile, process.cwd());
+  }
   return cachedConfig;
+}
+
+/** Whether the archive can use Firestore/Storage; otherwise the in-memory fallback is used. */
+export function isCloudArchiveEnabled(): boolean {
+  if (cloudArchiveEnabled === null) {
+    const hasProject = loadConfig().projectId !== '';
+    const hasCreds = hasGoogleCredentials(process.env, fs.existsSync, os.homedir(), process.platform);
+    cloudArchiveEnabled = hasProject && hasCreds;
+    if (!cloudArchiveEnabled) {
+      console.warn(
+        '[bot-archive] Google credentials not found — using in-memory archive (see docs/deploy.md#local-credentials)',
+      );
+    }
+  }
+  return cloudArchiveEnabled;
 }
 
 function getAdminServices(): {
   db: Firestore;
   bucket: ReturnType<ReturnType<typeof getStorage>['bucket']> | null;
 } | null {
-  const cfg = loadFirebaseAppletConfig();
-  if (!cfg.projectId) return null;
+  if (!isCloudArchiveEnabled()) return null;
+  const cfg = loadConfig();
 
   const adminApp = getApps().length
     ? getApp()

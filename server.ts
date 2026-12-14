@@ -30,6 +30,8 @@ import {
   startBotCleanupScheduler,
 } from './src/server/botArchiveStore.ts';
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
+import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
+import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -63,17 +65,14 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
 function getFirebaseProjectId(): string {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-      return parsed.projectId;
+  const readFile = (p: string) => {
+    try {
+      return fs.readFileSync(p, 'utf8');
+    } catch {
+      return null;
     }
-  } catch {
-    // Fallback to env if config file is unavailable
-  }
-  return process.env.FIREBASE_PROJECT_ID || '';
+  };
+  return loadFirebaseServerConfig(process.env, readFile, process.cwd()).projectId;
 }
 
 function getFirebaseAdminAuth() {
@@ -313,6 +312,7 @@ async function synthesizeDualCall(data: SpeakRequestPayload): Promise<Synthesize
 }
 
 async function startServer() {
+  installProcessGuards(process, console.error);
   const app = express();
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -1639,6 +1639,8 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  app.use(expressErrorHandler);
 
   startBotCleanupScheduler();
 
