@@ -13,6 +13,8 @@ import {
 const OWNER = 'owner@example.com';
 const owners = parseEmailList('Owner@Example.com');
 const trusted = parseEmailList('friend@example.com');
+const NOBODY = new Set<string>();
+const beta = parseEmailList('beta@example.com, owner@example.com');
 
 test('parseEmailList lowercases, splits on comma/semicolon/newline and drops non-emails', () => {
   const list = parseEmailList('Friend@Example.com, teammate@studio.io ; invalid-entry');
@@ -22,28 +24,28 @@ test('parseEmailList lowercases, splits on comma/semicolon/newline and drops non
 });
 
 test('resolveRole gives owner for OWNER_EMAILS', () => {
-  assert.equal(resolveRole({ email: 'OWNER@example.com', email_verified: true }, owners, trusted, false), 'owner');
+  assert.equal(resolveRole({ email: 'OWNER@example.com', email_verified: true }, owners, trusted, NOBODY, false), 'owner');
 });
 
 test('resolveRole gives trusted for ALLOWED_EMAILS', () => {
-  assert.equal(resolveRole({ email: 'friend@example.com', email_verified: true }, owners, trusted, false), 'trusted');
+  assert.equal(resolveRole({ email: 'friend@example.com', email_verified: true }, owners, trusted, NOBODY, false), 'trusted');
 });
 
 test('resolveRole returns null for strangers when public signup is off', () => {
-  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, false), null);
+  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, NOBODY, false), null);
 });
 
 test('resolveRole gives user for strangers when public signup is on', () => {
-  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, true), 'user');
+  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, NOBODY, true), 'user');
 });
 
 test('resolveRole returns null for unverified email even if listed', () => {
-  assert.equal(resolveRole({ email: OWNER, email_verified: false }, owners, trusted, true), null);
-  assert.equal(resolveRole({ email_verified: true }, owners, trusted, true), null);
+  assert.equal(resolveRole({ email: OWNER, email_verified: false }, owners, trusted, NOBODY, true), null);
+  assert.equal(resolveRole({ email_verified: true }, owners, trusted, NOBODY, true), null);
 });
 
 test('resolveRole fails closed with empty lists and signup off', () => {
-  assert.equal(resolveRole({ email: OWNER, email_verified: true }, new Set(), new Set(), false), null);
+  assert.equal(resolveRole({ email: OWNER, email_verified: true }, new Set(), new Set(), new Set(), false), null);
 });
 
 test('parsePublicSignup is true only for "true" or "1"', () => {
@@ -90,4 +92,13 @@ test('createSlidingWindowLimiter blocks bursts over limit and recovers after win
   // Original user allowed again once window passes
   const r4 = limiter.check('uid-1', 12_000);
   assert.equal(r4.allowed, true);
+});
+
+test('USER_EMAILS gets role user while public signup is off', () => {
+  assert.equal(resolveRole({ email: 'Beta@Example.com', email_verified: true }, owners, trusted, beta, false), 'user');
+  assert.equal(resolveRole({ email: 'stranger@example.com', email_verified: true }, owners, trusted, beta, false), null);
+});
+
+test('owner wins over USER_EMAILS when listed in both', () => {
+  assert.equal(resolveRole({ email: OWNER, email_verified: true }, owners, trusted, beta, false), 'owner');
 });

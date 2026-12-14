@@ -31,13 +31,15 @@ export function parsePublicSignup(raw?: string): boolean {
 }
 
 /**
- * owner = OWNER_EMAILS, trusted = ALLOWED_EMAILS, user = any other verified Google
- * account but only when public sign-up is on. null = not allowed in (fails closed).
+ * owner = OWNER_EMAILS, trusted = ALLOWED_EMAILS, user = USER_EMAILS (beta testers, even while
+ * sign-up is off) or any other verified Google account when public sign-up is on.
+ * null = not allowed in (fails closed).
  */
 export function resolveRole(
   identity: VerifiedTokenIdentity,
   owners: Set<string>,
   trusted: Set<string>,
+  betaUsers: Set<string>,
   publicSignup: boolean,
 ): StudioRole | null {
   if (identity.email_verified !== true || typeof identity.email !== 'string') return null;
@@ -45,6 +47,7 @@ export function resolveRole(
   if (!email) return null;
   if (owners.has(email)) return 'owner';
   if (trusted.has(email)) return 'trusted';
+  if (betaUsers.has(email)) return 'user';
   return publicSignup ? 'user' : null;
 }
 
