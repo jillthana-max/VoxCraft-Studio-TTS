@@ -1,4 +1,14 @@
-import type { ErrorRequestHandler } from 'express';
+import type { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from 'express';
+
+/**
+ * Express 4 does not catch rejected async handlers: the request would hang. Wrap async
+ * handlers so a rejection goes to next(err) and expressErrorHandler answers.
+ */
+export function asyncRoute(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
+): RequestHandler {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
 
 /**
  * Keep the server alive when a library leaks a rejected promise (e.g. google-gax

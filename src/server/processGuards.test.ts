@@ -130,3 +130,16 @@ test('expressErrorHandler delegates when headers were already sent', () => {
   }
   assert.equal(delegated, err);
 });
+
+test('asyncRoute forwards a rejected handler to next() so the error handler answers', async () => {
+  const { asyncRoute } = await import('./processGuards.ts');
+  const boom = new Error('firestore down');
+  let forwarded: unknown;
+  const handler = asyncRoute(async () => {
+    throw boom;
+  });
+  await handler({} as never, {} as never, (e?: unknown) => {
+    forwarded = e;
+  });
+  assert.equal(forwarded, boom);
+});

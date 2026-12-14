@@ -38,7 +38,7 @@ import {
 } from './src/server/botArchiveStore.ts';
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
-import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
+import { asyncRoute, expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits } from './src/server/botGuard.ts';
 import { syncRoleClaim } from './src/server/roleClaims.ts';
@@ -801,7 +801,7 @@ async function startServer() {
   });
 
   // Verified session check endpoint
-  app.get('/api/auth/me', async (_req, res) => {
+  app.get('/api/auth/me', asyncRoute(async (_req, res) => {
     const authUser = res.locals.authUser as
       | { uid: string; email: string; role: StudioRole; tokenRole?: unknown }
       | undefined;
@@ -825,10 +825,10 @@ async function startServer() {
       refreshToken: authUser ? needsTokenRefresh(claimsUpdated, authUser.tokenRole, authUser.role) : false,
       claimSyncFailed,
     });
-  });
+  }));
 
   // 0. Simplified Bot REST API Endpoint (supports JSON base64 or raw MP3/WAV binary)
-  app.post('/api/bot/speak', async (req, res) => {
+  app.post('/api/bot/speak', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -879,10 +879,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 0a. Owner-Only Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
-  app.get('/api/bot/history', async (req, res) => {
+  app.get('/api/bot/history', asyncRoute(async (req, res) => {
     const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
     if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
@@ -896,9 +896,9 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.get('/api/bot/history/:id/audio', async (req, res) => {
+  app.get('/api/bot/history/:id/audio', asyncRoute(async (req, res) => {
     const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
     if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
@@ -928,9 +928,9 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.delete('/api/bot/history/:id', async (req, res) => {
+  app.delete('/api/bot/history/:id', asyncRoute(async (req, res) => {
     const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
     if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
@@ -948,9 +948,9 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.delete('/api/bot/history', async (_req, res) => {
+  app.delete('/api/bot/history', asyncRoute(async (_req, res) => {
     const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
     if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
@@ -963,9 +963,9 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.post('/api/bot/usage/reset', async (_req, res) => {
+  app.post('/api/bot/usage/reset', asyncRoute(async (_req, res) => {
     const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
     if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
@@ -978,7 +978,7 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 0b. Streamable HTTP MCP Server Endpoint for OpenBot & MCP-compatible AI agents
   app.get('/mcp', (_req, res) => {
@@ -995,7 +995,7 @@ async function startServer() {
     res.status(204).end();
   });
 
-  app.post('/mcp', async (req, res) => {
+  app.post('/mcp', asyncRoute(async (req, res) => {
     const providedBotKey = extractBotApiKey(req.headers);
     if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
       res.status(401).json({
@@ -1069,10 +1069,10 @@ async function startServer() {
       return;
     }
     res.status(result.status).json(result.body);
-  });
+  }));
 
   // 1. Speech Generation Endpoint
-  app.post('/api/tts/speak', async (req, res) => {
+  app.post('/api/tts/speak', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({
         error: 'GEMINI_API_KEY is not configured on the server.',
@@ -1196,10 +1196,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 2. Auto-Context Emotion & Ultra-Human Script Director
-  app.post('/api/tts/direct', async (req, res) => {
+  app.post('/api/tts/direct', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1316,10 +1316,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 3. Microphone Audio Transcription via gemini-3.5-transcribe (requires v1beta)
-  app.post('/api/tts/transcribe', async (req, res) => {
+  app.post('/api/tts/transcribe', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1374,10 +1374,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 4. Gemini Voices API (v1beta) — List project custom/cloned voices
-  app.get('/api/voices', async (_req, res) => {
+  app.get('/api/voices', asyncRoute(async (_req, res) => {
     const actor = await actorFrom(res);
     const mine = new Set((await listVoicesOwnedBy(actor.uid)).map((v) => v.voiceRef));
     const visible = async (ref: string) =>
@@ -1446,10 +1446,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
-  app.delete('/api/voices/:voiceRef', async (req, res) => {
+  app.delete('/api/voices/:voiceRef', asyncRoute(async (req, res) => {
     const voiceRef = String(req.params.voiceRef ?? '');
     if (!/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !isCustomVoiceId(voiceRef)) {
       res.status(400).json({ error: 'Invalid voice id.' });
@@ -1489,10 +1489,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 4b. Gemini Voices API (v1beta) — Server-side filtered 2,000+ prebuilt catalog
-  app.get('/api/voices/catalog', async (req, res) => {
+  app.get('/api/voices/catalog', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.json({
         voices: [],
@@ -1696,10 +1696,10 @@ async function startServer() {
         error: message,
       });
     }
-  });
+  }));
 
   // 5. Gemini Voices API (v1beta) — Replicate (Clone) a Voice with source_audio + consent_audio
-  app.post('/api/voices/replicate', async (req, res) => {
+  app.post('/api/voices/replicate', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1786,10 +1786,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 6. Gemini Voices API (v1beta) — Prompted Voice Design
-  app.post('/api/voices/design', async (req, res) => {
+  app.post('/api/voices/design', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1856,7 +1856,7 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // Mount Vite middleware in dev or serve built assets in production
   if (process.env.NODE_ENV !== 'production') {
