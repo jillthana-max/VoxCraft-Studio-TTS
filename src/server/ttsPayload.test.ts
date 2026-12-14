@@ -76,3 +76,22 @@ test('validateSpeakRequest rejects empty segments and normalizes valid requests'
     assert.equal(valid.data.segments[0].pauseAfterMs, 3000); // clamped
   }
 });
+
+test('validateSpeakRequest keeps a well-formed saveToHistory and cleans it', () => {
+  const seg = { speaker: 'A' as const, text: 'hi', emotion: 'natural', customStyle: '', speed: 1, pauseAfterMs: 0 };
+  const ok = validateSpeakRequest({
+    segments: [seg],
+    saveToHistory: { id: 'rec-1/../x', title: 'T'.repeat(300), voiceName: 'Kore', autoDirected: true },
+  });
+  assert.ok(ok.ok);
+  const h = ok.ok ? ok.data.saveToHistory : undefined;
+  assert.ok(h);
+  assert.match(h!.id, /^[a-zA-Z0-9_-]+$/);
+  assert.equal(h!.title.length, 160);
+  assert.equal(h!.autoDirected, true);
+
+  const none = validateSpeakRequest({ segments: [seg] });
+  assert.equal(none.ok && none.data.saveToHistory, undefined);
+  const junk = validateSpeakRequest({ segments: [seg], saveToHistory: 'yes' as never });
+  assert.equal(junk.ok && junk.data.saveToHistory, undefined);
+});

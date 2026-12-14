@@ -59,7 +59,6 @@ import {
   loadCloudStudioState,
   saveCloudCostLedger,
   saveCloudPreferences,
-  uploadAndSaveCloudRecording,
   upsertCloudCustomVoice,
   upsertCloudFavoriteVoice,
 } from './utils/cloudSync';
@@ -740,33 +739,10 @@ export default function App() {
       defaultVoiceRef: record.voiceRef,
     }));
     try {
+      // Cloud copy (if any) was already written by the server during /api/tts/speak
       await saveHistoryRecord(record);
     } catch {
       // Non-fatal if browser blocks IndexedDB in private mode
-    }
-
-    // Upload MP3 to Firebase Storage & save metadata to Firestore in the background
-    if (authUser?.uid && record.audioBlob) {
-      uploadAndSaveCloudRecording(authUser.uid, record)
-        .then(async (cloudMeta) => {
-          const syncedRecord: HistoryRecord = {
-            ...record,
-            audioUrl: cloudMeta.audioUrl,
-            storagePath: cloudMeta.storagePath,
-            audioFormat: cloudMeta.audioFormat,
-            syncedToCloud: true,
-          };
-          setHistory((prev) => prev.map((r) => (r.id === record.id ? syncedRecord : r)));
-          setActiveTrack((curr) => (curr?.id === record.id ? syncedRecord : curr));
-          try {
-            await saveHistoryRecord(syncedRecord);
-          } catch {
-            // ignore IndexedDB update failure
-          }
-        })
-        .catch(() => {
-          // Recording remains safely cached in local IndexedDB even if cloud upload fails
-        });
     }
   };
 

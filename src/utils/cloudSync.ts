@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
   getCurrentMonthKey,
   normalizeCostLedger,
@@ -26,10 +26,8 @@ import type {
   VoiceEntry,
   VoicePitch,
 } from '../shared/types';
-import { convertAudioBlobToMp3Blob } from './mp3Encoder';
 import { db, handleFirestoreError, OperationType, storage } from './firebase';
 
-const MAX_STORAGE_AUDIO_BYTES = 24 * 1024 * 1024; // Stays strictly under 25 MB Storage Rule limit
 const MAX_FETCH_LIMIT = 100;
 
 export interface CloudStudioBundle {
@@ -381,92 +379,6 @@ export async function deleteCloudCustomVoice(uid: string, id: string): Promise<v
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
-}
-
-/**
- * Compresses the generated WAV into MP3 (~10x smaller), uploads to Firebase Storage
- * at users/{uid}/audio/{recordId}.mp3 (matching the published Storage Rules),
- * and writes metadata to Firestore /users/{uid}/recordings/{recordId}.
- */
-export async function uploadAndSaveCloudRecording(
-  uid: string,
-  record: HistoryRecord,
-): Promise<{ audioUrl: string; storagePath: string; fileSizeBytes: number; audioFormat: 'mp3' }> {
-  const safeUid = sanitizeFirestoreId(uid);
-  const docId = sanitizeFirestoreId(record.id, 'rec');
-  const storagePath = `users/${safeUid}/audio/${docId}.mp3`;
-
-  if (!record.audioBlob) {
-    throw new Error('Missing audio data to upload.');
-  }
-
-  // Convert WAV to MP3 (128kbps) to keep Storage usage tiny within the 1 GB free tier
-  const mp3Blob =
-    record.audioBlob.type === 'audio/mpeg'
-      ? record.audioBlob
-      : await convertAudioBlobToMp3Blob(record.audioBlob, 128);
-
-  if (mp3Blob.size >= MAX_STORAGE_AUDIO_BYTES) {
-    throw new Error('Audio file exceeds the 25 MB cloud storage limit.');
-  }
-
-  const fileRef = storageRef(storage, storagePath);
-  await uploadBytes(fileRef, mp3Blob, {
-    contentType: 'audio/mpeg',
-    cacheControl: 'private, max-age=31536000',
-  });
-  const audioUrl = await getDownloadURL(fileRef);
-
-  const scriptText =
-    record.segments && record.segments.length > 0
-      ? record.segments
-          .map((s) => s.text.trim())
-          .filter(Boolean)
-          .join('\n\n')
-      : record.textPreview;
-
-  const docPath = `users/${safeUid}/recordings/${docId}`;
-  const docRef = doc(db, 'users', safeUid, 'recordings', docId);
-  try {
-    await setDoc(docRef, {
-      uid: safeUid,
-      id: docId,
-      title: clampStr(record.title || 'Recording', 160) || 'Recording',
-      textPreview: clampStr(record.textPreview, 600),
-      scriptText: clampStr(scriptText, 15000),
-      mode: ['single', 'segments', 'dual'].includes(record.mode) ? record.mode : 'single',
-      model: clampStr(record.model, 64) || 'gemini-3.8-flash-tts',
-      language: clampStr(record.language, 32) || 'th',
-      voiceName: clampStr(record.voiceName || record.voiceRef, 160) || 'Voice',
-      voiceRef: clampStr(record.voiceRef, 160) || 'Kore',
-      secondaryVoiceName: clampStr(record.secondaryVoiceName ?? '', 160),
-      secondaryVoiceRef: clampStr(record.secondaryVoiceRef ?? '', 160),
-      ultraHuman: Boolean(record.ultraHuman),
-      autoDirected: Boolean(record.autoDirected),
-      durationSec: Math.max(0, Number(record.durationSec) || 0),
-      fileSizeBytes: mp3Blob.size,
-      audioFormat: 'mp3',
-      storagePath,
-      audioUrl: clampStr(audioUrl, 1024),
-      usageModel: clampStr(record.usage?.model ?? '', 64),
-      usageInputTokens: Math.max(0, Number(record.usage?.inputTokens ?? 0)),
-      usageOutputTokens: Math.max(0, Number(record.usage?.outputTokens ?? 0)),
-      usageCostUsd: Math.max(0, Number(record.usage?.estimatedCostUsd ?? 0)),
-      usageCostThb: Math.max(0, Number(record.usage?.estimatedCostThb ?? 0)),
-      createdAtMs: Math.max(0, Number(record.createdAt) || Date.now()),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, docPath);
-  }
-
-  return {
-    audioUrl,
-    storagePath,
-    fileSizeBytes: mp3Blob.size,
-    audioFormat: 'mp3',
-  };
 }
 
 export async function deleteCloudRecording(

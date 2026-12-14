@@ -49,6 +49,7 @@ import {
   VoiceNotAllowedError,
 } from './src/server/voiceOwnership.ts';
 import { getVoice, listVoicesOwnedBy, markVoiceDeleted, registerVoice } from './src/server/voiceRegistry.ts';
+import { saveUserRecording } from './src/server/historyStore.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -75,7 +76,12 @@ import {
   normalizeGender,
   normalizePitch,
 } from './src/shared/voiceFilter.ts';
-import type { DirectRequestPayload, SpeakRequestPayload, VoiceEntry } from './src/shared/types.ts';
+import type {
+  DirectRequestPayload,
+  SpeakRequestPayload,
+  SpeakResponsePayload,
+  VoiceEntry,
+} from './src/shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1150,6 +1156,24 @@ async function startServer() {
         fallbackDurationSec: durationSec,
       });
 
+      // Server-written cloud history (spec §5.11): only for signed-in users who asked for it
+      let cloud: SpeakResponsePayload['cloud'] | null = null;
+      const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+      if (data.saveToHistory && authUser.actor === 'user') {
+        try {
+          cloud = await saveUserRecording({
+            uid: authUser.uid,
+            meta: data.saveToHistory,
+            payload: data,
+            wav: finalWav,
+            durationSec,
+            usage,
+          });
+        } catch (err) {
+          console.error('[history] Could not save recording:', err instanceof Error ? err.message : err);
+        }
+      }
+
       res.json({
         audioBase64: finalWav.toString('base64'),
         mimeType: 'audio/wav',
@@ -1157,6 +1181,7 @@ async function startServer() {
         fileSizeBytes: finalWav.length,
         modelUsed: data.model,
         usage,
+        ...(cloud ? { cloud } : {}),
       });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
