@@ -1,0 +1,57 @@
+# ข้อห้ามและข้อควรระวัง
+
+[← สารบัญหลัก](README.md)
+
+ใช้กับทุกคนที่แก้โปรเจกต์นี้ — คนและ AI ผู้ช่วย ข้อไหนจำเป็นต้องฝ่าฝืน ให้ถามเจ้าของก่อนและบันทึกเหตุผลไว้
+
+## 🚫 ห้ามทำ
+
+### ความลับและข้อมูลส่วนตัว
+1. **ห้าม commit ความลับ** — `.env`, API key, `BOT_API_KEY`, ไฟล์ service account (`service-account*.json`), token ใดๆ
+2. **ห้ามฝังอีเมลจริง** หรือข้อมูลส่วนตัวในโค้ด, test, เอกสาร — ใช้ env (`OWNER_EMAILS`) และอีเมลตัวอย่าง `@example.com` ใน test
+3. **ห้ามใส่ความลับใน GitHub variables** — variables เป็นข้อมูลไม่ลับ; ความลับอยู่ใน Secret Manager เท่านั้น
+4. **ห้ามสร้างไฟล์กุญแจ service account ไปใส่ GitHub** — deploy ใช้ Workload Identity Federation อยู่แล้ว
+5. **ห้าม log** ความลับ, ID token, เนื้อหา `.env`
+
+### เงินและค่าใช้จ่าย
+6. **ห้ามเพิ่มทางที่เรียก Gemini ได้โดยไม่ผ่านด่านตรวจ `/api`** (route ใหม่ต้องอยู่ใต้ `/api` หรือมีการตรวจสิทธิ์เทียบเท่า)
+7. **ห้ามใช้ข้อมูลที่ client เขียนได้เป็นยอดเงิน/เครดิต** (เช่น `costLedger` ใน Firestore ของผู้ใช้) — ยอดเงินต้องให้เซิร์ฟเวอร์คุมเท่านั้น
+8. **ห้ามปิดหรือผ่อน rate limit** ของ endpoint ที่คิดเงิน โดยไม่มีตัวป้องกันอื่นมาแทน
+
+### สิทธิ์และความปลอดภัย
+9. **ห้ามเปิด `firestore.rules` / Storage rules แบบกว้าง** (เช่น `allow read, write: if true`) แม้แค่ชั่วคราว
+10. **ห้ามให้ `BOT_API_KEY` เข้า route ของเจ้าของ** (`/auth/me`, `/bot/history*`, `/bot/usage*`)
+11. **ห้ามเพิ่มสิทธิ์ IAM แบบทั้ง project** ให้ service account ถ้าจำกัดเฉพาะทรัพยากรได้ (เช่น bucket เดียว)
+12. **ห้ามแก้ Workload Identity ให้ branch อื่นนอกจาก `main` deploy ได้** โดยไม่ได้ตกลงกับเจ้าของ
+13. **ห้ามข้ามขั้นเสียงยินยอม** ตอนโคลนเสียง ไม่ว่าจะผ่านเว็บ, bot หรือ LINE
+
+### git และการ deploy
+14. **ห้าม push ตรงเข้า `main`** — ทำบน branch แล้วเปิด PR (push เข้า `main` = deploy production ทันที)
+15. **ห้าม force-push** branch ที่คนอื่นใช้ และห้ามใช้ `--no-verify`
+16. **ห้ามลบ/แก้ Secret, service account, หรือ Cloud Run service ด้วยมือ** โดยไม่อัปเดต `scripts/gcp-bootstrap.sh` และ `docs/deploy.md`
+17. **ห้ามกลับไปใช้ `--legacy-peer-deps`** — ถ้าติด peer conflict ให้แก้เวอร์ชันให้ตรงกัน
+
+## ✅ ทำได้ / ควรทำ
+
+1. ทำงานบน branch ใหม่ทุกครั้ง แล้วเปิด PR ให้ CI ผ่านก่อน merge
+2. เขียน test ก่อนแก้โค้ด (ดู test ล้มก่อน แล้วค่อยให้ผ่าน) และรัน `npm test` + `npm run lint` ก่อน commit
+3. เปลี่ยนพฤติกรรมระบบไหน → แก้คู่มือใน `docs/manual/` + เพิ่ม changelog ใน commit/PR เดียวกัน
+4. ตั้งค่าใหม่ผ่าน env ไม่ใช่ค่าคงที่ในโค้ด แล้วเพิ่มใน `.env.example` + [configuration.md](manual/configuration.md)
+5. ความลับใหม่ → สร้างใน Secret Manager + เพิ่มใน `gcp-bootstrap.sh` และ `--set-secrets` ใน `deploy.yml`
+6. rollback ได้ทันทีด้วย `gcloud run services update-traffic` (ดู [deploy.md](deploy.md#rollback))
+7. รันในเครื่องโดยไม่มี Google credentials ได้ — ระบบจะใช้หน่วยความจำแทน (ประวัติ bot หายเมื่อ restart)
+
+## ⚠️ ข้อควรระวัง (จุดที่พลาดง่าย)
+
+| เรื่อง | ระวังอะไร |
+|---|---|
+| `OWNER_EMAILS` ว่าง | ไม่มีใครล็อกอินได้เลย (ตั้งใจให้เป็นแบบนี้) |
+| `OWNER_EMAILS` ≠ อีเมลใน `firestore.rules` | เซิร์ฟเวอร์ให้เข้า แต่ client อ่าน/เขียน Firestore ไม่ได้ — ต้องแก้ทั้งสองที่จนกว่าเฟส 2 จะเสร็จ |
+| โดเมนใหม่ (run.app, โดเมนตัวเอง) | ต้องเพิ่มใน Firebase Authorized domains ไม่งั้นล็อกอินไม่ได้ |
+| เปลี่ยนโดเมน | ผู้ใช้ OpenBot ต้องแก้ URL ใน bot เอง |
+| Node ในเครื่อง | ต้อง ≥ 24.12 (`engines`); Node 22 รันได้แต่มีคำเตือน |
+| เสียงที่โคลน | อยู่ใต้ Gemini key เดียว ยังไม่ผูกเจ้าของ — ห้ามเปิดให้คนนอกจนกว่าจะทำระบบเจ้าของเสียง |
+| ค่าใช้จ่ายในเว็บ | เป็นตัวประมาณ ไม่ใช่บิลจริงของ Google |
+| `BOT_API_KEY` หลุด | เปลี่ยนใน Secret Manager แล้ว redeploy ทันที, แจ้งผู้ใช้ bot |
+| ไฟล์ `.sh` | ต้องเป็น LF (`.gitattributes` ดูแลให้แล้ว) ไม่งั้นรันใน Git Bash ไม่ได้ |
+| Rate limit | อยู่ในหน่วยความจำ — หายเมื่อ restart และแยกกันต่อ instance |

@@ -30,6 +30,9 @@ import {
   startBotCleanupScheduler,
 } from './src/server/botArchiveStore.ts';
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
+import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
+import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
+import { USER_AGENT } from './src/server/userAgent.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -63,17 +66,14 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
 function getFirebaseProjectId(): string {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-      return parsed.projectId;
+  const readFile = (p: string) => {
+    try {
+      return fs.readFileSync(p, 'utf8');
+    } catch {
+      return null;
     }
-  } catch {
-    // Fallback to env if config file is unavailable
-  }
-  return process.env.FIREBASE_PROJECT_ID || '';
+  };
+  return loadFirebaseServerConfig(process.env, readFile, process.cwd()).projectId;
 }
 
 function getFirebaseAdminAuth() {
@@ -96,7 +96,7 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     },
   });
@@ -107,7 +107,7 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
     apiVersion: 'v1beta',
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     },
   });
@@ -313,6 +313,7 @@ async function synthesizeDualCall(data: SpeakRequestPayload): Promise<Synthesize
 }
 
 async function startServer() {
+  installProcessGuards(process, console.error);
   const app = express();
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -518,7 +519,7 @@ async function startServer() {
       method: 'GET',
       headers: {
         'x-goog-api-key': process.env.GEMINI_API_KEY,
-        'User-Agent': 'aistudio-build',
+        'User-Agent': USER_AGENT,
       },
     });
     const data = await resp.json().catch(() => ({}));
@@ -618,7 +619,7 @@ async function startServer() {
 
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      const allowedEmails = parseAllowedEmails(process.env.ALLOWED_EMAILS);
+      const allowedEmails = parseAllowedEmails(process.env.OWNER_EMAILS, process.env.ALLOWED_EMAILS);
       if (!isAuthorizedIdentity(decoded, allowedEmails)) {
         res.status(403).json({
           code: 'EMAIL_NOT_ALLOWED',
@@ -1229,7 +1230,7 @@ async function startServer() {
         method: 'GET',
         headers: {
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
       });
       const data = await resp.json().catch(() => ({}));
@@ -1329,7 +1330,7 @@ async function startServer() {
           method: 'GET',
           headers: {
             'x-goog-api-key': process.env.GEMINI_API_KEY!,
-            'User-Agent': 'aistudio-build',
+            'User-Agent': USER_AGENT,
           },
         });
         const json = await r.json().catch(() => ({}));
@@ -1525,7 +1526,7 @@ async function startServer() {
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
         body: JSON.stringify(payload),
       });
@@ -1590,7 +1591,7 @@ async function startServer() {
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': 'aistudio-build',
+          'User-Agent': USER_AGENT,
         },
         body: JSON.stringify(payload),
       });
@@ -1640,10 +1641,12 @@ async function startServer() {
     });
   }
 
+  app.use(expressErrorHandler);
+
   startBotCleanupScheduler();
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VoxCraft Studio server listening on http://localhost:${PORT}`);
+    console.log(`VoxCraft Studio server listening on port ${PORT} (${process.env.APP_URL || `http://localhost:${PORT}`})`);
   });
 }
 

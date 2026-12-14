@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+dev-dist/
+server.js
+service-account*.json
+.superpowers/

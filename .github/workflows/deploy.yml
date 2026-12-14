@@ -1,0 +1,69 @@
+name: Deploy to Cloud Run
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: deploy-production
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  SERVICE: voxcraft-studio
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          GCP_RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+          GCP_BUILD_SA: ${{ vars.GCP_BUILD_SA }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          gcloud run deploy "$SERVICE" --source . \
+            --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
+            --service-account "$GCP_RUNTIME_SA" \
+            --build-service-account "projects/$GCP_PROJECT_ID/serviceAccounts/$GCP_BUILD_SA" \
+            --allow-unauthenticated \
+            --set-secrets "GEMINI_API_KEY=gemini-api-key:latest,BOT_API_KEY=bot-api-key:latest,OWNER_EMAILS=owner-emails:latest" \
+            --set-env-vars "APP_URL=$APP_URL" \
+            --memory 1Gi --cpu 1 --timeout 300 --concurrency 40 \
+            --min-instances 0 --max-instances 3 \
+            --quiet
+
+      - name: Smoke test
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+        run: |
+          URL="$(gcloud run services describe "$SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')"
+          curl -fsS "$URL/api/health"

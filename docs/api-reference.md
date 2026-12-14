@@ -1,0 +1,116 @@
+# Bot API Reference (REST + MCP)
+
+[← สารบัญหลัก](README.md)
+
+สำหรับคนที่เชื่อม bot (OpenBot, LINE AutoCut ฯลฯ) เข้ากับ VoxCraft Studio
+ใช้ได้กับ build ปัจจุบัน (เฟส 1) — key เป็น `BOT_API_KEY` ตัวเดียวทั้งระบบ (เฟส 4 จะเปลี่ยนเป็น key ต่อผู้ใช้)
+
+## พื้นฐาน
+
+| | |
+|---|---|
+| Base URL | ค่า `APP_URL` เช่น `https://voxcraft-studio-xxxxx.asia-southeast1.run.app` (ในเครื่อง: `http://localhost:6060`) |
+| ยืนยันตัวตน | header `X-Bot-Api-Key: <BOT_API_KEY>` (หรือ `X-Api-Key`, หรือ `Authorization: Bearer <BOT_API_KEY>`) |
+| Rate limit | 60 คำขอ/นาที, สร้างเสียง 20 ครั้ง/นาที — เกินได้ `429` พร้อม `Retry-After` (วินาที) |
+| ขนาด body สูงสุด | 35 MB |
+
+## REST: `POST /api/bot/speak`
+
+สร้างเสียงจากข้อความ แล้วบันทึกลงคลังประวัติ bot (เก็บ 30 วัน)
+
+### Request (JSON)
+
+| Field | Type | Default | หมายเหตุ |
+|---|---|---|---|
+| `text` | string | — **(จำเป็น)** | ไม่เกิน 15,000 ตัวอักษร |
+| `voice` (หรือ `voiceRef`) | string | `"Kore"` | ชื่อเสียงสำเร็จรูป หรือ voice ID ที่โคลนไว้ |
+| `language` | string | `"th"` | `th`, `en`, `ja`, `ko`, `zh`, `es`, `fr`, `de`, `vi`, `id`, `auto` |
+| `emotion` | string | `"natural"` | `natural`, `warm`, `cheerful`, `excited`, `calm`, `whisper`, `storyteller`, `news`, `dramatic`, `empathetic`, `authoritative`, `playful` (ค่าอื่น → `natural`) |
+| `style` | string | `""` | คำสั่งเพิ่มเติม ≤ 400 ตัว เช่น `"slow warm radio host"` |
+| `speed` | number | `1.0` | 0.7–1.4 (นอกช่วงถูกปรับเข้าขอบ) |
+| `model` | string | `"gemini-3.8-flash-tts"` | `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-flash-preview-tts`, `gemini-2.5-pro-preview-tts` |
+| `ultraHuman` | boolean | `true` | ใส่จังหวะหายใจ/ความเป็นธรรมชาติ |
+| `format` | `"mp3"` \| `"wav"` | `"mp3"` | ค่าอื่น → 400 |
+| `responseType` | `"json"` \| `"audio"` | `"json"` | `audio` = ได้ไฟล์เสียงตรงๆ |
+
+### ตัวอย่าง
+```bash
+curl -X POST "$APP_URL/api/bot/speak" \
+  -H "Content-Type: application/json" \
+  -H "X-Bot-Api-Key: $BOT_API_KEY" \
+  -d '{"text":"สวัสดีครับ ยินดีต้อนรับ","voice":"Puck","emotion":"warm","format":"mp3"}'
+```
+
+### Response — `responseType: "json"` (200)
+```json
+{
+  "archiveId": "a1b2c3…",
+  "audioBase64": "SUQzBAAAAA…",
+  "mimeType": "audio/mpeg",
+  "format": "mp3",
+  "durationSec": 2.84,
+  "fileSizeBytes": 45312,
+  "modelUsed": "gemini-3.8-flash-tts",
+  "voiceUsed": "Puck",
+  "usage": {
+    "model": "gemini-3.8-flash-tts", "action": "generate",
+    "inputTokens": 120, "outputTokens": 71,
+    "estimatedCostUsd": 0.00072, "estimatedCostThb": 0.025,
+    "timestamp": 1797200000000
+  }
+}
+```
+
+### Response — `responseType: "audio"` (200)
+body เป็นไฟล์เสียง (`Content-Type: audio/mpeg` หรือ `audio/wav`) พร้อม header
+`X-Audio-Duration-Sec`, `X-Estimated-Cost-Usd`, `X-Archive-Id`
+```bash
+curl -X POST "$APP_URL/api/bot/speak" -H "Content-Type: application/json" -H "X-Bot-Api-Key: $BOT_API_KEY" \
+  -d '{"text":"Hello","responseType":"audio"}' --output speech.mp3
+```
+
+### Errors
+| Status | เมื่อไร | Body |
+|---|---|---|
+| 400 | ไม่มี `text`, ยาวเกิน, `format` ผิด, JSON ผิดรูป | `{"error":"…"}` |
+| 401 | ไม่มี key / key ผิด | `{"code":"AUTH_REQUIRED","error":"…"}` |
+| 413 | body ใหญ่เกิน | `{"error":"Request body is too large."}` |
+| 429 | เกิน rate limit | `{"code":"RATE_LIMITED","error":"…"}` + `Retry-After` |
+| 503 | เซิร์ฟเวอร์ยังไม่ตั้ง `GEMINI_API_KEY` | `{"error":"…"}` |
+| 4xx/5xx อื่น | error จาก Gemini (ส่งต่อสถานะ) | `{"error":"…"}` |
+
+## MCP: `POST /mcp`
+
+JSON-RPC 2.0 แบบ Streamable HTTP (MCP protocol `2025-03-26`) · ต้องใช้ `BOT_API_KEY` (ล็อกอิน Google ใช้ไม่ได้ที่ path นี้)
+`GET /mcp` → 405 · `DELETE /mcp` → 204 (ปิด session)
+
+### ตั้งค่าใน OpenBot
+- Transport: **Streamable HTTP**
+- URL: `<APP_URL>/mcp`
+- Header: `X-Bot-Api-Key: <BOT_API_KEY>`
+
+### Methods ที่รองรับ
+`initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list` (ว่าง), `resources/list` (ว่าง), `notifications/*` (ไม่ตอบ) · รองรับ batch (ส่ง array)
+
+### Tools
+
+**`generate_speech`** — arguments เหมือน REST (`text` จำเป็น; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `format`)
+ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb` …)
+
+**`auto_direct_script`** — `text` (จำเป็น), `language` (`th`), `mode` (`segments` | `dual`), `ultraHuman` (`true`)
+ผลลัพธ์: ข้อความ JSON `{ directorNotes, segments: [{ speaker, text, emotion, customStyle, speed, pauseAfterMs }], usage }`
+
+**`list_voices`** — `gender` (`all` | `female` | `male`), `search`, `includeCustom` (`true`)
+ผลลัพธ์: ข้อความ JSON `{ count, voices: [{ voiceRef, name, kind, gender, pitch, trait, description }] }`
+
+### ตัวอย่าง
+```bash
+curl -X POST "$APP_URL/mcp" -H "Content-Type: application/json" -H "X-Bot-Api-Key: $BOT_API_KEY" -d '{
+  "jsonrpc":"2.0","id":1,"method":"tools/call",
+  "params":{"name":"generate_speech","arguments":{"text":"ทดสอบเสียง","voice":"Kore"}}}'
+```
+
+### Errors
+- key ผิด → HTTP 401 + `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,…}}`
+- request ผิดรูป → `-32600`; tool ไม่รู้จัก → `-32602`
+- tool ทำงานล้มเหลว / argument ผิด → HTTP 200 แต่ `result.isError: true` พร้อมข้อความใน `content`

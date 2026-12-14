@@ -1,0 +1,14 @@
+node_modules
+dist
+dev-dist
+server.js
+.env
+.env.*
+!.env.example
+service-account*.json
+.git
+.github
+.superpowers
+docs
+coverage
+*.log
