@@ -54,6 +54,67 @@ test('expressErrorHandler hides error details', () => {
   assert.deepEqual(body, { error: 'Internal server error' });
 });
 
+function captureResponse() {
+  const out: { status: number; body: unknown } = { status: 0, body: undefined };
+  const res = {
+    headersSent: false,
+    status(code: number) {
+      out.status = code;
+      return this;
+    },
+    json(payload: unknown) {
+      out.body = payload;
+      return this;
+    },
+  };
+  return { res, out };
+}
+
+function runHandler(err: unknown) {
+  const { res, out } = captureResponse();
+  const origError = console.error;
+  const origWarn = console.warn;
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    expressErrorHandler(err, {} as never, res as never, () => {});
+  } finally {
+    console.error = origError;
+    console.warn = origWarn;
+  }
+  return out;
+}
+
+test('expressErrorHandler keeps 400 for malformed JSON bodies', () => {
+  const err = Object.assign(new SyntaxError('Unexpected token } in JSON'), {
+    status: 400,
+    statusCode: 400,
+    expose: true,
+    type: 'entity.parse.failed',
+  });
+  const out = runHandler(err);
+  assert.equal(out.status, 400);
+  assert.deepEqual(out.body, { error: 'Invalid request body.' });
+});
+
+test('expressErrorHandler keeps 413 for oversized bodies', () => {
+  const err = Object.assign(new Error('request entity too large'), {
+    status: 413,
+    statusCode: 413,
+    expose: true,
+    type: 'entity.too.large',
+  });
+  const out = runHandler(err);
+  assert.equal(out.status, 413);
+  assert.deepEqual(out.body, { error: 'Request body is too large.' });
+});
+
+test('expressErrorHandler treats 5xx statuses as internal errors', () => {
+  const out = runHandler(Object.assign(new Error('db down'), { status: 503 }));
+  assert.equal(out.status, 500);
+  assert.deepEqual(out.body, { error: 'Internal server error' });
+});
+
 test('expressErrorHandler delegates when headers were already sent', () => {
   let delegated: unknown;
   const res = { headersSent: true, status: () => assert.fail('must not set status'), json: () => assert.fail('must not write') };

@@ -18,11 +18,30 @@ export function installProcessGuards(
   });
 }
 
+function clientErrorStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const { status, statusCode } = err as { status?: unknown; statusCode?: unknown };
+  const code = typeof status === 'number' ? status : typeof statusCode === 'number' ? statusCode : NaN;
+  return code >= 400 && code < 500 ? code : null;
+}
+
 export const expressErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
-  console.error('[http] Unhandled route error:', err);
+  const clientStatus = clientErrorStatus(err);
+  if (clientStatus !== null) {
+    // Client mistakes (e.g. malformed JSON → 400, oversized body → 413) keep their status.
+    console.warn(`[http] Client error ${clientStatus}:`, err instanceof Error ? err.message : err);
+  } else {
+    console.error('[http] Unhandled route error:', err);
+  }
   if (res.headersSent) {
     next(err);
     return;
   }
-  res.status(500).json({ error: 'Internal server error' });
+  if (clientStatus === 413) {
+    res.status(413).json({ error: 'Request body is too large.' });
+  } else if (clientStatus !== null) {
+    res.status(clientStatus).json({ error: 'Invalid request body.' });
+  } else {
+    res.status(500).json({ error: 'Internal server error' });
+  }
 };
