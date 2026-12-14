@@ -10,7 +10,6 @@
 | ID | งาน | P | ใคร | หมายเหตุ |
 |---|---|---|---|---|
 | BL-005 | อัปเกรด Node ในเครื่องเป็น 24.12+ | P2 | เจ้าของ | `winget install OpenJS.NodeJS` |
-| BL-059 | เปลี่ยน URL ใน OpenBot เป็น `https://voxcraft-studio-frkhygtj2q-as.a.run.app/mcp` | P1 | เจ้าของ | บอทใช้ไม่ได้จนกว่าจะเปลี่ยน (ตัวเก่าปิดแล้ว) |
 | BL-060 | ลบเซิร์ฟเวอร์เก่าของ AI Studio `voxcraft-studio-jill-tts` (asia-east1) ถาวร | P2 | AI (เจ้าของอนุมัติ) | ปิดไม่ให้คนนอกเข้าแล้ว 2026-12-14; ลบหลัง BL-059 + ผ่านไปสักพัก |
 | BL-061 | `generate_speech` รับผลจาก `auto_direct_script` (segments) ได้ตรงๆ — บอทเคยส่ง JSON มาเป็นข้อความ | P2 | AI | |
 
@@ -25,12 +24,12 @@
 
 | ID | งาน | P |
 |---|---|---|
-| BL-020 | ledger เครดิตฝั่งเซิร์ฟเวอร์ (1 บาท = 100 เครดิต, append-only, transaction) | P1 |
-| BL-021 | ตารางราคา (ต้นทุน × 4) + หักก่อนเรียก Gemini + คืนเมื่อล้มเหลว + ขั้นต่ำ/ความยาวสูงสุด | P1 |
-| BL-022 | ตัวอย่างเสียงสำเร็จรูป cache ที่เซิร์ฟเวอร์ แชร์ทุกคน | P1 |
-| BL-023 | หน้าเติมเครดิต: แพ็ก, อัปโหลดสลิป, อ่าน QR กันสลิปซ้ำ | P1 |
-| BL-024 | หน้าแอดมิน: คิวสลิป, อนุมัติ/ปฏิเสธ, ราคา, แพ็ก, ปรับเครดิต, รายได้ vs ต้นทุน | P1 |
 | BL-025 | ตรวจสลิปอัตโนมัติ (SlipOK/EasySlip) | P3 |
+
+| BL-064 | ตรวจสลิปอัตโนมัติ (SlipOK/EasySlip) เสียบที่ `SlipVerifier` | P2 |
+| BL-065 | ตัวอย่างเสียงของเสียงที่โคลน สร้างตอนโคลนเลย (รวมในค่าโคลน) — ตอนนี้สร้างครั้งแรกที่กดฟังแล้ว cache | P3 |
+| BL-066 | บันทึกต้นทุน `/api/bot/speak` + `/mcp` ลง `stats` ให้หน้าสรุปแอดมินเห็นต้นทุน bot ด้วย | P2 |
+| BL-067 | ลองหน้าเติมเครดิต/แอดมินบนเว็บจริงด้วยบัญชีที่สอง (rollout เฟส 3) | P1 |
 
 ## 🔑 เฟส 4 — API key ส่วนตัว + LINE AutoCut (spec §5.7, 5.12)
 
@@ -59,7 +58,7 @@
 | BL-052 | log "credentials not found" ขึ้นทั้งที่สาเหตุคือไม่มี project ID | P3 |
 | BL-054 | `npm test` glob ไม่มีเครื่องหมายคำพูด — test ที่ลึกกว่านี้อาจไม่รันบน Linux | P2 |
 | BL-055 | GitHub Actions: checkout/setup-node v4 → v5, ล็อก google-github-actions เป็น commit SHA | P2 |
-| BL-056 | bootstrap: จำกัดสิทธิ์ runtime SA เฉพาะ bucket/secret ที่ใช้; ไม่เปลี่ยน project ตั้งต้นของ gcloud; กันค่า secret ว่าง; ตรวจ `BOT_API_KEY` ≥ 16 ตัว | P2 |
+| BL-056 | bootstrap: จำกัดสิทธิ์ runtime SA เฉพาะ bucket/secret ที่ใช้; ไม่เปลี่ยน project ตั้งต้นของ gcloud; ~~กันค่า secret ว่าง~~ (ทำแล้วในเฟส 3); ตรวจ `BOT_API_KEY` ≥ 16 ตัว | P2 |
 | BL-058 | ลบของที่ไม่ใช้แล้วหลังเปลี่ยนไป build image บน GitHub: `voxcraft-builder` SA, bucket `run-sources-*`/`*_cloudbuild` และส่วนนั้นใน `gcp-bootstrap.sh`; ตัด role `cloudbuild.builds.editor` ของ deployer | P3 |
 | BL-057 | `npm audit` 4 moderate ในเครื่องมือ build PWA (แก้ได้เมื่อ vite-plugin-pwa ออกเวอร์ชันใหม่) | P3 |
 
@@ -68,6 +67,8 @@
 | ID | งาน | ปิดใน |
 |---|---|---|
 | BL-001–004 | ตั้งค่า Google Cloud, deploy ครั้งแรก, เพิ่มโดเมนใน Firebase, ทดสอบบนเว็บจริง | PR #1, #2 (2026-12-14) |
+| BL-020–024 | เฟส 3: เครดิต ×4 + หักก่อนเรียก/คืนเมื่อพัง, ตัวอย่างเสียงฟรีแบบ cache, เติมด้วยสลิป + กันสลิปซ้ำ, หน้าแอดมิน, `USER_EMAILS` | branch `feat/phase3-credits` |
+| BL-059 | เปลี่ยน URL ของ OpenBot ไปเซิร์ฟเวอร์ใหม่ | เจ้าของทำแล้ว 2026-12-14 |
 | BL-010–017, 043, 051, 053 | เฟส 2: role owner/trusted/user + claim, กฎไม่มีอีเมล, เจ้าของเสียง + เพดาน, เซิร์ฟเวอร์เขียนประวัติ + TTL 30 วัน, body limit, security headers, trust proxy, คำเตือนตอน start | branch `feat/phase2-multiuser` |
 | — | bot ส่งคำขอซ้ำแล้วถูกคิดเงินซ้ำ + ไม่มีเพดานรายวัน/เดือน | branch `feat/bot-dedup-limits` |
 | — | เซิร์ฟเวอร์ crash เมื่อไม่มี Google credentials | `6408217` |

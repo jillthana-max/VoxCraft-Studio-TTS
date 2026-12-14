@@ -13,22 +13,24 @@
 |---|---|---|---|
 | `owner` | อีเมลใน `OWNER_EMAILS` | ฟรี | ✔ |
 | `trusted` | อีเมลใน `ALLOWED_EMAILS` | ฟรี | ✘ (403 `OWNER_ONLY`) |
-| `user` | Google account ที่ยืนยันอีเมลแล้ว — **เฉพาะเมื่อ `PUBLIC_SIGNUP=true`** | ✘ 402 `CREDITS_REQUIRED` (เฟส 3 จะใช้เครดิต) | ✘ |
+| `user` | อีเมลใน `USER_EMAILS` (ผู้ทดสอบ) หรือ Google account ที่ยืนยันอีเมลแล้วเมื่อ `PUBLIC_SIGNUP=true` | จ่ายเครดิต — ไม่พอได้ 402 `INSUFFICIENT_CREDITS` ([credits.md](credits.md)) | ✘ |
 
-- `PUBLIC_SIGNUP` ค่าเริ่มต้น **ปิด** → คนนอกได้ 403 `EMAIL_NOT_ALLOWED` เหมือนเดิม
+- `PUBLIC_SIGNUP` ค่าเริ่มต้น **ปิด** → คนนอก (ที่ไม่อยู่ใน `USER_EMAILS`) ได้ 403 `EMAIL_NOT_ALLOWED`
+- ลำดับ: owner > trusted > `USER_EMAILS` > `PUBLIC_SIGNUP`
+- หน้าแอดมิน `/api/admin/*` เฉพาะ owner (403 `OWNER_ONLY`); แท็บ "แอดมิน" และ "ประวัติบอท" แสดงเฉพาะ owner, แท็บ "เติมเครดิต" เฉพาะ role `user`
 - role ถูกเขียนเป็น custom claim `vcRole` ตอนเรียก `/api/auth/me` (`src/server/roleClaims.ts`); ถ้า claim เปลี่ยน แอปรีเฟรช token เอง (`claimsUpdated: true`) — กฎ Firestore/Storage ตรวจ claim นี้
 - ต้องให้ service account `voxcraft-runtime` มี `roles/firebaseauth.admin`
 
 ## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
-1. **Bot:** header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer` = `BOT_API_KEY` → ทำงานในนาม owner (ช่วงเปลี่ยนผ่าน) — ห้ามเข้า `/auth/me`, `/bot/history*`, `/bot/usage*`
+1. **Bot:** header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer` = `BOT_API_KEY` → ทำงานในนาม owner (ช่วงเปลี่ยนผ่าน) — ห้ามเข้า `/auth/me`, `/bot/history*`, `/bot/usage*`, `/admin/*`, `/credits/*` (403 `OWNER_AUTH_REQUIRED`)
 2. **คน:** Firebase ID token ที่ `email_verified = true` → `resolveRole()`; ไม่ได้ role → 403; ทั้ง `OWNER_EMAILS` และ `ALLOWED_EMAILS` ว่าง → ไม่มีใครเข้าได้ (มีคำเตือนตอน start)
 
-ผลลัพธ์: ไม่มี token → 401 `AUTH_REQUIRED`; ไม่มีสิทธิ์ → 403 `EMAIL_NOT_ALLOWED` / `OWNER_ONLY`; role user ใช้ของเสียเงิน → 402 `CREDITS_REQUIRED`
+ผลลัพธ์: ไม่มี token → 401 `AUTH_REQUIRED`; ไม่มีสิทธิ์ → 403 `EMAIL_NOT_ALLOWED` / `OWNER_ONLY`; role user เครดิตไม่พอ → 402 `INSUFFICIENT_CREDITS`
 
 ## กฎ Firestore / Storage (`firestore.rules`, `storage.rules`)
 - ไม่มีอีเมลในกฎ — ตรวจ `request.auth.uid == userId` + claim `vcRole` + email verified
 - `users/{uid}/recordings` client **สร้างไม่ได้** (เซิร์ฟเวอร์เขียน), แก้ได้แค่ `title`, ลบได้
-- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `voices`, `botArchive` เฉพาะเซิร์ฟเวอร์
+- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `config` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
 - deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
 ## Rate limit (ต่อผู้ใช้/ต่อ bot, หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
