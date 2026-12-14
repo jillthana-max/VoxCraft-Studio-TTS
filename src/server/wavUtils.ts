@@ -142,9 +142,56 @@ export function trimSilencePcm(
   return pcm.subarray(start * frameBytes, end * frameBytes);
 }
 
-export interface StitchedSegmentTime {
+export interface TimeRange {
   startSec: number;
   endSec: number;
+}
+
+export interface StitchedSegmentTime extends TimeRange {
+  /** Quiet gaps inside this clip, in final-audio seconds; subtitles snap line breaks to them. */
+  silences?: TimeRange[];
+}
+
+/** Amplitude for a gap between words (≈ -35 dBFS); a little above SILENCE_THRESHOLD to catch breaths. */
+export const GAP_THRESHOLD = 583;
+export const MIN_GAP_MS = 150;
+const MAX_GAPS_PER_CLIP = 200;
+
+/**
+ * Quiet gaps of at least `minMs` in 16-bit PCM, measured in 10 ms frames (a frame is
+ * quiet when no sample in it exceeds the threshold). Times are relative to the buffer.
+ */
+export function detectSilences(
+  pcm: Buffer,
+  opts: { sampleRate: number; channels: number; threshold?: number; minMs?: number },
+): TimeRange[] {
+  const frameBytes = 2 * Math.max(1, opts.channels);
+  const totalFrames = Math.floor(pcm.length / frameBytes);
+  const win = Math.max(1, Math.round(opts.sampleRate / 100));
+  const threshold = opts.threshold ?? GAP_THRESHOLD;
+  const minSec = (opts.minMs ?? MIN_GAP_MS) / 1000;
+  const out: TimeRange[] = [];
+  let quietStart = -1;
+  const close = (endFrame: number) => {
+    if (quietStart < 0) return;
+    const startSec = quietStart / opts.sampleRate;
+    const endSec = endFrame / opts.sampleRate;
+    if (endSec - startSec >= minSec - 1e-9 && out.length < MAX_GAPS_PER_CLIP) {
+      out.push({ startSec: sec2(startSec), endSec: sec2(endSec) });
+    }
+    quietStart = -1;
+  };
+  for (let f = 0; f < totalFrames; f += win) {
+    const end = Math.min(totalFrames, f + win);
+    let loud = false;
+    for (let i = f * frameBytes; i < end * frameBytes && !loud; i += 2) {
+      if (Math.abs(pcm.readInt16LE(i)) > threshold) loud = true;
+    }
+    if (loud) close(f);
+    else if (quietStart < 0) quietStart = f;
+  }
+  close(totalFrames);
+  return out;
 }
 
 const sec2 = (v: number) => Number(v.toFixed(2));
@@ -173,9 +220,17 @@ export function stitchWavClips(
       ? trimSilencePcm(info.pcmData, { sampleRate, channels, keepMs: opts.keepMs })
       : info.pcmData;
     pcmParts.push(pcm);
+    const clipStart = offsetBytes / bytesPerSec;
+    const silences = bitsPerSample === 16
+      ? detectSilences(pcm, { sampleRate, channels }).map((g) => ({
+          startSec: sec2(clipStart + g.startSec),
+          endSec: sec2(clipStart + g.endSec),
+        }))
+      : [];
     segments.push({
-      startSec: sec2(offsetBytes / bytesPerSec),
+      startSec: sec2(clipStart),
       endSec: sec2((offsetBytes + pcm.length) / bytesPerSec),
+      ...(silences.length ? { silences } : {}),
     });
     offsetBytes += pcm.length;
     const pauseMs = clip.pauseAfterMs ?? 0;

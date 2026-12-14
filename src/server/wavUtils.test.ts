@@ -8,6 +8,7 @@ import {
   parseWavBuffer,
   pcm16ToWav,
   stitchWavClips,
+  detectSilences,
   trimSilencePcm,
 } from './wavUtils';
 
@@ -98,5 +99,41 @@ test('stitchWavClips without trimSilence keeps clips as they are', () => {
   const a = pcm16ToWav(paddedTone(400, 1000));
   const out = stitchWavClips([{ wav: a }]);
   assert.equal(out.durationSec, 1.8);
-  assert.deepEqual(out.segments, [{ startSec: 0, endSec: 1.8 }]);
+  assert.deepEqual(
+    out.segments.map(({ startSec, endSec }) => ({ startSec, endSec })),
+    [{ startSec: 0, endSec: 1.8 }],
+  );
+});
+
+/** loud / quiet runs in ms, e.g. [500, 300, 400] = 500 loud, 300 silent, 400 loud */
+function runs(pattern: number[]): Buffer {
+  const n = (ms: number) => Math.round((24000 * ms) / 1000);
+  const total = pattern.reduce((a, ms) => a + n(ms), 0);
+  const buf = Buffer.alloc(total * 2);
+  let pos = 0;
+  pattern.forEach((ms, i) => {
+    for (let k = 0; k < n(ms); k++) {
+      if (i % 2 === 0) buf.writeInt16LE(k % 2 ? 8000 : -8000, (pos + k) * 2);
+    }
+    pos += n(ms);
+  });
+  return buf;
+}
+
+test('detectSilences finds quiet gaps of at least 150 ms', () => {
+  const pcm = runs([500, 300, 400, 100, 300, 600, 200]);
+  const gaps = detectSilences(pcm, { sampleRate: 24000, channels: 1 });
+  assert.deepEqual(gaps, [
+    { startSec: 0.5, endSec: 0.8 },
+    { startSec: 1.6, endSec: 2.2 },
+  ]);
+});
+
+test("stitchWavClips reports each clip's silences in the final timeline", () => {
+  const a = pcm16ToWav(runs([500, 300, 400]));
+  const b = pcm16ToWav(runs([300, 200, 300]));
+  const out = stitchWavClips([{ wav: a, pauseAfterMs: 500 }, { wav: b }], { trimSilence: true, keepMs: 0 });
+  assert.deepEqual(out.segments[0].silences, [{ startSec: 0.5, endSec: 0.8 }]);
+  // b starts at 1.2 + 0.5 pause = 1.7; its gap is 0.3..0.5 inside it
+  assert.deepEqual(out.segments[1].silences, [{ startSec: 2, endSec: 2.2 }]);
 });

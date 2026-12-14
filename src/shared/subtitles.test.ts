@@ -92,3 +92,47 @@ test('srtForRecord without a timeline spreads all segment text over the whole du
   const srt = srtForRecord({ durationSec: 2, segments: [{ text: 'aa' }, { text: 'bb' }] });
   assert.equal(srt, '1\n00:00:00,000 --> 00:00:02,000\naa bb\n');
 });
+
+// Owner's live sample (2026-12-15): one segment, silences measured from the real audio
+const tutorText =
+  'เคยรู้สึกไหมครับว่า บางคืนที่ฝนตกเบาๆ โลกทั้งใบเหมือนจะหมุนช้าลงนิดนึง [พัก 0.5 วิ] ' +
+  'เพื่อให้เราได้ยินเสียงความคิดของตัวเองชัดขึ้น... [พัก 0.4 วิ] ลองหายใจเข้าลึกๆ [พัก 0.6 วิ] ' +
+  'แล้วปล่อยวางเรื่องหนักใจของวันนี้ไว้ตรงนี้นะครับ';
+const tutorSilences = [
+  { startSec: 1.2, endSec: 1.42 },
+  { startSec: 2.95, endSec: 3.62 },
+  { startSec: 4.69, endSec: 5.02 },
+  { startSec: 6.27, endSec: 7.21 },
+  { startSec: 9.37, endSec: 9.8 },
+  { startSec: 10.96, endSec: 12.58 },
+];
+
+test('cue breaks snap to the real silences of the audio', () => {
+  const cues = buildCues([{ text: tutorText, startSec: 0, endSec: 14.81, silences: tutorSilences }]);
+  assert.deepEqual(
+    cues.map((c) => [c.text.slice(0, 8), c.startSec, c.endSec]),
+    [
+      ['เคยรู้สึ', 0, 2.95],
+      ['โลกทั้งใ', 3.62, 6.27],
+      ['เพื่อให้', 7.21, 9.37],
+      ['ลองหายใจ', 9.8, 10.96],
+      ['แล้วปล่อ', 12.58, 14.81],
+    ],
+  );
+});
+
+test('a cue does not start inside leading silence', () => {
+  const cues = buildCues([
+    { text: 'hello world', startSec: 0, endSec: 3, silences: [{ startSec: 0, endSec: 0.5 }] },
+  ]);
+  assert.equal(cues[0].startSec, 0.5);
+});
+
+test('a break far from any silence keeps the estimate', () => {
+  const cues = buildCues(
+    [{ text: 'aaaa bbbb', startSec: 0, endSec: 10, silences: [{ startSec: 9.6, endSec: 9.8 }] }],
+    { maxChars: 4 },
+  );
+  assert.equal(cues[0].endSec, cues[1].startSec);
+  assert.ok(cues[0].endSec > 4 && cues[0].endSec < 6, String(cues[0].endSec));
+});

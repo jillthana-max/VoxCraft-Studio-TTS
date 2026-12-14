@@ -77,3 +77,16 @@ test('record doc has no timeline when the times do not match the segments', () =
   assert.equal(buildRecordingDoc(base).timeline, undefined);
   assert.equal(buildRecordingDoc({ ...base, segmentTimes: [{ startSec: 0, endSec: 1 }] }).timeline, undefined);
 });
+
+test('record doc keeps measured silences with each timeline segment', () => {
+  const doc = buildRecordingDoc({
+    ...base,
+    segmentTimes: [
+      { startSec: 0, endSec: 1.2, silences: [{ startSec: 0.4, endSec: 0.6 }] },
+      { startSec: 1.5, endSec: 2 },
+    ],
+  });
+  const timeline = doc.timeline as Array<{ silences?: unknown }>;
+  assert.deepEqual(timeline[0].silences, [{ startSec: 0.4, endSec: 0.6 }]);
+  assert.equal(timeline[1].silences, undefined);
+});

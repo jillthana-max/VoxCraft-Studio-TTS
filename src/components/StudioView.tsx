@@ -872,6 +872,7 @@ export function StudioView({
                 text: seg.text,
                 startSec: data.segmentTimes![i].startSec,
                 endSec: data.segmentTimes![i].endSec,
+                ...(data.segmentTimes![i].silences ? { silences: data.segmentTimes![i].silences } : {}),
               })),
             }
           : {}),

@@ -102,7 +102,7 @@ export interface HistoryRecordMeta {
   createdAt: number;
   segments: ScriptSegment[];
   /** Each segment's text and where it sits in the audio (for SRT); absent for dual-speaker and old records. */
-  timeline?: Array<{ text: string; startSec: number; endSec: number }>;
+  timeline?: Array<{ text: string; startSec: number; endSec: number; silences?: Array<{ startSec: number; endSec: number }> }>;
   usage?: UsageCostSummary;
   audioUrl?: string;
   storagePath?: string;
@@ -161,7 +161,7 @@ export interface SpeakResponsePayload {
   modelUsed: string;
   usage?: UsageCostSummary;
   /** Where each requested segment sits in the audio, in order; absent for a dual-speaker call. */
-  segmentTimes?: Array<{ startSec: number; endSec: number }>;
+  segmentTimes?: Array<{ startSec: number; endSec: number; silences?: Array<{ startSec: number; endSec: number }> }>;
   /** Present when the server stored the result in cloud history. */
   cloud?: {
     recordId: string;

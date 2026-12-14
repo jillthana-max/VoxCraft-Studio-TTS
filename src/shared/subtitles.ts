@@ -7,10 +7,15 @@
  */
 import { pauseSeconds, spokenText, splitByPauses } from './pauseTags.ts';
 
-export interface TimedText {
-  text: string;
+export interface TimeRange {
   startSec: number;
   endSec: number;
+}
+
+export interface TimedText extends TimeRange {
+  text: string;
+  /** Quiet gaps measured in this segment's audio (final-audio seconds). */
+  silences?: TimeRange[];
 }
 
 export interface SubtitleCue {
@@ -45,10 +50,87 @@ function splitCueText(text: string, maxChars: number): string[] {
   return out;
 }
 
+/** A line break further than this from any silence keeps its estimated time. */
+const MAX_SNAP_SEC = 1.5;
+
+/**
+ * Cues for one segment whose silences are known: words are spread over speaking time
+ * only, and each line break moves to the nearest silence edge, one break at a time
+ * (each snap re-anchors the estimate for the next one). Real pauses and breaths are
+ * longer than their tags, so character counts alone drift by a second or more.
+ */
+function alignedCues(lines: string[], seg: TimedText): SubtitleCue[] {
+  const gaps = [...(seg.silences ?? [])]
+    .filter((g) => g.endSec > g.startSec)
+    .sort((a, b) => a.startSec - b.startSec);
+  const lead = gaps.find((g) => g.startSec <= seg.startSec + 0.01);
+  const tail = [...gaps].reverse().find((g) => g.endSec >= seg.endSec - 0.01);
+  const speechStart = lead ? lead.endSec : seg.startSec;
+  const speechEnd = tail && tail !== lead ? tail.startSec : seg.endSec;
+
+  const speechBetween = (a: number, b: number): number => {
+    let total = Math.max(0, b - a);
+    for (const g of gaps) total -= Math.max(0, Math.min(b, g.endSec) - Math.max(a, g.startSec));
+    return Math.max(0, total);
+  };
+  const advance = (from: number, amount: number): number => {
+    let t = from;
+    let left = amount;
+    for (const g of gaps) {
+      if (g.endSec <= t) continue;
+      if (g.startSec > t) {
+        const span = g.startSec - t;
+        if (left <= span) return t + left;
+        left -= span;
+      }
+      t = Math.max(t, g.endSec);
+    }
+    return Math.min(speechEnd, t + left);
+  };
+
+  const cues: SubtitleCue[] = [];
+  let remainingChars = lines.reduce((a, l) => a + l.length, 0);
+  let cursor = speechStart;
+  lines.forEach((line, k) => {
+    const startSec = cursor;
+    if (k === lines.length - 1) {
+      cues.push({ text: line, startSec: ms(startSec), endSec: ms(Math.max(startSec, speechEnd)) });
+      return;
+    }
+    const est = advance(cursor, (speechBetween(cursor, speechEnd) * line.length) / Math.max(1, remainingChars));
+    remainingChars -= line.length;
+    let best: TimeRange | null = null;
+    let bestDist = Infinity;
+    for (const g of gaps) {
+      if (g.startSec <= cursor + 0.05 || g.endSec >= speechEnd) continue;
+      const dist = est < g.startSec ? g.startSec - est : est > g.endSec ? est - g.endSec : 0;
+      if (dist < bestDist) {
+        best = g;
+        bestDist = dist;
+      }
+    }
+    if (best && bestDist <= MAX_SNAP_SEC) {
+      cues.push({ text: line, startSec: ms(startSec), endSec: ms(best.startSec) });
+      cursor = best.endSec;
+    } else {
+      cues.push({ text: line, startSec: ms(startSec), endSec: ms(est) });
+      cursor = est;
+    }
+  });
+  return cues;
+}
+
 export function buildCues(timeline: TimedText[], opts: { maxChars?: number } = {}): SubtitleCue[] {
   const maxChars = opts.maxChars ?? DEFAULT_CUE_CHARS;
   const cues: SubtitleCue[] = [];
   for (const seg of timeline) {
+    if (seg.silences?.length) {
+      const lines = splitByPauses(seg.text).flatMap((p) =>
+        'text' in p ? splitCueText(spokenText(p.text), maxChars) : [],
+      );
+      if (lines.length) cues.push(...alignedCues(lines, seg));
+      continue;
+    }
     const pieces = splitByPauses(seg.text).map((p) =>
       'text' in p ? { lines: splitCueText(spokenText(p.text), maxChars) } : p,
     );

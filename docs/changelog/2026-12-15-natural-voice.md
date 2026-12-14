@@ -43,6 +43,16 @@
 ### แก้บั๊ก
 - แอปโหลดประวัติบอทเฉพาะเจ้าของ ก่อนหน้านี้บัญชีอื่นได้ 403 ทุกครั้งที่ล็อกอิน
 
+## แก้หลังลองจริง: SRT ไม่ตรง (branch `fix/srt-align`)
+- อาการ: ซับไตเติลของท่อนยาวที่มีแท็กพักเพี้ยนสูงสุด ≈ 1.5 วินาที
+- สาเหตุ: จุดตัดบรรทัดภายในท่อนคิดจากจำนวนตัวอักษร แต่ช่วงพักและเสียงหายใจจริงของ Gemini ยาวกว่าที่แท็กบอก และตัวอักษรไทยใช้เวลาพูดไม่เท่ากัน
+- แก้:
+  - เซิร์ฟเวอร์หาช่วงเงียบจริงของแต่ละท่อน (`detectSilences` ใน `wavUtils.ts`)
+  - ตัวทำ SRT ย้ายจุดตัดไปที่ขอบช่วงเงียบที่ใกล้ที่สุดทีละจุด (`alignedCues` ใน `subtitles.ts`)
+- ทดสอบด้วยไฟล์จริงของเจ้าของ: ตำแหน่งช่วงเงียบที่หาได้ตรงกับ ffmpeg และทั้ง 5 บรรทัดลงเวลาตรงกับเสียง
+- งานเก่าในประวัติไม่มีข้อมูลช่วงเงียบ จึงยังใช้วิธีเดิม
+- จดไว้ทำพร้อมเฟส 4: บอท MCP / OpenBot ใช้การกำกับแบบใหม่ (BL-074)
+
 ## ไฟล์หลัก
 - ใหม่: `src/shared/pauseTags.ts`, `src/shared/subtitles.ts`, `src/server/naturalVoice.ts` (+ เทสต์)
 - แก้: `server.ts`, `src/server/ttsPayload.ts`, `src/server/wavUtils.ts`, `src/server/historyStore.ts`, `src/components/StudioView.tsx`, `StudioPlayerBar.tsx`, `HistoryView.tsx`, `AdminView.tsx`, `src/App.tsx`, `src/utils/audioClient.ts`, `src/utils/cloudSync.ts`, `src/utils/i18n.ts`

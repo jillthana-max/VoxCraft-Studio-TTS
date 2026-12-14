@@ -97,10 +97,17 @@ function readTimeline(raw: unknown): HistoryRecord['timeline'] {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out = raw.slice(0, 30).map((r) => {
     const o = (r ?? {}) as Record<string, unknown>;
+    const silences = Array.isArray(o.silences)
+      ? o.silences.slice(0, 200).map((g) => {
+          const x = (g ?? {}) as Record<string, unknown>;
+          return { startSec: Math.max(0, Number(x.startSec) || 0), endSec: Math.max(0, Number(x.endSec) || 0) };
+        })
+      : [];
     return {
       text: String(o.text ?? ''),
       startSec: Math.max(0, Number(o.startSec) || 0),
       endSec: Math.max(0, Number(o.endSec) || 0),
+      ...(silences.length ? { silences } : {}),
     };
   });
   return out.every((t) => t.text) ? out : undefined;
