@@ -108,35 +108,89 @@ export function createSilencePcm(
   return Buffer.alloc(sampleCount * bytesPerSample);
 }
 
+/** Amplitude (of 32767) below which a PCM16 sample counts as silence (≈ -38 dBFS). */
+export const SILENCE_THRESHOLD = 400;
+/** Silence kept at each trimmed edge so words do not start abruptly. */
+export const DEFAULT_KEEP_MS = 60;
+
+/**
+ * Cuts leading and trailing silence from 16-bit PCM, keeping `keepMs` at each edge.
+ * Gemini clips often start and end with a few hundred ms of silence; stitched
+ * segments otherwise add that up into long gaps. An all-silent clip is returned as is.
+ */
+export function trimSilencePcm(
+  pcm: Buffer,
+  opts: { sampleRate: number; channels: number; threshold?: number; keepMs?: number },
+): Buffer {
+  const frameBytes = 2 * Math.max(1, opts.channels);
+  const frames = Math.floor(pcm.length / frameBytes);
+  const threshold = opts.threshold ?? SILENCE_THRESHOLD;
+  const loud = (frame: number): boolean => {
+    for (let c = 0; c < frameBytes; c += 2) {
+      if (Math.abs(pcm.readInt16LE(frame * frameBytes + c)) > threshold) return true;
+    }
+    return false;
+  };
+  let first = 0;
+  while (first < frames && !loud(first)) first++;
+  if (first >= frames) return pcm;
+  let last = frames - 1;
+  while (last > first && !loud(last)) last--;
+  const keep = Math.round((opts.sampleRate * (opts.keepMs ?? DEFAULT_KEEP_MS)) / 1000);
+  const start = Math.max(0, first - keep);
+  const end = Math.min(frames, last + 1 + keep);
+  return pcm.subarray(start * frameBytes, end * frameBytes);
+}
+
+export interface StitchedSegmentTime {
+  startSec: number;
+  endSec: number;
+}
+
+const sec2 = (v: number) => Number(v.toFixed(2));
+
 export function stitchWavClips(
   clips: Array<{ wav: Buffer; pauseAfterMs?: number }>,
-): { wav: Buffer; durationSec: number } {
+  opts: { trimSilence?: boolean; keepMs?: number } = {},
+): { wav: Buffer; durationSec: number; segments: StitchedSegmentTime[] } {
   if (clips.length === 0) {
     const emptyWav = pcm16ToWav(Buffer.alloc(0));
-    return { wav: emptyWav, durationSec: 0 };
+    return { wav: emptyWav, durationSec: 0, segments: [] };
   }
 
   const firstInfo = parseWavBuffer(clips[0].wav);
   const sampleRate = firstInfo.sampleRate || DEFAULT_SAMPLE_RATE;
   const channels = firstInfo.channels || DEFAULT_CHANNELS;
   const bitsPerSample = firstInfo.bitsPerSample || DEFAULT_BITS_PER_SAMPLE;
+  const bytesPerSec = sampleRate * channels * (bitsPerSample / 8);
 
   const pcmParts: Buffer[] = [];
+  const segments: StitchedSegmentTime[] = [];
+  let offsetBytes = 0;
   clips.forEach((clip, idx) => {
     const info = parseWavBuffer(clip.wav);
-    pcmParts.push(info.pcmData);
+    const pcm = opts.trimSilence && bitsPerSample === 16
+      ? trimSilencePcm(info.pcmData, { sampleRate, channels, keepMs: opts.keepMs })
+      : info.pcmData;
+    pcmParts.push(pcm);
+    segments.push({
+      startSec: sec2(offsetBytes / bytesPerSec),
+      endSec: sec2((offsetBytes + pcm.length) / bytesPerSec),
+    });
+    offsetBytes += pcm.length;
     const pauseMs = clip.pauseAfterMs ?? 0;
     if (pauseMs > 0 && idx < clips.length - 1) {
-      pcmParts.push(createSilencePcm(pauseMs, sampleRate, channels, bitsPerSample));
+      const silence = createSilencePcm(pauseMs, sampleRate, channels, bitsPerSample);
+      pcmParts.push(silence);
+      offsetBytes += silence.length;
     }
   });
 
   const combinedPcm = Buffer.concat(pcmParts);
   const wav = pcm16ToWav(combinedPcm, sampleRate, channels, bitsPerSample);
-  const bytesPerSec = sampleRate * channels * (bitsPerSample / 8);
-  const durationSec = bytesPerSec > 0 ? Number((combinedPcm.length / bytesPerSec).toFixed(2)) : 0;
+  const durationSec = bytesPerSec > 0 ? sec2(combinedPcm.length / bytesPerSec) : 0;
 
-  return { wav, durationSec };
+  return { wav, durationSec, segments };
 }
 
 export function getWavDurationSeconds(wavBuffer: Buffer): number {

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { acceptNaturalized, validateNaturalizeRequest } from './naturalVoice.ts';
+
+test('acceptNaturalized keeps the model text when only tags were added', () => {
+  const original = 'สวัสดีค่ะ วันนี้อากาศดีมาก';
+  const proposed = '<breath> สวัสดีค่ะ [พัก 0.5 วิ] วันนี้อากาศดีมาก <laugh>';
+  assert.equal(acceptNaturalized(original, proposed), proposed);
+});
+
+test('acceptNaturalized falls back to the original when words changed', () => {
+  assert.equal(acceptNaturalized('สวัสดีค่ะ', 'สวัสดีครับ <breath>'), 'สวัสดีค่ะ');
+});
+
+test('acceptNaturalized rejects unknown bracket tags the model invented', () => {
+  assert.equal(acceptNaturalized('hello there', '[excited] hello there'), 'hello there');
+});
+
+test('acceptNaturalized caps pauses from the model at 1 s and writes them in Thai form', () => {
+  assert.equal(acceptNaturalized('a b', 'a [pause 2.5s] b'), 'a [พัก 1 วิ] b');
+});
+
+test('acceptNaturalized ignores spacing differences', () => {
+  assert.equal(acceptNaturalized('a  b', 'a <breath>b'), 'a <breath>b');
+});
+
+test('validateNaturalizeRequest keeps segment count and order', () => {
+  const r = validateNaturalizeRequest({ segments: ['one', ' two '], language: 'th' });
+  assert.deepEqual(r, { ok: true, data: { segments: ['one', 'two'], language: 'th' } });
+});
+
+test('validateNaturalizeRequest refuses empty input and more than 30 segments', () => {
+  assert.equal(validateNaturalizeRequest({ segments: [] }).ok, false);
+  assert.equal(validateNaturalizeRequest({ segments: ['  '] }).ok, false);
+  assert.equal(validateNaturalizeRequest({ segments: Array(31).fill('x') }).ok, false);
+  assert.equal(validateNaturalizeRequest(null).ok, false);
+});
+
+test('validateNaturalizeRequest refuses non-string segments', () => {
+  assert.equal(validateNaturalizeRequest({ segments: ['a', 5] }).ok, false);
+});

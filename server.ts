@@ -75,7 +75,9 @@ import {
   isWavBuffer,
   parseWavBuffer,
   stitchWavClips,
+  type StitchedSegmentTime,
 } from './src/server/wavUtils.ts';
+import { acceptNaturalized, naturalizeInstruction, validateNaturalizeRequest } from './src/server/naturalVoice.ts';
 import {
   formatRateLimitMessage,
   withRateLimitRetry,
@@ -1246,6 +1248,8 @@ async function startServer() {
         let durationSec: number;
         let totalInputTokens = 0;
         let totalOutputTokens = 0;
+        // Where each segment sits in the final audio (for subtitles); unknown for one dual-speaker call
+        let segmentTimes: StitchedSegmentTime[] | undefined;
 
         if (data.mode === 'dual') {
           const resDual = await synthesizeDualCall(data);
@@ -1268,10 +1272,12 @@ async function startServer() {
             text: seg.text,
             style,
           });
-          finalWav = resSingle.wav;
           totalInputTokens = resSingle.inputTokens;
           totalOutputTokens = resSingle.outputTokens;
-          durationSec = getWavDurationSeconds(finalWav);
+          const stitched = stitchWavClips([{ wav: resSingle.wav }], { trimSilence: true });
+          finalWav = stitched.wav;
+          durationSec = stitched.durationSec;
+          segmentTimes = stitched.segments;
         } else {
           // Multi-segment timeline: synthesize each segment with its individual emotion/speed and stitch with exact pause padding
           const clips: Array<{ wav: Buffer; pauseAfterMs: number }> = [];
@@ -1293,9 +1299,11 @@ async function startServer() {
             totalOutputTokens += resSeg.outputTokens;
             clips.push({ wav: resSeg.wav, pauseAfterMs: seg.pauseAfterMs });
           }
-          const stitched = stitchWavClips(clips);
+          // Trim each clip's edge silence so the gaps are only the pauses the user asked for
+          const stitched = stitchWavClips(clips, { trimSilence: true });
           finalWav = stitched.wav;
           durationSec = stitched.durationSec;
+          segmentTimes = stitched.segments;
         }
 
         const usage = estimateUsageCost({
@@ -1306,9 +1314,9 @@ async function startServer() {
           fallbackTextLength: totalChars,
           fallbackDurationSec: durationSec,
         });
-        return { finalWav, durationSec, usage };
+        return { finalWav, durationSec, usage, segmentTimes };
       });
-      const { finalWav, durationSec, usage } = billed.result;
+      const { finalWav, durationSec, usage, segmentTimes } = billed.result;
 
       // Server-written cloud history (spec §5.11): only for signed-in users who asked for it
       let cloud: SpeakResponsePayload['cloud'] | null = null;
@@ -1322,6 +1330,7 @@ async function startServer() {
             wav: finalWav,
             durationSec,
             usage,
+            segmentTimes,
           });
         } catch (err) {
           console.error('[history] Could not save recording:', err instanceof Error ? err.message : err);
@@ -1336,6 +1345,7 @@ async function startServer() {
         modelUsed: data.model,
         usage,
         credits: { charged: billed.charged, balance: billed.balance },
+        ...(segmentTimes ? { segmentTimes } : {}),
         ...(cloud ? { cloud } : {}),
       });
     } catch (err) {
@@ -1345,123 +1355,63 @@ async function startServer() {
     }
   }));
 
-  // 2. Auto-Context Emotion & Ultra-Human Script Director
-  app.post('/api/tts/direct', asyncRoute(async (req, res) => {
+  // 2. "เพิ่มเสียงธรรมชาติ": add vocal tags and short pauses inside each user segment (no splitting, same words)
+  app.post('/api/tts/naturalize', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
     }
 
-    const body = req.body as Partial<DirectRequestPayload>;
-    const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!rawText) {
-      res.status(400).json({ error: 'Please provide text to analyze and direct.' });
+    const validated = validateNaturalizeRequest(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
       return;
     }
-
-    const languageCode = body.language || 'auto';
-    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === languageCode);
-    const mode = body.mode === 'dual' ? 'dual' : 'segments';
-    const ultraHuman = Boolean(body.ultraHuman);
-    const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
+    const { segments: inputSegments, language } = validated.data;
+    const totalChars = inputSegments.reduce((acc, s) => acc + s.length, 0);
+    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === language);
 
     const payer = await billingActorFrom(res);
     try {
-      const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', rawText.length, (t) => quoteDirect(t, rawText.length));
+      const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', totalChars, (t) => quoteDirect(t, totalChars));
       const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
-        const systemInstruction = [
-          'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
-          'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
-          `Allowed emotion IDs: ${validEmotions}.`,
-          'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
-          ultraHuman
-            ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
-            : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
-          mode === 'dual'
-            ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
-            : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
-          langInfo && langInfo.code !== 'auto'
-            ? `Target language context: ${langInfo.labelEn}.`
-            : 'Keep the same language as the input text.',
-        ].join('\n');
-
         const { ai } = getClients();
         const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `Direct this script for expressive speech synthesis:\n\n${rawText}`,
+          contents: JSON.stringify({ segments: inputSegments }),
           config: {
-            systemInstruction,
+            systemInstruction: naturalizeInstruction(langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null),
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                directorNotes: {
-                  type: Type.STRING,
-                  description: 'Short 1-2 sentence director summary in the same language as the script.',
-                },
                 segments: {
                   type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
-                      text: {
-                        type: Type.STRING,
-                        description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
-                      },
-                      emotion: {
-                        type: Type.STRING,
-                        description: `One of: ${validEmotions}`,
-                      },
-                      customStyle: {
-                        type: Type.STRING,
-                        description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
-                      },
-                      speed: {
-                        type: Type.NUMBER,
-                        description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
-                      },
-                      pauseAfterMs: {
-                        type: Type.INTEGER,
-                        description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
-                      },
-                    },
-                    required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
-                  },
+                  items: { type: Type.STRING, description: 'The same segment text with tags inserted.' },
                 },
               },
-              required: ['directorNotes', 'segments'],
+              required: ['segments'],
             },
           },
         });
 
-        const parsed = JSON.parse((response.text ?? '{}').trim());
-        const segments = Array.isArray(parsed.segments)
-          ? parsed.segments.map((s: Record<string, unknown>) => ({
-              speaker: s.speaker === 'B' ? 'B' : 'A',
-              text: String(s.text ?? '').trim(),
-              emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
-              customStyle: String(s.customStyle ?? ''),
-              speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
-              pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
-            }))
-          : [];
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
+        const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
+        const segments = inputSegments.map((original, i) =>
+          acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
+        );
+        const unchanged = segments.filter((s, i) => s === inputSegments[i]).length;
 
-        const directUsage = estimateUsageCost({
+        const usage = estimateUsageCost({
           model: 'gemini-4-hydrogen',
           action: 'direct',
           inputTokens: response.usageMetadata?.promptTokenCount,
           outputTokens: response.usageMetadata?.candidatesTokenCount,
-          fallbackTextLength: rawText.length,
+          fallbackTextLength: totalChars,
           fallbackDurationSec: 4,
         });
-
-        return {
-          directorNotes: String(parsed.directorNotes ?? ''),
-          segments: segments.filter((s: { text: string }) => s.text.length > 0),
-          usage: directUsage,
-        };
+        return { segments, unchanged, usage };
       });
       res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
     } catch (err) {

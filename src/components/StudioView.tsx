@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  AudioWaveform,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -38,7 +37,6 @@ import { splitTextIntoSegments } from '../server/ttsPayload';
 import type {
   AppLocale,
   CostLedger,
-  DirectResponsePayload,
   GeminiTtsModelId,
   HistoryRecord,
   ScriptMode,
@@ -52,36 +50,10 @@ import { base64ToBlob, convertBlobToWavBase64 } from '../utils/audioClient';
 import { authFetch } from '../utils/firebase';
 import { firstSentence, formatCredits } from '../utils/creditFormat';
 import { quoteSpeak, type PricingTable } from '../shared/pricing';
+import { billableTextChars, formatPauseTag } from '../shared/pauseTags';
+import { estimateSpeechSec } from '../shared/subtitles';
 import { t } from '../utils/i18n';
 import { VoicePickerModal } from './VoicePickerModal';
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
 
 export interface StudioState {
   mode: ScriptMode;
@@ -126,6 +98,14 @@ interface StudioViewProps {
   onOpenVoiceLab: () => void;
   /** Price table for credit labels; null for free roles (owner/trusted). */
   pricing?: PricingTable | null;
+  /** Speaking rate learned from this user's history, for the length estimate. */
+  charsPerSec?: number;
+}
+
+/** 75.4 → "1:15" */
+function formatClock(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function makeSegmentId(): string {
@@ -159,7 +139,10 @@ export function StudioView({
   onAudioGenerated,
   onOpenVoiceLab,
   pricing = null,
+  charsPerSec,
 }: StudioViewProps) {
+  // The Google-cost estimate is for the owner/trusted only; paying users see credit prices instead
+  const showCostEstimate = pricing === null;
   const [focusedSegmentId, setFocusedSegmentId] = useState<string>(
     state.segments[0]?.id ?? '',
   );
@@ -174,9 +157,10 @@ export function StudioView({
   const [isGenerating, setIsGenerating] = useState(false);
   const [isQuickPreviewing, setIsQuickPreviewing] = useState(false);
   const [isPlayingQuickPreview, setIsPlayingQuickPreview] = useState(false);
-  const [isDirecting, setIsDirecting] = useState(false);
-  const [directorNotes, setDirectorNotes] = useState<string | null>(null);
+  const [isNaturalizing, setIsNaturalizing] = useState(false);
+  const [naturalizeNote, setNaturalizeNote] = useState<string | null>(null);
   const [autoDirectedFlag, setAutoDirectedFlag] = useState(false);
+  const [previewProgress, setPreviewProgress] = useState<{ current: number; total: number } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const quickPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const quickPreviewUrlRef = useRef<string | null>(null);
@@ -191,16 +175,6 @@ export function StudioView({
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  // Optional Browser Live Dictation (Web Speech API)
-  const [isLiveDictating, setIsLiveDictating] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const supportsWebSpeech =
-    typeof window !== 'undefined' &&
-    Boolean(
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-        (window as unknown as Record<string, unknown>).webkitSpeechRecognition,
-    );
-
   useEffect(() => {
     if (!state.segments.some((s) => s.id === focusedSegmentId) && state.segments[0]) {
       setFocusedSegmentId(state.segments[0].id);
@@ -211,7 +185,6 @@ export function StudioView({
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       audioCtxRef.current?.close().catch(() => {});
-      recognitionRef.current?.stop();
       if (quickPreviewAudioRef.current) {
         quickPreviewAudioRef.current.pause();
       }
@@ -399,55 +372,6 @@ export function StudioView({
     }
   };
 
-  // Optional live browser speech recognition
-  const toggleLiveSpeech = () => {
-    setErrorMsg(null);
-    if (isLiveDictating) {
-      recognitionRef.current?.stop();
-      setIsLiveDictating(false);
-      return;
-    }
-
-    const SpeechCtor = (
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-      (window as unknown as Record<string, unknown>).webkitSpeechRecognition
-    ) as (new () => SpeechRecognitionLike) | undefined;
-
-    if (!SpeechCtor) return;
-
-    const langMap: Record<string, string> = {
-      th: 'th-TH',
-      en: 'en-US',
-      ja: 'ja-JP',
-      ko: 'ko-KR',
-      zh: 'zh-CN',
-      es: 'es-ES',
-      fr: 'fr-FR',
-      de: 'de-DE',
-      vi: 'vi-VN',
-      id: 'id-ID',
-      auto: locale === 'th' ? 'th-TH' : 'en-US',
-    };
-
-    const rec = new SpeechCtor();
-    rec.lang = langMap[state.language] || 'th-TH';
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.onresult = (event) => {
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          appendTextToActiveSegment(event.results[i][0].transcript);
-        }
-      }
-    };
-    rec.onerror = () => setIsLiveDictating(false);
-    rec.onend = () => setIsLiveDictating(false);
-
-    recognitionRef.current = rec;
-    rec.start();
-    setIsLiveDictating(true);
-  };
-
   const handleModeSwitch = (nextMode: ScriptMode) => {
     setErrorMsg(null);
     onChangeState((prev) => {
@@ -606,67 +530,54 @@ export function StudioView({
     }));
   };
 
-  const handleAutoDirect = async () => {
+  // "เพิ่มเสียงธรรมชาติ": tags and pauses go inside each segment; no splitting, words unchanged
+  const handleNaturalize = async () => {
     setErrorMsg(null);
-    const fullText = state.segments
-      .map((s) => s.text.trim())
-      .filter(Boolean)
-      .join('\n\n');
-
-    if (!fullText) {
+    setNaturalizeNote(null);
+    const targets = state.segments.filter((s) => s.text.trim().length > 0);
+    if (targets.length === 0) {
       setErrorMsg(
         locale === 'th'
-          ? 'กรุณาพิมพ์หรือพูดข้อความก่อนใช้โหมดวิเคราะห์อารมณ์อัตโนมัติ'
-          : 'Please enter or dictate a script before running Auto-Director.',
+          ? 'กรุณาพิมพ์หรือพูดข้อความก่อนกดเพิ่มเสียงธรรมชาติ'
+          : 'Please enter or dictate a script first.',
       );
       return;
     }
 
-    setIsDirecting(true);
+    setIsNaturalizing(true);
     try {
-      const resp = await authFetch('/api/tts/direct', {
+      const resp = await authFetch('/api/tts/naturalize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: fullText,
+          segments: targets.map((s) => s.text.trim()),
           language: state.language,
-          mode: state.mode === 'dual' ? 'dual' : 'segments',
-          ultraHuman: state.ultraHuman,
-          speakerAName: state.speakerAName,
-          speakerBName: state.speakerBName,
         }),
       });
-      const data = (await resp.json()) as DirectResponsePayload & { error?: string };
-      if (!resp.ok) {
-        setErrorMsg(data.error || 'Auto-Director failed.');
+      const data = (await resp.json()) as {
+        segments?: string[];
+        unchanged?: number;
+        usage?: UsageCostSummary;
+        error?: string;
+      };
+      if (!resp.ok || !Array.isArray(data.segments)) {
+        setErrorMsg(data.error || 'Could not add natural sounds.');
         return;
       }
-
       if (data.usage) {
         onRecordUsageCost({ ...data.usage, action: 'direct' });
       }
-
-      if (Array.isArray(data.segments) && data.segments.length > 0) {
-        setDirectorNotes(data.directorNotes || null);
-        setAutoDirectedFlag(true);
-        onChangeState((prev) => ({
-          ...prev,
-          mode: prev.mode === 'dual' ? 'dual' : 'segments',
-          segments: data.segments.map((seg) => ({
-            id: makeSegmentId(),
-            speaker: seg.speaker === 'B' ? 'B' : 'A',
-            text: seg.text,
-            emotion: seg.emotion,
-            customStyle: seg.customStyle,
-            speed: seg.speed,
-            pauseAfterMs: seg.pauseAfterMs,
-          })),
-        }));
-      }
+      const byId = new Map(targets.map((seg, i) => [seg.id, data.segments?.[i] ?? seg.text]));
+      setAutoDirectedFlag(true);
+      onChangeState((prev) => ({
+        ...prev,
+        segments: prev.segments.map((seg) => (byId.has(seg.id) ? { ...seg, text: byId.get(seg.id) ?? seg.text } : seg)),
+      }));
+      if ((data.unchanged ?? 0) > 0) setNaturalizeNote(t(locale, 'naturalizeKept'));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Auto-Director request failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not add natural sounds.');
     } finally {
-      setIsDirecting(false);
+      setIsNaturalizing(false);
     }
   };
 
@@ -676,6 +587,7 @@ export function StudioView({
       quickPreviewAudioRef.current.currentTime = 0;
     }
     setIsPlayingQuickPreview(false);
+    setPreviewProgress(null);
   };
 
   // Quick listen of the user's actual typed script without saving to History
@@ -740,8 +652,8 @@ export function StudioView({
   // Credit price labels (spec §5.3): shown before the click, only for paying users
   const priceLabel = (model: string, segs: Array<{ text: string; customStyle?: string }>): string | null => {
     if (!pricing || segs.length === 0) return null;
-    // Same count as the server (billableChars): text + the style sent with each segment
-    const chars = segs.reduce((a, seg) => a + seg.text.trim().length + (seg.customStyle || state.globalStyle || '').length, 0);
+    // Same count as the server (billableChars): text (pauses at 10 chars/sec) + the style sent with each segment
+    const chars = segs.reduce((a, seg) => a + billableTextChars(seg.text.trim()) + (seg.customStyle || state.globalStyle || '').length, 0);
     try {
       return `≈ ${formatCredits(quoteSpeak(pricing, model, chars))}`;
     } catch (err) {
@@ -754,6 +666,14 @@ export function StudioView({
   };
   const nonEmptyForPrice = state.segments.filter((seg) => seg.text.trim().length > 0);
   const generatePrice = priceLabel(state.model, nonEmptyForPrice);
+  const estimatedSec = nonEmptyForPrice.length
+    ? estimateSpeechSec(
+        state.mode === 'single'
+          ? [{ text: nonEmptyForPrice.map((seg) => seg.text.trim()).join(' ') }]
+          : nonEmptyForPrice.map((seg) => ({ text: seg.text, pauseAfterMs: seg.pauseAfterMs })),
+        charsPerSec,
+      )
+    : 0;
   const quickPreviewPrice =
     nonEmptyForPrice.length > 0
       ? priceLabel(state.mode === 'dual' ? state.model : 'gemini-3.8-flash-lite-tts', buildQuickPreviewSegments(nonEmptyForPrice))
@@ -820,8 +740,18 @@ export function StudioView({
       quickPreviewUrlRef.current = url;
       const audio = new Audio(url);
       quickPreviewAudioRef.current = audio;
-      audio.onended = () => setIsPlayingQuickPreview(false);
-      audio.onerror = () => setIsPlayingQuickPreview(false);
+      const total = data.durationSec || 0;
+      setPreviewProgress({ current: 0, total });
+      audio.ontimeupdate = () =>
+        setPreviewProgress({ current: audio.currentTime, total: Number.isFinite(audio.duration) ? audio.duration : total });
+      audio.onended = () => {
+        setIsPlayingQuickPreview(false);
+        setPreviewProgress((p) => (p ? { ...p, current: p.total } : p));
+      };
+      audio.onerror = () => {
+        setIsPlayingQuickPreview(false);
+        setPreviewProgress(null);
+      };
       await audio.play();
       setIsPlayingQuickPreview(true);
     } catch (err) {
@@ -936,6 +866,15 @@ export function StudioView({
         createdAt: Date.now(),
         usage: data.usage ? { ...data.usage, action: 'generate' } : undefined,
         segments: state.segments,
+        ...(data.segmentTimes && data.segmentTimes.length === preparedSegments.length
+          ? {
+              timeline: preparedSegments.map((seg, i) => ({
+                text: seg.text,
+                startSec: data.segmentTimes![i].startSec,
+                endSec: data.segmentTimes![i].endSec,
+              })),
+            }
+          : {}),
         audioBlob,
         ...(data.cloud
           ? {
@@ -997,6 +936,82 @@ export function StudioView({
     });
   };
 
+  const micButton = (
+    <button
+      type="button"
+      id="btn-script-mic-record"
+      onClick={toggleGeminiMic}
+      disabled={isTranscribing}
+      title={t(locale, 'micRecord')}
+      className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+        isRecordingMic
+          ? 'bg-[var(--status-danger)] text-white'
+          : 'border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+      }`}
+    >
+      {isTranscribing ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      ) : isRecordingMic ? (
+        <Square className="h-3.5 w-3.5" aria-hidden="true" />
+      ) : (
+        <Mic className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+      )}
+      <span>
+        {isTranscribing ? t(locale, 'micTranscribing') : isRecordingMic ? t(locale, 'micStop') : t(locale, 'micRecord')}
+      </span>
+    </button>
+  );
+
+  const scriptToolsRow = (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          id="btn-naturalize"
+          onClick={handleNaturalize}
+          disabled={isNaturalizing}
+          title={t(locale, 'naturalizeHint')}
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-50 whitespace-nowrap"
+        >
+          {isNaturalizing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          <span>{isNaturalizing ? t(locale, 'naturalizeRunning') : t(locale, 'naturalizeBtn')}</span>
+        </button>
+
+        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-medium text-[var(--text-primary)]" title={t(locale, 'ultraHumanDesc')}>
+          <input
+            type="checkbox"
+            checked={state.ultraHuman}
+            onChange={(e) => onChangeState((prev) => ({ ...prev, ultraHuman: e.target.checked }))}
+            className="h-3.5 w-3.5 accent-[var(--accent)]"
+          />
+          <span>{t(locale, 'ultraHumanTitle')}</span>
+        </label>
+
+        <div className="ml-auto flex items-center gap-2">
+          {isRecordingMic && (
+            <div className="flex w-24 items-center gap-1.5">
+              <span className="font-mono-num text-[11px] font-semibold text-[var(--status-danger)]">REC</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded bg-[var(--bg-surface-alt)]">
+                <div
+                  className="h-full bg-[var(--accent)] transition-all duration-75"
+                  style={{ width: `${Math.max(6, micLevel)}%` }}
+                />
+              </div>
+            </div>
+          )}
+          {micButton}
+        </div>
+      </div>
+      {naturalizeNote && (
+        <p className="text-[11px] text-[var(--text-muted)]">{naturalizeNote}</p>
+      )}
+    </div>
+  );
+
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       {/* DESKTOP COLLAPSED SETTINGS SUMMARY BAR (shown only on lg+ when right sidebar is collapsed) */}
@@ -1019,7 +1034,7 @@ export function StudioView({
               {activeVoiceObj?.name ?? state.voiceRef}
               {state.mode === 'dual' && secondaryVoiceObj ? ` + ${secondaryVoiceObj.name}` : ''}
             </span>
-            {costLedger.totalCalls > 0 && (
+            {showCostEstimate && costLedger.totalCalls > 0 && (
               <>
                 <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
                 <span className="font-mono-num shrink-0 text-[var(--text-muted)]">
@@ -1129,64 +1144,18 @@ export function StudioView({
                 </button>
               ),
             )}
+            {[0.5, 1].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                onClick={() => insertTagAtCursor(formatPauseTag(sec))}
+                className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              >
+                <span className="font-mono-num text-[11px] text-[var(--accent)]">{formatPauseTag(sec)}</span>
+              </button>
+            ))}
           </div>
         </div>
-
-        {/* Ultra-Human Mode & Auto-Context Director Bar */}
-        <div className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <label className="flex cursor-pointer items-start gap-3">
-            <input
-              type="checkbox"
-              checked={state.ultraHuman}
-              onChange={(e) =>
-                onChangeState((prev) => ({ ...prev, ultraHuman: e.target.checked }))
-              }
-              className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
-            />
-            <div>
-              <span className="text-sm font-semibold text-[var(--text-primary)]">
-                {t(locale, 'ultraHumanTitle')}
-              </span>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t(locale, 'ultraHumanDesc')}
-              </p>
-            </div>
-          </label>
-
-          <button
-            type="button"
-            onClick={handleAutoDirect}
-            disabled={isDirecting}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-4 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-50 whitespace-nowrap"
-          >
-            {isDirecting ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Wand2 className="h-4 w-4" aria-hidden="true" />
-            )}
-            <span>
-              {isDirecting ? t(locale, 'autoDirectorRunning') : t(locale, 'autoDirectorBtn')}
-            </span>
-          </button>
-        </div>
-
-        {directorNotes && (
-          <div className="flex items-start justify-between gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-4 py-3 text-xs">
-            <div>
-              <span className="font-semibold text-[var(--accent)]">
-                {t(locale, 'directorNoteLabel')}:{' '}
-              </span>
-              <span className="text-[var(--text-primary)]">{directorNotes}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDirectorNotes(null)}
-              className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              ×
-            </button>
-          </div>
-        )}
 
         {/* EMOTION, DELIVERY & PACE STRIP (Directly above Script Composer — controls final speech synthesis) */}
         <div
@@ -1317,72 +1286,9 @@ export function StudioView({
                 className="block w-full resize-y border-0 bg-transparent p-3.5 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
 
-              {/* Docked Voice Input Footer inside the Script Composer */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    id="btn-script-mic-record"
-                    onClick={toggleGeminiMic}
-                    disabled={isTranscribing}
-                    title={t(locale, 'micRecord')}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      isRecordingMic
-                        ? 'bg-[var(--status-danger)] text-white'
-                        : 'border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    {isTranscribing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : isRecordingMic ? (
-                      <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Mic className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    )}
-                    <span>
-                      {isTranscribing
-                        ? t(locale, 'micTranscribing')
-                        : isRecordingMic
-                          ? t(locale, 'micStop')
-                          : t(locale, 'micRecord')}
-                    </span>
-                  </button>
-
-                  {supportsWebSpeech && (
-                    <button
-                      type="button"
-                      id="btn-script-mic-live"
-                      onClick={toggleLiveSpeech}
-                      title={t(locale, 'micLive')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        isLiveDictating
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <AudioWaveform className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      <span>{isLiveDictating ? t(locale, 'micLiveStop') : t(locale, 'micLive')}</span>
-                    </button>
-                  )}
-                </div>
-
-                {isRecordingMic ? (
-                  <div className="flex min-w-[140px] flex-1 items-center gap-2 sm:max-w-xs">
-                    <span className="font-mono-num shrink-0 text-[11px] font-semibold text-[var(--status-danger)]">
-                      REC
-                    </span>
-                    <div className="h-1.5 flex-1 overflow-hidden rounded bg-[var(--bg-surface-alt)]">
-                      <div
-                        className="h-full bg-[var(--accent)] transition-all duration-75"
-                        style={{ width: `${Math.max(6, micLevel)}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <span className="hidden text-[11px] text-[var(--text-muted)] md:inline">
-                    {t(locale, 'micComposerHint')}
-                  </span>
-                )}
+              {/* Script tools under the box: natural sounds · human-like mode · mic (far right) */}
+              <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
+                {scriptToolsRow}
               </div>
             </div>
           </div>
@@ -1600,52 +1506,16 @@ export function StudioView({
                   <span>{t(locale, 'addSegmentBtn')}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={toggleGeminiMic}
-                  disabled={isTranscribing}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    isRecordingMic
-                      ? 'bg-[var(--status-danger)] text-white'
-                      : 'border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  {isTranscribing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : isRecordingMic ? (
-                    <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Mic className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                  )}
-                  <span>
-                    {isTranscribing
-                      ? t(locale, 'micTranscribing')
-                      : isRecordingMic
-                        ? t(locale, 'micStop')
-                        : t(locale, 'micRecord')}
-                  </span>
-                </button>
-
-                {supportsWebSpeech && (
-                  <button
-                    type="button"
-                    onClick={toggleLiveSpeech}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      isLiveDictating
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <AudioWaveform className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    <span>{isLiveDictating ? t(locale, 'micLiveStop') : t(locale, 'micLive')}</span>
-                  </button>
-                )}
               </div>
 
               <span className="font-mono-num text-xs text-[var(--text-muted)]">
                 {state.segments.length} {t(locale, 'segmentsCount')} · {totalChars}{' '}
                 {t(locale, 'characters')}
               </span>
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+              {scriptToolsRow}
             </div>
           </div>
         )}
@@ -1659,12 +1529,34 @@ export function StudioView({
             {state.mode === 'dual' && secondaryVoiceObj && (
               <span> + {secondaryVoiceObj.name}</span>
             )}
-            <span aria-hidden="true"> · </span>
-            <span>
-              {locale === 'th'
-                ? 'ลองฟังข้อความที่พิมพ์ก่อนบันทึกเป็นไฟล์จริงได้ทันที'
-                : 'Preview your typed script before generating & saving'}
-            </span>
+            {estimatedSec > 0 && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span id="estimated-length">
+                  {t(locale, 'estimatedLength')}{' '}
+                  <span className="font-mono-num text-[var(--text-primary)]">{formatClock(estimatedSec)}</span>
+                </span>
+              </>
+            )}
+            {previewProgress && previewProgress.total > 0 && (
+              <div id="quick-preview-player" className="mt-2 flex items-center gap-2">
+                <div
+                  className="h-1.5 w-40 overflow-hidden rounded bg-[var(--bg-surface-alt)]"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(previewProgress.total)}
+                  aria-valuenow={Math.round(previewProgress.current)}
+                >
+                  <div
+                    className="h-full bg-[var(--accent)]"
+                    style={{ width: `${Math.min(100, (previewProgress.current / previewProgress.total) * 100)}%` }}
+                  />
+                </div>
+                <span className="font-mono-num text-[11px]">
+                  {formatClock(previewProgress.current)} / {formatClock(previewProgress.total)}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
@@ -2013,7 +1905,8 @@ export function StudioView({
             </div>
           )}
 
-          {/* Estimated API Cost Tracker */}
+          {/* Estimated API Cost Tracker (owner/trusted only) */}
+          {showCostEstimate && (
           <div
             id="cost-estimator-card"
             className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
@@ -2075,6 +1968,7 @@ export function StudioView({
               {t(locale, 'costDisclaimer')}
             </p>
           </div>
+          )}
         </div>
       </aside>
 

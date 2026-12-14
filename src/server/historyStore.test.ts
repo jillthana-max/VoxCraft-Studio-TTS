@@ -61,3 +61,19 @@ test('record doc stores secondary voice only in dual mode', () => {
   assert.equal(dual.secondaryVoiceRef, 'Puck');
   assert.equal(dual.secondaryVoiceName, 'Puck');
 });
+
+test('record doc stores each segment with its time for subtitles', () => {
+  const doc = buildRecordingDoc({
+    ...base,
+    segmentTimes: [{ startSec: 0, endSec: 1.2 }, { startSec: 1.5, endSec: 2 }],
+  });
+  assert.deepEqual(doc.timeline, [
+    { text: 'สวัสดี', startSec: 0, endSec: 1.2 },
+    { text: 'ครับ', startSec: 1.5, endSec: 2 },
+  ]);
+});
+
+test('record doc has no timeline when the times do not match the segments', () => {
+  assert.equal(buildRecordingDoc(base).timeline, undefined);
+  assert.equal(buildRecordingDoc({ ...base, segmentTimes: [{ startSec: 0, endSec: 1 }] }).timeline, undefined);
+});

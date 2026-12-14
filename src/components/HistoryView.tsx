@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   CheckSquare,
   Cloud,
+  Captions,
   Download,
   Loader2,
   Pause,
@@ -16,6 +17,7 @@ import type { AppLocale, HistoryRecord, ScriptMode } from '../shared/types';
 import {
   downloadHistoryAsZip,
   downloadRecordMp3,
+  downloadRecordSrt,
   downloadRecordWav,
   formatBytes,
   formatDuration,
@@ -413,6 +415,16 @@ export function HistoryView({
                         <span>WAV</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => downloadRecordSrt(rec)}
+                      aria-label={`${t(locale, 'downloadSrt')}: ${rec.title}`}
+                      className="inline-flex h-8 items-center gap-1 rounded border border-[var(--border-hairline)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] whitespace-nowrap"
+                    >
+                      <Captions className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>SRT</span>
+                    </button>
 
                     <button
                       type="button"

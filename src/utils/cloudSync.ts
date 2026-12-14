@@ -93,6 +93,19 @@ function fromSavedVoiceDoc(data: Record<string, unknown>): VoiceEntry {
   };
 }
 
+function readTimeline(raw: unknown): HistoryRecord['timeline'] {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out = raw.slice(0, 30).map((r) => {
+    const o = (r ?? {}) as Record<string, unknown>;
+    return {
+      text: String(o.text ?? ''),
+      startSec: Math.max(0, Number(o.startSec) || 0),
+      endSec: Math.max(0, Number(o.endSec) || 0),
+    };
+  });
+  return out.every((t) => t.text) ? out : undefined;
+}
+
 function fromRecordingDoc(data: Record<string, unknown>): HistoryRecord {
   const scriptText = String(data.scriptText ?? data.textPreview ?? '');
   const rawUrl = String(data.audioUrl ?? '');
@@ -140,6 +153,7 @@ function fromRecordingDoc(data: Record<string, unknown>): HistoryRecord {
       },
     ],
     usage,
+    timeline: readTimeline(data.timeline),
     audioUrl: safeUrl,
     storagePath: String(data.storagePath ?? '') || undefined,
     audioFormat: data.audioFormat === 'wav' ? 'wav' : 'mp3',

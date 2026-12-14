@@ -77,6 +77,7 @@ import {
   signOutUser,
   syncOwnerProfile,
 } from './utils/firebase';
+import { calibrateCharsPerSec } from './shared/subtitles';
 import { t } from './utils/i18n';
 import {
   clearAllHistory,
@@ -113,6 +114,17 @@ export default function App() {
   const [costLedger, setCostLedger] = useState<CostLedger>(() => loadCostLedger());
   const [newlyLoadedVoiceRefs, setNewlyLoadedVoiceRefs] = useState<Set<string>>(() => new Set());
   const [history, setHistory] = useState<HistoryRecord[]>([]);
+  // Speaking rate measured from the last 30 recordings, for Studio's length estimate
+  const charsPerSec = useMemo(
+    () =>
+      calibrateCharsPerSec(
+        history.slice(0, 30).map((r) => ({
+          text: (r.timeline?.map((x) => x.text) ?? r.segments.map((x) => x.text)).join(' '),
+          durationSec: r.durationSec,
+        })),
+      ),
+    [history],
+  );
   const [activeTrack, setActiveTrack] = useState<HistoryRecord | null>(null);
   const [autoPlaySignal, setAutoPlaySignal] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -405,16 +417,17 @@ export default function App() {
   };
 
   // Load bot history once authorized and whenever switching to the Bot History tab
+  // Bot history is owner-only on the server; other roles would just get 403s
   useEffect(() => {
-    if (authStatus !== 'authorized') return;
+    if (authStatus !== 'authorized' || role !== 'owner') return;
     void fetchBotHistory(false);
-  }, [authStatus]);
+  }, [authStatus, role]);
 
   useEffect(() => {
-    if (authStatus === 'authorized' && activeTab === 'bot') {
+    if (authStatus === 'authorized' && role === 'owner' && activeTab === 'bot') {
       void fetchBotHistory(false);
     }
-  }, [authStatus, activeTab]);
+  }, [authStatus, role, activeTab]);
 
   const fetchBotAudioBlob = async (rec: BotHistoryRecord): Promise<Blob | null> => {
     const cached = botAudioCacheRef.current.get(rec.id);
@@ -1092,6 +1105,7 @@ export default function App() {
             onAudioGenerated={handleAudioGenerated}
             onOpenVoiceLab={() => setActiveTab('voices')}
             pricing={credits && !credits.free ? credits.pricing : null}
+            charsPerSec={charsPerSec}
           />
         )}
 
