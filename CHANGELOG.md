@@ -5,6 +5,7 @@
 
 | วันที่ | รายการ | สถานะ | รายละเอียด |
 |---|---|---|---|
+| 2026-12-15 | **เฟส 3: เครดิต, สลิป, แอดมิน** — ราคา ×4 หักก่อนเรียก Gemini คืนเมื่อพัง, เติมด้วยสลิปกันสลิปซ้ำ (อ่าน QR), หน้าแอดมิน, ตัวอย่างเสียงฟรี, `USER_EMAILS` (ยังไม่เปิดสมัครทั่วไป) | branch `feat/phase3-credits` | [2026-12-15-phase3-credits.md](docs/changelog/2026-12-15-phase3-credits.md) |
 | 2026-12-15 | **เฟส 2: ระบบหลายผู้ใช้ + ความปลอดภัย** — role + claim, เจ้าของเสียง, เซิร์ฟเวอร์เขียนประวัติ + ลบ 30 วัน, กฎไม่มีอีเมล, HTTP hardening (ยังไม่เปิดให้คนนอกสมัคร) | branch `feat/phase2-multiuser` | [2026-12-15-phase2-multiuser-security.md](docs/changelog/2026-12-15-phase2-multiuser-security.md) |
 | 2026-12-15 | **Bot: กันสร้างซ้ำ + เพดานรายวัน/รายเดือน** — คำขอเดิมได้ไฟล์เดิมไม่เสียเงิน, `forceNew` ขอเทคใหม่, เพดาน ฿100/วัน ฿1,500/เดือน | branch `feat/bot-dedup-limits` | [2026-12-15-bot-dedup-limits.md](docs/changelog/2026-12-15-bot-dedup-limits.md) |
 | 2026-12-14 | **ชุดเอกสารโปรเจกต์** — สารบัญหลัก, changelog, คู่มือระบบ, ข้อห้าม, backlog, runbook, API reference, บันทึก PDPA, CLAUDE.md | branch `feat/public-launch` | [2026-12-14-project-docs.md](docs/changelog/2026-12-14-project-docs.md) |

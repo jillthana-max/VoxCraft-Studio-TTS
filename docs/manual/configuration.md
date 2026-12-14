@@ -9,7 +9,9 @@
 | `GEMINI_API_KEY` | ✔ | `.env` | Secret `gemini-api-key` | key ของ Gemini API |
 | `OWNER_EMAILS` | ✔ | `.env` | Secret `owner-emails` | อีเมลเจ้าของ คั่นด้วย `,` — ว่าง = ไม่มีใครเข้าได้ |
 | `ALLOWED_EMAILS` | | `.env` | — | อีเมล role `trusted` (ใช้ฟรี ไม่เข้าหน้าเจ้าของ) |
-| `PUBLIC_SIGNUP` | | `.env` | env ของ Cloud Run | `true` = ใครก็สมัครได้เป็น role `user` (ค่าเริ่มต้นปิด — เปิดเมื่อมีระบบเครดิต) |
+| `USER_EMAILS` | | `.env` | Secret `user-emails` (ว่าง = ช่องว่าง 1 ตัว) | อีเมลผู้ทดสอบ role `user` (จ่ายเครดิต) ใช้ได้แม้ `PUBLIC_SIGNUP` ปิด — **ต้องสร้าง secret ก่อน deploy เฟส 3** |
+| `ALLOW_MEMORY_CREDIT_STORE` | | — | **ห้ามตั้ง** | `true` = ให้ production start ได้โดยไม่มี Firestore (เครดิตอยู่ในหน่วยความจำ) — ใช้ใน test เท่านั้น |
+| `PUBLIC_SIGNUP` | | `.env` | env ของ Cloud Run | `true` = ใครก็สมัครได้เป็น role `user` (ค่าเริ่มต้นปิด — เปิดหลังมีหน้าเงื่อนไข/PDPA เฟส 5) |
 | `VOICE_LIMIT_PER_USER` | | `.env` | env ของ Cloud Run | จำนวนเสียงโคลน/ออกแบบต่อบัญชี (ค่าเริ่มต้น 5; owner ไม่จำกัด) |
 | `BOT_API_KEY` | | `.env` | Secret `bot-api-key` | key ของ bot ≥ 16 ตัว; ว่าง = ปิด bot |
 | `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของ bot (ค่าเริ่มต้น 300 / 300) |

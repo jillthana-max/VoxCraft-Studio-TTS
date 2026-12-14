@@ -1,5 +1,6 @@
-import { Download, LogOut } from 'lucide-react';
-import type { AppLocale, StudioTab } from '../shared/types';
+import { Coins, Download, LogOut } from 'lucide-react';
+import type { AppLocale, ClientRole, StudioTab } from '../shared/types';
+import { formatCredits } from '../utils/creditFormat';
 import { t } from '../utils/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -14,6 +15,9 @@ interface TopBarProps {
   onDownloadLatest: () => void;
   userEmail?: string | null;
   onSignOut?: () => void;
+  role?: ClientRole | null;
+  /** Shown as a chip for paying users; null hides it. */
+  creditBalance?: number | null;
 }
 
 export function TopBar({
@@ -27,6 +31,8 @@ export function TopBar({
   onDownloadLatest,
   userEmail,
   onSignOut,
+  role,
+  creditBalance,
 }: TopBarProps) {
   const navItems: Array<{ id: StudioTab; label: string; shortLabel: string; count?: number }> = [
     { id: 'studio', label: t(locale, 'navStudio'), shortLabel: t(locale, 'navStudioShort') },
@@ -42,12 +48,20 @@ export function TopBar({
       shortLabel: t(locale, 'navHistoryShort'),
       count: historyCount > 0 ? historyCount : undefined,
     },
-    {
-      id: 'bot',
-      label: t(locale, 'navBot'),
-      shortLabel: t(locale, 'navBotShort'),
-      count: botHistoryCount > 0 ? botHistoryCount : undefined,
-    },
+    ...(role === 'owner'
+      ? [
+          {
+            id: 'bot' as const,
+            label: t(locale, 'navBot'),
+            shortLabel: t(locale, 'navBotShort'),
+            count: botHistoryCount > 0 ? botHistoryCount : undefined,
+          },
+          { id: 'admin' as const, label: t(locale, 'navAdmin'), shortLabel: t(locale, 'navAdminShort') },
+        ]
+      : []),
+    ...(role === 'user'
+      ? [{ id: 'credits' as const, label: t(locale, 'navCredits'), shortLabel: t(locale, 'navCreditsShort') }]
+      : []),
   ];
 
   return (
@@ -104,6 +118,18 @@ export function TopBar({
         {/* Zone 3: PWA Install + Download Latest + Sign-Out */}
         <div className="flex shrink-0 items-center gap-2">
           <PWAInstallButton locale={locale} />
+
+          {role === 'user' && typeof creditBalance === 'number' && (
+            <button
+              type="button"
+              onClick={() => onTabChange('credits')}
+              title={t(locale, 'navCredits')}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] whitespace-nowrap shrink-0"
+            >
+              <Coins className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span className="font-mono-num">{formatCredits(creditBalance)}</span>
+            </button>
+          )}
 
           <button
             type="button"

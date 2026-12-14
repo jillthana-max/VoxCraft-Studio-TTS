@@ -65,7 +65,7 @@ jobs:
             --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
             --service-account "$GCP_RUNTIME_SA" \
             --allow-unauthenticated \
-            --set-secrets "GEMINI_API_KEY=gemini-api-key:latest,BOT_API_KEY=bot-api-key:latest,OWNER_EMAILS=owner-emails:latest" \
+            --set-secrets "GEMINI_API_KEY=gemini-api-key:latest,BOT_API_KEY=bot-api-key:latest,OWNER_EMAILS=owner-emails:latest,USER_EMAILS=user-emails:latest" \
             --set-env-vars "APP_URL=$APP_URL" \
             --memory 1Gi --cpu 1 --timeout 300 --concurrency 40 \
             --min-instances 0 --max-instances 3 \

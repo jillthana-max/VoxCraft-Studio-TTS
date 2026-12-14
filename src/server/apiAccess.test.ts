@@ -17,11 +17,25 @@ test('owner-only and session routes are refused to the bot key', () => {
   assert.equal(authorizeApiRequest({ path: '/AUTH/me', method: 'GET', ...bot }).ok, false);
 });
 
-test('role user gets 402 on paid endpoints whatever the letter case', () => {
+test('user may call paid endpoints (credits are checked by the route)', () => {
   for (const path of ['/tts/speak', '/TTS/speak', '/Voices/Replicate', '/voices/DESIGN', '/tts/transcribe']) {
-    assert.deepEqual(authorizeApiRequest({ path, method: 'POST', ...user('user') }), { ok: false, status: 402, code: 'CREDITS_REQUIRED' }, path);
+    assert.deepEqual(authorizeApiRequest({ path, method: 'POST', ...user('user') }), { ok: true }, path);
   }
-  assert.deepEqual(authorizeApiRequest({ path: '/voices', method: 'GET', ...user('user') }), { ok: true });
+});
+
+test('user gets OWNER_ONLY on admin routes whatever the letter case', () => {
+  for (const path of ['/admin/slips', '/Admin/Slips', '/ADMIN/pricing']) {
+    assert.deepEqual(authorizeApiRequest({ path, method: 'GET', ...user('user') }), { ok: false, status: 403, code: 'OWNER_ONLY' }, path);
+    assert.deepEqual(authorizeApiRequest({ path, method: 'GET', ...user('trusted') }), { ok: false, status: 403, code: 'OWNER_ONLY' }, path);
+    assert.deepEqual(authorizeApiRequest({ path, method: 'GET', ...user('owner') }), { ok: true }, path);
+  }
+  assert.deepEqual(authorizeApiRequest({ path: '/credits', method: 'GET', ...user('user') }), { ok: true });
+});
+
+test('bot key gets OWNER_AUTH_REQUIRED on /credits and /admin', () => {
+  for (const path of ['/credits', '/Credits/slips', '/admin/slips', '/ADMIN']) {
+    assert.deepEqual(authorizeApiRequest({ path, method: 'GET', ...bot }), { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' }, path);
+  }
 });
 
 test('bot speak is for the bot key and the owner only', () => {

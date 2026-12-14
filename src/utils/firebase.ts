@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { CREDITS_CHANGED_EVENT, INSUFFICIENT_CREDITS_EVENT, parseCreditError } from './creditEvents';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -134,6 +135,23 @@ export async function syncOwnerProfile(user: User): Promise<void> {
   }
 }
 
+/** 402 → "not enough credits" toast; any successful POST may have changed the balance. */
+function announceCreditEffects(response: Response, method?: string) {
+  if (typeof window === 'undefined') return;
+  if (response.status === 402) {
+    response
+      .clone()
+      .json()
+      .then((body) => {
+        const err = parseCreditError(402, body);
+        if (err) window.dispatchEvent(new CustomEvent(INSUFFICIENT_CREDITS_EVENT, { detail: err }));
+      })
+      .catch(() => undefined);
+  } else if (response.ok && (method ?? 'GET').toUpperCase() === 'POST') {
+    window.dispatchEvent(new Event(CREDITS_CHANGED_EVENT));
+  }
+}
+
 /**
  * Attaches the current Firebase ID Token as an Authorization Bearer header
  * for all protected backend /api/* requests.
@@ -164,5 +182,6 @@ export async function authFetch(
     }
   }
 
+  announceCreditEffects(response, init.method);
   return response;
 }

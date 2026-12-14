@@ -64,6 +64,7 @@ import {
   buildStyleDirective,
   buildVoiceConfig,
   isCustomVoiceId,
+  billableChars,
   sanitizeTextForModel,
   supportsSpeechMetadata,
   validateSpeakRequest,
@@ -71,6 +72,8 @@ import {
 import {
   ensureWavBuffer,
   getWavDurationSeconds,
+  isWavBuffer,
+  parseWavBuffer,
   stitchWavClips,
 } from './src/server/wavUtils.ts';
 import {
@@ -79,7 +82,23 @@ import {
 } from './src/server/retryUtils.ts';
 import { encodeWavBytesToMp3 } from './src/utils/mp3Encoder.ts';
 import { estimateUsageCost } from './src/shared/costUtils.ts';
-import { EMOTION_PRESETS, SUPPORTED_LANGUAGES } from './src/shared/catalog.ts';
+import { createCreditStore, InsufficientCreditsError } from './src/server/creditStore.ts';
+import { isFreeRole, sendInsufficientCredits, withCharge, type BillingActor, type Quote } from './src/server/billing.ts';
+import { createConfigStore, createFirestoreConfigBackend, createMemoryConfigBackend } from './src/server/configStore.ts';
+import {
+  PricingError,
+  quoteDirect,
+  quoteSpeak,
+  quoteTranscribe,
+  quoteVoiceCreation,
+  type PaidFeature,
+  type PricingTable,
+} from './src/shared/pricing.ts';
+import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES, SUPPORTED_LANGUAGES, getVoicePreviewSample } from './src/shared/catalog.ts';
+import { getOrCreatePreview, previewObjectPath } from './src/server/previewCache.ts';
+import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from './src/server/slipStore.ts';
+import { createCreditRouter } from './src/server/creditRoutes.ts';
+import { createAdminRouter } from './src/server/adminRoutes.ts';
 import {
   normalizeContexts,
   normalizeGender,
@@ -357,8 +376,12 @@ async function startServer() {
   app.set('case sensitive routing', true);
   app.use(securityHeaders);
   const jsonSmall = express.json({ limit: bodyLimitFor('/') });
-  const jsonLarge = express.json({ limit: '35mb' });
-  app.use((req, res, next) => (bodyLimitFor(req.path) === '35mb' ? jsonLarge : jsonSmall)(req, res, next));
+  const jsonParsers = {
+    '1mb': jsonSmall,
+    '12mb': express.json({ limit: '12mb' }),
+    '35mb': express.json({ limit: '35mb' }),
+  };
+  app.use((req, res, next) => jsonParsers[bodyLimitFor(req.path)](req, res, next));
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
@@ -615,6 +638,65 @@ async function startServer() {
   function sendVoiceNotAllowed(res: express.Response, err: VoiceNotAllowedError) {
     res.status(403).json({ code: 'VOICE_NOT_ALLOWED', voiceRef: err.voiceRef, error: err.message });
   }
+
+  // Credits (spec §5.2–5.3): wallets and admin config are server-only Firestore data.
+  const adminServices = getAdminServices();
+  const creditStore = createCreditStore({
+    hasCredentials: Boolean(adminServices),
+    production: process.env.NODE_ENV === 'production',
+    db: adminServices?.db,
+    allowMemoryInProduction: process.env.ALLOW_MEMORY_CREDIT_STORE === 'true',
+  });
+  const configStore = createConfigStore(
+    adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
+  );
+  const slipService = createSlipService({
+    repo: (() => {
+      if (adminServices?.bucket) return createFirestoreSlipRepo(adminServices.db, adminServices.bucket);
+      if (process.env.NODE_ENV === 'production' && process.env.ALLOW_MEMORY_CREDIT_STORE !== 'true') {
+        throw new Error('Slip store requires Firestore and a Storage bucket in production');
+      }
+      return createMemorySlipRepo();
+    })(),
+    credits: creditStore,
+    getPacks: () => configStore.getPacks(),
+  });
+  async function billingActorFrom(res: express.Response): Promise<BillingActor> {
+    const a = res.locals.authUser as { actor: 'user' | 'bot' };
+    const actor = await actorFrom(res);
+    return { uid: actor.uid, role: actor.role, actor: a.actor };
+  }
+  /** Free roles skip the price table (and its per-request limits); usage is still recorded. */
+  async function quoteFor(
+    payer: BillingActor,
+    feature: PaidFeature,
+    model: string,
+    units: number,
+    price: (t: PricingTable) => number,
+  ): Promise<Quote> {
+    return { credits: isFreeRole(payer) ? 0 : price(await configStore.getPricing()), feature, model, units };
+  }
+  /** Gemini answered with an HTTP error inside a charged call: throw so the charge is refunded. */
+  class UpstreamHttpError extends Error {
+    constructor(public status: number, message: string) {
+      super(message);
+    }
+  }
+  function sendBillingError(res: express.Response, err: unknown): boolean {
+    if (err instanceof PricingError) {
+      res.status(400).json({ code: err.code, error: err.message });
+      return true;
+    }
+    if (err instanceof InsufficientCreditsError) {
+      sendInsufficientCredits(res, err);
+      return true;
+    }
+    if (err instanceof UpstreamHttpError) {
+      res.status(err.status).json({ error: err.message });
+      return true;
+    }
+    return false;
+  }
   /** Voice cap (spec §5.11): false (and a 409 sent) when the account already has its maximum. */
   async function hasVoiceSlot(res: express.Response, actor: Actor): Promise<boolean> {
     const limit = voiceLimitFor(actor.role, process.env);
@@ -700,7 +782,7 @@ async function startServer() {
 
     // Path A: Trusted Bot API Key authentication (for external bots / automation)
     const providedBotKey = extractBotApiKey(req.headers);
-    if ((isOwnerOnlyRoute || isSessionRoute) && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+    if ((isOwnerOnlyRoute || isSessionRoute || route.admin || route.account) && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
       res.status(403).json({
         code: 'OWNER_AUTH_REQUIRED',
         error: 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.',
@@ -708,7 +790,7 @@ async function startServer() {
       return;
     }
 
-    if (!isOwnerOnlyRoute && !isSessionRoute) {
+    if (!isOwnerOnlyRoute && !isSessionRoute && !route.admin && !route.account) {
       if (verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
         const botKey = `bot:${req.ip || 'default'}`;
         const generalCheck = botGeneralLimiter.check(botKey);
@@ -754,6 +836,7 @@ async function startServer() {
         decoded,
         parseEmailList(process.env.OWNER_EMAILS),
         parseEmailList(process.env.ALLOWED_EMAILS),
+        parseEmailList(process.env.USER_EMAILS),
         parsePublicSignup(process.env.PUBLIC_SIGNUP),
       );
       if (!role) {
@@ -768,10 +851,7 @@ async function startServer() {
       if (!access.ok) {
         res.status(access.status).json({
           code: access.code,
-          error:
-            access.code === 'CREDITS_REQUIRED'
-              ? 'Credits are required for this feature.'
-              : 'Only the studio owner can use this endpoint.',
+          error: 'Only the studio owner can use this endpoint.',
         });
         return;
       }
@@ -814,6 +894,43 @@ async function startServer() {
       });
     }
   });
+
+  // Wallet + slip top-ups for the signed-in user (spec §5.5)
+  app.use('/api/credits', createCreditRouter({ credits: creditStore, config: configStore, slips: slipService }));
+
+  // Owner-only admin (spec §5.8) — the /api gate answers 403 OWNER_ONLY to everyone else
+  app.use(
+    '/api/admin',
+    createAdminRouter({
+      credits: creditStore,
+      config: configStore,
+      slips: slipService,
+      readSlipImage: async (p) => {
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket || !p.startsWith('slips/')) return null;
+        const file = bucket.file(p);
+        const [exists] = await file.exists();
+        return exists ? (await file.download())[0] : null;
+      },
+      findUserByEmail: async (email) => {
+        try {
+          const u = await getFirebaseAdminAuth().getUserByEmail(email);
+          return { uid: u.uid, email: u.email ?? email };
+        } catch (err) {
+          if ((err as { code?: string }).code === 'auth/user-not-found') return null;
+          throw err;
+        }
+      },
+      roleOfEmail: (email) =>
+        resolveRole(
+          { email, email_verified: true },
+          parseEmailList(process.env.OWNER_EMAILS),
+          parseEmailList(process.env.ALLOWED_EMAILS),
+          parseEmailList(process.env.USER_EMAILS),
+          parsePublicSignup(process.env.PUBLIC_SIGNUP),
+        ),
+    }),
+  );
 
   // Verified session check endpoint
   app.get('/api/auth/me', asyncRoute(async (_req, res) => {
@@ -908,6 +1025,7 @@ async function startServer() {
       const snapshot = await getBotArchiveSnapshot({ forceCleanup });
       res.json(snapshot);
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -940,6 +1058,7 @@ async function startServer() {
       );
       res.send(audio.buffer);
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -960,6 +1079,7 @@ async function startServer() {
       const deleted = await deleteBotRecord(id);
       res.json({ deleted, id });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -975,6 +1095,7 @@ async function startServer() {
       const deletedCount = await clearAllBotRecords();
       res.json({ deletedCount });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -990,6 +1111,7 @@ async function startServer() {
       const usage = await resetBotUsageLedger();
       res.json({ usage });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1113,42 +1235,26 @@ async function startServer() {
       throw err;
     }
 
+    const totalChars = data.segments.reduce((acc, seg) => acc + seg.text.length, 0);
+    // Style text is sent to Gemini too, so it is billed and counts toward maxChars
+    const billedChars = billableChars(data);
+    const payer = await billingActorFrom(res);
     try {
-      let finalWav: Buffer;
-      let durationSec: number;
-      let totalInputTokens = 0;
-      let totalOutputTokens = 0;
-      const totalChars = data.segments.reduce((acc, seg) => acc + seg.text.length, 0);
+      const quote = await quoteFor(payer, 'speak', data.model, billedChars, (t) => quoteSpeak(t, data.model, billedChars));
+      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+        let finalWav: Buffer;
+        let durationSec: number;
+        let totalInputTokens = 0;
+        let totalOutputTokens = 0;
 
-      if (data.mode === 'dual') {
-        const resDual = await synthesizeDualCall(data);
-        finalWav = resDual.wav;
-        totalInputTokens = resDual.inputTokens;
-        totalOutputTokens = resDual.outputTokens;
-        durationSec = getWavDurationSeconds(finalWav);
-      } else if (data.segments.length === 1) {
-        const seg = data.segments[0];
-        const style = buildStyleDirective({
-          emotion: seg.emotion,
-          customStyle: seg.customStyle || data.globalStyle,
-          language: data.language,
-          speed: seg.speed || data.globalSpeed,
-          ultraHuman: data.ultraHuman,
-        });
-        const resSingle = await synthesizeSingleCall({
-          model: data.model,
-          voiceRef: data.voiceRef,
-          text: seg.text,
-          style,
-        });
-        finalWav = resSingle.wav;
-        totalInputTokens = resSingle.inputTokens;
-        totalOutputTokens = resSingle.outputTokens;
-        durationSec = getWavDurationSeconds(finalWav);
-      } else {
-        // Multi-segment timeline: synthesize each segment with its individual emotion/speed and stitch with exact pause padding
-        const clips: Array<{ wav: Buffer; pauseAfterMs: number }> = [];
-        for (const seg of data.segments) {
+        if (data.mode === 'dual') {
+          const resDual = await synthesizeDualCall(data);
+          finalWav = resDual.wav;
+          totalInputTokens = resDual.inputTokens;
+          totalOutputTokens = resDual.outputTokens;
+          durationSec = getWavDurationSeconds(finalWav);
+        } else if (data.segments.length === 1) {
+          const seg = data.segments[0];
           const style = buildStyleDirective({
             emotion: seg.emotion,
             customStyle: seg.customStyle || data.globalStyle,
@@ -1156,29 +1262,53 @@ async function startServer() {
             speed: seg.speed || data.globalSpeed,
             ultraHuman: data.ultraHuman,
           });
-          const resSeg = await synthesizeSingleCall({
+          const resSingle = await synthesizeSingleCall({
             model: data.model,
             voiceRef: data.voiceRef,
             text: seg.text,
             style,
           });
-          totalInputTokens += resSeg.inputTokens;
-          totalOutputTokens += resSeg.outputTokens;
-          clips.push({ wav: resSeg.wav, pauseAfterMs: seg.pauseAfterMs });
+          finalWav = resSingle.wav;
+          totalInputTokens = resSingle.inputTokens;
+          totalOutputTokens = resSingle.outputTokens;
+          durationSec = getWavDurationSeconds(finalWav);
+        } else {
+          // Multi-segment timeline: synthesize each segment with its individual emotion/speed and stitch with exact pause padding
+          const clips: Array<{ wav: Buffer; pauseAfterMs: number }> = [];
+          for (const seg of data.segments) {
+            const style = buildStyleDirective({
+              emotion: seg.emotion,
+              customStyle: seg.customStyle || data.globalStyle,
+              language: data.language,
+              speed: seg.speed || data.globalSpeed,
+              ultraHuman: data.ultraHuman,
+            });
+            const resSeg = await synthesizeSingleCall({
+              model: data.model,
+              voiceRef: data.voiceRef,
+              text: seg.text,
+              style,
+            });
+            totalInputTokens += resSeg.inputTokens;
+            totalOutputTokens += resSeg.outputTokens;
+            clips.push({ wav: resSeg.wav, pauseAfterMs: seg.pauseAfterMs });
+          }
+          const stitched = stitchWavClips(clips);
+          finalWav = stitched.wav;
+          durationSec = stitched.durationSec;
         }
-        const stitched = stitchWavClips(clips);
-        finalWav = stitched.wav;
-        durationSec = stitched.durationSec;
-      }
 
-      const usage = estimateUsageCost({
-        model: data.model,
-        action: 'generate',
-        inputTokens: totalInputTokens || undefined,
-        outputTokens: totalOutputTokens || undefined,
-        fallbackTextLength: totalChars,
-        fallbackDurationSec: durationSec,
+        const usage = estimateUsageCost({
+          model: data.model,
+          action: 'generate',
+          inputTokens: totalInputTokens || undefined,
+          outputTokens: totalOutputTokens || undefined,
+          fallbackTextLength: totalChars,
+          fallbackDurationSec: durationSec,
+        });
+        return { finalWav, durationSec, usage };
       });
+      const { finalWav, durationSec, usage } = billed.result;
 
       // Server-written cloud history (spec §5.11): only for signed-in users who asked for it
       let cloud: SpeakResponsePayload['cloud'] | null = null;
@@ -1205,9 +1335,11 @@ async function startServer() {
         fileSizeBytes: finalWav.length,
         modelUsed: data.model,
         usage,
+        credits: { charged: billed.charged, balance: billed.balance },
         ...(cloud ? { cloud } : {}),
       });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1233,101 +1365,107 @@ async function startServer() {
     const ultraHuman = Boolean(body.ultraHuman);
     const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
 
+    const payer = await billingActorFrom(res);
     try {
-      const systemInstruction = [
-        'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
-        'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
-        `Allowed emotion IDs: ${validEmotions}.`,
-        'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
-        ultraHuman
-          ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
-          : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
-        mode === 'dual'
-          ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
-          : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
-        langInfo && langInfo.code !== 'auto'
-          ? `Target language context: ${langInfo.labelEn}.`
-          : 'Keep the same language as the input text.',
-      ].join('\n');
+      const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', rawText.length, (t) => quoteDirect(t, rawText.length));
+      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+        const systemInstruction = [
+          'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
+          'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
+          `Allowed emotion IDs: ${validEmotions}.`,
+          'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
+          ultraHuman
+            ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
+            : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
+          mode === 'dual'
+            ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
+            : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
+          langInfo && langInfo.code !== 'auto'
+            ? `Target language context: ${langInfo.labelEn}.`
+            : 'Keep the same language as the input text.',
+        ].join('\n');
 
-      const { ai } = getClients();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Direct this script for expressive speech synthesis:\n\n${rawText}`,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              directorNotes: {
-                type: Type.STRING,
-                description: 'Short 1-2 sentence director summary in the same language as the script.',
-              },
-              segments: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
-                    text: {
-                      type: Type.STRING,
-                      description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
+        const { ai } = getClients();
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Direct this script for expressive speech synthesis:\n\n${rawText}`,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                directorNotes: {
+                  type: Type.STRING,
+                  description: 'Short 1-2 sentence director summary in the same language as the script.',
+                },
+                segments: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
+                      text: {
+                        type: Type.STRING,
+                        description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
+                      },
+                      emotion: {
+                        type: Type.STRING,
+                        description: `One of: ${validEmotions}`,
+                      },
+                      customStyle: {
+                        type: Type.STRING,
+                        description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
+                      },
+                      speed: {
+                        type: Type.NUMBER,
+                        description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
+                      },
+                      pauseAfterMs: {
+                        type: Type.INTEGER,
+                        description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
+                      },
                     },
-                    emotion: {
-                      type: Type.STRING,
-                      description: `One of: ${validEmotions}`,
-                    },
-                    customStyle: {
-                      type: Type.STRING,
-                      description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
-                    },
-                    speed: {
-                      type: Type.NUMBER,
-                      description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
-                    },
-                    pauseAfterMs: {
-                      type: Type.INTEGER,
-                      description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
-                    },
+                    required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
                   },
-                  required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
                 },
               },
+              required: ['directorNotes', 'segments'],
             },
-            required: ['directorNotes', 'segments'],
           },
-        },
-      });
+        });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      const segments = Array.isArray(parsed.segments)
-        ? parsed.segments.map((s: Record<string, unknown>) => ({
-            speaker: s.speaker === 'B' ? 'B' : 'A',
-            text: String(s.text ?? '').trim(),
-            emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
-            customStyle: String(s.customStyle ?? ''),
-            speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
-            pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
-          }))
-        : [];
+        const parsed = JSON.parse((response.text ?? '{}').trim());
+        const segments = Array.isArray(parsed.segments)
+          ? parsed.segments.map((s: Record<string, unknown>) => ({
+              speaker: s.speaker === 'B' ? 'B' : 'A',
+              text: String(s.text ?? '').trim(),
+              emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
+              customStyle: String(s.customStyle ?? ''),
+              speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
+              pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
+            }))
+          : [];
 
-      const directUsage = estimateUsageCost({
-        model: 'gemini-4-hydrogen',
-        action: 'direct',
-        inputTokens: response.usageMetadata?.promptTokenCount,
-        outputTokens: response.usageMetadata?.candidatesTokenCount,
-        fallbackTextLength: rawText.length,
-        fallbackDurationSec: 4,
-      });
+        const directUsage = estimateUsageCost({
+          model: 'gemini-4-hydrogen',
+          action: 'direct',
+          inputTokens: response.usageMetadata?.promptTokenCount,
+          outputTokens: response.usageMetadata?.candidatesTokenCount,
+          fallbackTextLength: rawText.length,
+          fallbackDurationSec: 4,
+        });
 
-      res.json({
-        directorNotes: String(parsed.directorNotes ?? ''),
-        segments: segments.filter((s: { text: string }) => s.text.length > 0),
-        usage: directUsage,
+        return {
+          directorNotes: String(parsed.directorNotes ?? ''),
+          segments: segments.filter((s: { text: string }) => s.text.length > 0),
+          usage: directUsage,
+        };
       });
+      res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1340,7 +1478,7 @@ async function startServer() {
       return;
     }
 
-    const { audioBase64, mimeType, language } = req.body ?? {};
+    const { audioBase64, mimeType, language, durationSec } = req.body ?? {};
     if (!audioBase64 || typeof audioBase64 !== 'string') {
       res.status(400).json({ error: 'Audio recording data is required.' });
       return;
@@ -1357,35 +1495,57 @@ async function startServer() {
         ? `Transcribe this audio accurately in ${langInfo.labelEn}. Return only the spoken text without timestamps or extra commentary.`
         : 'Transcribe this audio accurately in the exact spoken language. Return only the spoken text without timestamps or extra commentary.';
 
+    const payer = await billingActorFrom(res);
+    const audioBuf = Buffer.from(audioBase64, 'base64');
+    const audioBytes = audioBuf.length;
+    // WAV carries its exact length in the header — bill that; other formats use the byte floor.
+    let wavSec: number | null = null;
+    if (cleanMime === 'audio/wav' || cleanMime === 'audio/x-wav') {
+      // Trust the header only for a real PCM WAV with a normal sample rate; else use the byte floor
+      if (isWavBuffer(audioBuf)) {
+        const info = parseWavBuffer(audioBuf);
+        if (info.sampleRate >= 8000 && info.sampleRate <= 48000 && [8, 16, 24, 32].includes(info.bitsPerSample)) {
+          const sec = getWavDurationSeconds(audioBuf);
+          wavSec = Number.isFinite(sec) && sec > 0 ? sec : null;
+        }
+      }
+    }
     try {
-      const { ttsAi } = getClients();
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: cleanMime,
-                data: audioBase64,
+      const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
+        wavSec !== null ? quoteTranscribe(t, wavSec, 0).credits : quoteTranscribe(t, Number(durationSec), audioBytes).credits,
+      );
+      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+        const { ttsAi } = getClients();
+        const response = await ttsAi.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: cleanMime,
+                  data: audioBase64,
+                },
               },
-            },
-            { text: prompt },
-          ],
-        },
-      });
+              { text: prompt },
+            ],
+          },
+        });
 
-      const transcribeText = (response.text ?? '').trim();
-      const transcribeUsage = estimateUsageCost({
-        model: 'gemini-3.5-transcribe',
-        action: 'transcribe',
-        inputTokens: response.usageMetadata?.promptTokenCount,
-        outputTokens: response.usageMetadata?.candidatesTokenCount,
-        fallbackTextLength: Math.max(20, transcribeText.length * 2),
-        fallbackDurationSec: 3,
-      });
+        const transcribeText = (response.text ?? '').trim();
+        const transcribeUsage = estimateUsageCost({
+          model: 'gemini-3.5-transcribe',
+          action: 'transcribe',
+          inputTokens: response.usageMetadata?.promptTokenCount,
+          outputTokens: response.usageMetadata?.candidatesTokenCount,
+          fallbackTextLength: Math.max(20, transcribeText.length * 2),
+          fallbackDurationSec: 3,
+        });
 
-      res.json({ text: transcribeText, usage: transcribeUsage });
+        return { text: transcribeText, usage: transcribeUsage };
+      });
+      res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1460,12 +1620,113 @@ async function startServer() {
       }
       res.json({ voices: ownVoices, rawCount: ownVoices.length });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
   }));
 
   // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
+  // Free cached voice previews (spec §5.4.3): synthesized once, stored server-only, shared.
+  const memoryPreviews = new Map<string, Buffer>();
+  app.get('/api/voices/preview', asyncRoute(async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+    const voiceRef = typeof req.query.voiceRef === 'string' ? req.query.voiceRef.trim() : '';
+    const langCode = typeof req.query.language === 'string' ? req.query.language : 'th';
+    const langObj = SUPPORTED_LANGUAGES.find((l) => l.code === langCode) ?? SUPPORTED_LANGUAGES[0];
+    const prebuilt = PREBUILT_GEMINI_VOICES.find((v) => v.voiceRef === voiceRef);
+    const actor = await actorFrom(res);
+
+    let objectPath: string;
+    let gender: VoiceEntry['gender'];
+    try {
+      if (prebuilt) {
+        gender = prebuilt.gender; // from the catalog, never from the client
+        objectPath = previewObjectPath(voiceRef, langObj.code, gender);
+      } else {
+        if (!isCustomVoiceId(voiceRef)) {
+          res.status(400).json({ error: 'Unknown voice.' });
+          return;
+        }
+        await assertVoicesAllowed([voiceRef], actor);
+        const g = req.query.gender;
+        gender = g === 'male' || g === 'female' ? g : 'neutral';
+        objectPath = previewObjectPath(voiceRef, langObj.code, gender, actor.uid);
+      }
+    } catch (err) {
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid preview request.' });
+      return;
+    }
+
+    const bucket = getAdminServices()?.bucket ?? null;
+    const previewModel = 'gemini-3.8-flash-lite-tts';
+    try {
+      const result = await getOrCreatePreview(
+        {
+          read: async (p) => {
+            if (!bucket) return memoryPreviews.get(p) ?? null;
+            const file = bucket.file(p);
+            const [exists] = await file.exists();
+            return exists ? (await file.download())[0] : null;
+          },
+          write: async (p, wav) => {
+            if (!bucket) {
+              memoryPreviews.set(p, wav);
+              return;
+            }
+            await bucket.file(p).save(wav, { resumable: false, contentType: 'audio/wav' });
+          },
+          synth: async (ref, text) => {
+            const style = buildStyleDirective({
+              emotion: 'natural',
+              customStyle: '',
+              language: langObj.code,
+              speed: 1,
+              ultraHuman: false,
+            });
+            const r = await synthesizeSingleCall({ model: previewModel, voiceRef: ref, text, style });
+            const usage = estimateUsageCost({
+              model: previewModel,
+              action: 'preview',
+              inputTokens: r.inputTokens || undefined,
+              outputTokens: r.outputTokens || undefined,
+              fallbackTextLength: text.length,
+              fallbackDurationSec: getWavDurationSeconds(r.wav),
+            });
+            return { wav: r.wav, usage };
+          },
+        },
+        objectPath,
+        voiceRef,
+        getVoicePreviewSample(langObj.code, gender),
+      );
+      if (result.usage) {
+        creditStore
+          .recordUsage({
+            uid: actor.uid,
+            role: actor.role,
+            feature: 'speak',
+            model: previewModel,
+            credits: 0,
+            costThb: result.usage.estimatedCostThb,
+          })
+          .catch((err) => console.error('[previews] Could not record usage:', err instanceof Error ? err.message : err));
+      }
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.type('audio/wav').send(result.wav);
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  }));
+
   app.delete('/api/voices/:voiceRef', asyncRoute(async (req, res) => {
     const voiceRef = String(req.params.voiceRef ?? '');
     if (!/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !isCustomVoiceId(voiceRef)) {
@@ -1489,6 +1750,12 @@ async function startServer() {
         res.status(resp.status).json({ error: data?.error?.message || `Voice delete failed (HTTP ${resp.status})` });
         return;
       }
+      const previewBucket = getAdminServices()?.bucket;
+      if (previewBucket && /^[a-zA-Z0-9_-]{1,128}$/.test(actor.uid)) {
+        await previewBucket
+          .deleteFiles({ prefix: `voice-previews/custom/${actor.uid}/${voiceRef}_` })
+          .catch((err) => console.error('[previews] Could not delete previews:', err instanceof Error ? err.message : err));
+      }
       if (rec) {
         await markVoiceDeleted(voiceRef);
       } else {
@@ -1503,6 +1770,7 @@ async function startServer() {
       }
       res.json({ deleted: true, voiceRef });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1739,73 +2007,78 @@ async function startServer() {
     const actor = await actorFrom(res);
     if (!(await hasVoiceSlot(res, actor))) return;
 
+    const payer = await billingActorFrom(res);
     try {
-      const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
-      const payload = {
-        store: Boolean(store),
-        voice: {
-          model: 'gemini-3.8-flash-tts',
-          type: 'replicated',
-          display_name: displayName.trim(),
-          source_audio: {
-            inline: {
-              mime_type: sourceMimeType || 'audio/wav',
-              data: sourceAudioBase64,
+      const quote = await quoteFor(payer, 'clone', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'clone'));
+      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+        const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+        const payload = {
+          store: Boolean(store),
+          voice: {
+            model: 'gemini-3.8-flash-tts',
+            type: 'replicated',
+            display_name: displayName.trim(),
+            source_audio: {
+              inline: {
+                mime_type: sourceMimeType || 'audio/wav',
+                data: sourceAudioBase64,
+              },
+            },
+            consent_audio: {
+              inline: {
+                mime_type: consentMimeType || 'audio/wav',
+                data: consentAudioBase64,
+              },
             },
           },
-          consent_audio: {
-            inline: {
-              mime_type: consentMimeType || 'audio/wav',
-              data: consentAudioBase64,
-            },
-          },
-        },
-      };
+        };
 
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': USER_AGENT,
-        },
-        body: JSON.stringify(payload),
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': process.env.GEMINI_API_KEY ?? '',
+            'User-Agent': USER_AGENT,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const errMsg = data?.error?.message || `Voice replication failed (HTTP ${resp.status})`;
+          throw new UpstreamHttpError(resp.status, errMsg);
+        }
+
+        const voiceRef = String(
+          data.id ??
+            data.voice_key ??
+            data.voiceKey ??
+            data.voice?.id ??
+            data.voice?.voice_key ??
+            data.name ??
+            '',
+        ).replace(/^voices\//, '');
+        const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+        const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+        await finalizeVoiceCreation(
+          () =>
+            registerVoice({
+              voiceRef,
+              ownerUid: actor.uid,
+              kind: 'replicated',
+              displayName: finalName.slice(0, 160),
+              createdAtMs: Date.now(),
+              ...(consentStoragePath ? { consentStoragePath } : {}),
+            }),
+          async () => {
+            await deleteGeminiVoice(voiceRef);
+          },
+        );
+        return { voiceRef, displayName: finalName, kind: 'replicated' as const };
       });
-
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const errMsg = data?.error?.message || `Voice replication failed (HTTP ${resp.status})`;
-        res.status(resp.status).json({ error: errMsg });
-        return;
-      }
-
-      const voiceRef = String(
-        data.id ??
-          data.voice_key ??
-          data.voiceKey ??
-          data.voice?.id ??
-          data.voice?.voice_key ??
-          data.name ??
-          '',
-      ).replace(/^voices\//, '');
-      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
-      const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
-      await finalizeVoiceCreation(
-        () =>
-          registerVoice({
-            voiceRef,
-            ownerUid: actor.uid,
-            kind: 'replicated',
-            displayName: finalName.slice(0, 160),
-            createdAtMs: Date.now(),
-            ...(consentStoragePath ? { consentStoragePath } : {}),
-          }),
-        async () => {
-          await deleteGeminiVoice(voiceRef);
-        },
-      );
-      res.json({ voiceRef, displayName: finalName, kind: 'replicated' });
+      res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
@@ -1827,61 +2100,66 @@ async function startServer() {
     const actor = await actorFrom(res);
     if (!(await hasVoiceSlot(res, actor))) return;
 
+    const payer = await billingActorFrom(res);
     try {
-      const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
-      const payload = {
-        store: Boolean(store),
-        voice: {
-          model: 'gemini-3.8-flash-tts',
-          type: 'prompted',
-          display_name: displayName.trim(),
-          prompt: prompt.trim(),
-          ...(sampleText?.trim() ? { sample_text: sampleText.trim() } : {}),
-        },
-      };
+      const quote = await quoteFor(payer, 'design', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'design'));
+      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+        const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
+        const payload = {
+          store: Boolean(store),
+          voice: {
+            model: 'gemini-3.8-flash-tts',
+            type: 'prompted',
+            display_name: displayName.trim(),
+            prompt: prompt.trim(),
+            ...(sampleText?.trim() ? { sample_text: sampleText.trim() } : {}),
+          },
+        };
 
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': process.env.GEMINI_API_KEY,
-          'User-Agent': USER_AGENT,
-        },
-        body: JSON.stringify(payload),
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': process.env.GEMINI_API_KEY ?? '',
+            'User-Agent': USER_AGENT,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const errMsg = data?.error?.message || `Voice design failed (HTTP ${resp.status})`;
+          throw new UpstreamHttpError(resp.status, errMsg);
+        }
+
+        const voiceRef = String(
+          data.id ??
+            data.voice_key ??
+            data.voiceKey ??
+            data.voice?.id ??
+            data.voice?.voice_key ??
+            data.name ??
+            '',
+        ).replace(/^voices\//, '');
+        const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+        await finalizeVoiceCreation(
+          () =>
+            registerVoice({
+              voiceRef,
+              ownerUid: actor.uid,
+              kind: 'designed',
+              displayName: finalName.slice(0, 160),
+              createdAtMs: Date.now(),
+            }),
+          async () => {
+            await deleteGeminiVoice(voiceRef);
+          },
+        );
+        return { voiceRef, displayName: finalName, kind: 'designed' as const };
       });
-
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const errMsg = data?.error?.message || `Voice design failed (HTTP ${resp.status})`;
-        res.status(resp.status).json({ error: errMsg });
-        return;
-      }
-
-      const voiceRef = String(
-        data.id ??
-          data.voice_key ??
-          data.voiceKey ??
-          data.voice?.id ??
-          data.voice?.voice_key ??
-          data.name ??
-          '',
-      ).replace(/^voices\//, '');
-      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
-      await finalizeVoiceCreation(
-        () =>
-          registerVoice({
-            voiceRef,
-            ownerUid: actor.uid,
-            kind: 'designed',
-            displayName: finalName.slice(0, 160),
-            createdAtMs: Date.now(),
-          }),
-        async () => {
-          await deleteGeminiVoice(voiceRef);
-        },
-      );
-      res.json({ voiceRef, displayName: finalName, kind: 'designed' });
+      res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }

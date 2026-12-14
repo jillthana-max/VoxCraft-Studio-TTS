@@ -11,6 +11,8 @@ export function classifyApiPath(path: string, method: string) {
   const p = path.toLowerCase().replace(/\/+$/, '') || '/';
   return {
     ownerOnly: p.startsWith('/bot/history') || p.startsWith('/bot/usage'),
+    admin: p === '/admin' || p.startsWith('/admin/'),
+    account: p === '/credits' || p.startsWith('/credits/'),
     session: p === '/auth/me',
     botSpeak: p === '/bot/speak',
     paid:
@@ -27,12 +29,11 @@ export function authorizeApiRequest(req: {
 }): ApiAccess {
   const c = classifyApiPath(req.path, req.method);
   if (req.actor === 'bot') {
-    return c.ownerOnly || c.session ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' } : { ok: true };
+    return c.ownerOnly || c.session || c.admin || c.account ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' } : { ok: true };
   }
   // Owner-management routes and the bot endpoint (it uses the owner's voices and caps)
-  if ((c.ownerOnly || c.botSpeak) && req.role !== 'owner') return { ok: false, status: 403, code: 'OWNER_ONLY' };
-  // Phase 3 replaces this with the credit check
-  if (c.paid && req.role === 'user') return { ok: false, status: 402, code: 'CREDITS_REQUIRED' };
+  if ((c.ownerOnly || c.botSpeak || c.admin) && req.role !== 'owner') return { ok: false, status: 403, code: 'OWNER_ONLY' };
+  // Paid routes charge credits themselves (billing.ts withCharge)
   return { ok: true };
 }
 

@@ -1,0 +1,558 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Check, RefreshCw, X } from 'lucide-react';
+import { ttsCostPer100CharsThb, type CreditPack, type PricingTable } from '../shared/pricing';
+import { authFetch } from '../utils/firebase';
+import { formatCredits } from '../utils/creditFormat';
+import type { LedgerRow, PaymentInfo } from '../utils/creditsApi';
+
+type AdminTab = 'slips' | 'pricing' | 'packs' | 'users' | 'summary';
+
+interface AdminSlip {
+  id: string;
+  uid: string;
+  email: string;
+  packId: string;
+  packThb: number;
+  packCredits: number;
+  status: 'pending' | 'approved' | 'rejected';
+  qrReadable: boolean;
+  createdAt: string;
+  creditsGranted: number | null;
+  transferredThb: number | null;
+  rejectReason: string | null;
+}
+
+interface DayRow {
+  day: string;
+  chargedCredits: number;
+  costThb: number;
+  paidCostThb: number;
+  calls: number;
+  topupThb: number;
+  topupCredits: number;
+}
+
+const card = 'rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4';
+const input =
+  'h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none';
+const btn =
+  'inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45';
+const btnPrimary = `${btn} bg-[var(--accent)] text-[var(--accent-ink)]`;
+const btnGhost = `${btn} border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`;
+
+async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+  const resp = await authFetch(`/api/admin${path}`, {
+    ...init,
+    headers: init?.json !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: init?.json !== undefined ? JSON.stringify(init.json) : undefined,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data as T;
+}
+
+const fmtDate = (v: string) => new Date(v).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+
+function Notice({ msg }: { msg: { ok: boolean; text: string } | null }) {
+  if (!msg) return null;
+  return (
+    <p role="status" className={`text-xs ${msg.ok ? 'text-[var(--accent)]' : 'text-[var(--status-danger)]'}`}>
+      {msg.text}
+    </p>
+  );
+}
+
+// ---------------------------------------------------------------- slips
+
+function SlipCard({ slip, onDone }: { slip: AdminSlip; onDone: () => void }) {
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [thb, setThb] = useState(String(slip.packThb));
+  const [credits, setCredits] = useState(String(slip.packCredits));
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    let url: string | null = null;
+    authFetch(`/api/admin/slips/${encodeURIComponent(slip.id)}/image`)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => {
+        if (b) {
+          url = URL.createObjectURL(b);
+          setImgUrl(url);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [slip.id]);
+
+  const mismatch = Number(thb) !== slip.packThb;
+  const act = async (kind: 'approve' | 'reject') => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      if (kind === 'approve') {
+        await api(`/slips/${encodeURIComponent(slip.id)}/approve`, {
+          method: 'POST',
+          json: { transferredThb: Number(thb), credits: Number(credits) },
+        });
+      } else {
+        await api(`/slips/${encodeURIComponent(slip.id)}/reject`, { method: 'POST', json: { reason } });
+      }
+      onDone();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'ไม่สำเร็จ' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={`${card} grid gap-4 md:grid-cols-[220px_1fr]`}>
+      <div>
+        {imgUrl ? (
+          <a href={imgUrl} target="_blank" rel="noreferrer">
+            <img src={imgUrl} alt="สลิป" className="max-h-80 w-full rounded-md border border-[var(--border-hairline)] object-contain" />
+          </a>
+        ) : (
+          <div className="flex h-40 items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
+            กำลังโหลดรูป…
+          </div>
+        )}
+      </div>
+      <div className="space-y-3 text-sm">
+        <div>
+          <div className="font-semibold text-[var(--text-primary)]">{slip.email}</div>
+          <div className="text-xs text-[var(--text-muted)]">
+            {fmtDate(slip.createdAt)} · แพ็ก ฿{slip.packThb.toLocaleString('en-US')} → {formatCredits(slip.packCredits)}
+          </div>
+          {!slip.qrReadable && (
+            <div className="mt-1 inline-flex items-center gap-1 rounded bg-[var(--bg-surface-alt)] px-2 py-0.5 text-xs text-[var(--status-danger)]">
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" /> อ่าน QR ไม่ได้ — ตรวจสลิปซ้ำด้วยตาเอง
+            </div>
+          )}
+        </div>
+        {slip.status === 'pending' ? (
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs text-[var(--text-secondary)]">
+                ยอดที่โอนจริง (บาท)
+                <input className={`${input} mt-1 block w-32`} inputMode="decimal" value={thb} onChange={(e) => setThb(e.target.value)} />
+              </label>
+              <label className="text-xs text-[var(--text-secondary)]">
+                เครดิตที่ให้
+                <input className={`${input} mt-1 block w-36`} inputMode="numeric" value={credits} onChange={(e) => setCredits(e.target.value)} />
+              </label>
+              <button type="button" disabled={busy} onClick={() => act('approve')} className={btnPrimary}>
+                <Check className="h-3.5 w-3.5" aria-hidden="true" /> อนุมัติ
+              </button>
+            </div>
+            {mismatch && (
+              <p className="text-xs text-[var(--status-danger)]">ยอดโอนไม่ตรงราคาแพ็ก (฿{slip.packThb}) — ตรวจเครดิตที่จะให้อีกครั้ง</p>
+            )}
+            <div className="flex flex-wrap items-end gap-3">
+              <input className={`${input} w-64`} placeholder="เหตุผลที่ปฏิเสธ" value={reason} onChange={(e) => setReason(e.target.value)} />
+              <button type="button" disabled={busy || reason.trim().length < 3} onClick={() => act('reject')} className={btnGhost}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" /> ปฏิเสธ
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="text-xs text-[var(--text-secondary)]">
+            {slip.status === 'approved'
+              ? `อนุมัติแล้ว: โอน ฿${slip.transferredThb ?? '-'} ให้ ${formatCredits(slip.creditsGranted ?? 0)}`
+              : `ปฏิเสธ: ${slip.rejectReason ?? ''}`}
+          </div>
+        )}
+        <Notice msg={msg} />
+      </div>
+    </div>
+  );
+}
+
+function SlipsTab() {
+  const [status, setStatus] = useState<AdminSlip['status']>('pending');
+  const [slips, setSlips] = useState<AdminSlip[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setSlips((await api<{ slips: AdminSlip[] }>(`/slips?status=${status}`)).slips);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'โหลดไม่สำเร็จ');
+    }
+  }, [status]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        {(['pending', 'approved', 'rejected'] as const).map((s) => (
+          <button key={s} type="button" onClick={() => setStatus(s)} className={status === s ? btnPrimary : btnGhost}>
+            {s === 'pending' ? 'รอตรวจ' : s === 'approved' ? 'อนุมัติแล้ว' : 'ปฏิเสธแล้ว'}
+          </button>
+        ))}
+        <button type="button" onClick={() => void load()} className={btnGhost} aria-label="รีเฟรช">
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      {error && <Notice msg={{ ok: false, text: error }} />}
+      {slips.length === 0 ? (
+        <p className="text-sm text-[var(--text-secondary)]">ไม่มีสลิป</p>
+      ) : (
+        slips.map((s) => <SlipCard key={s.id} slip={s} onDone={() => void load()} />)
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- pricing
+
+function PricingTab() {
+  const [table, setTable] = useState<PricingTable | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    api<{ pricing: PricingTable }>('/pricing')
+      .then((r) => setTable(r.pricing))
+      .catch((err) => setMsg({ ok: false, text: String(err.message) }));
+  }, []);
+  if (!table) return <Notice msg={msg} />;
+
+  const num = (v: string) => (v.trim() === '' ? NaN : Number(v));
+  const field = (label: string, key: Exclude<keyof PricingTable, 'ttsPer100Chars'>, hint?: string) => (
+    <label key={key} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+      <span className="text-[var(--text-secondary)]">
+        {label}
+        {hint && <span className="block text-xs text-[var(--text-muted)]">{hint}</span>}
+      </span>
+      <input
+        className={`${input} w-28 text-right`}
+        value={Number.isNaN(table[key]) ? '' : String(table[key])}
+        onChange={(e) => setTable({ ...table, [key]: num(e.target.value) })}
+      />
+    </label>
+  );
+  const save = async () => {
+    setMsg(null);
+    try {
+      const r = await api<{ pricing: PricingTable }>('/pricing', { method: 'PUT', json: table });
+      setTable(r.pricing);
+      setMsg({ ok: true, text: 'บันทึกราคาแล้ว (มีผลภายใน 1 นาที)' });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ' });
+    }
+  };
+
+  return (
+    <div className={`${card} max-w-2xl space-y-2`}>
+      <h3 className="text-sm font-semibold text-[var(--text-primary)]">สร้างเสียง (เครดิตต่อ 100 ตัวอักษร)</h3>
+      {Object.entries(table.ttsPer100Chars).map(([model, price]) => {
+        const costThb = ttsCostPer100CharsThb(model);
+        return (
+          <label key={model} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+            <span className="text-[var(--text-secondary)]">
+              <span className="font-mono-num">{model}</span>
+              <span className="block text-xs text-[var(--text-muted)]">
+                ต้นทุน Google ≈ ฿{costThb.toFixed(4)} · ตัวคูณที่ได้ ≈ ×{(price / 100 / costThb).toFixed(1)}
+              </span>
+            </span>
+            <input
+              className={`${input} w-28 text-right`}
+              value={Number.isNaN(price) ? '' : String(price)}
+              onChange={(e) => setTable({ ...table, ttsPer100Chars: { ...table.ttsPer100Chars, [model]: num(e.target.value) } })}
+            />
+          </label>
+        );
+      })}
+      <h3 className="pt-3 text-sm font-semibold text-[var(--text-primary)]">ฟีเจอร์อื่น</h3>
+      {field('ตัวกำกับบท (ต่อ 100 ตัวอักษร)', 'directPer100Chars')}
+      {field('ถอดเสียง (ต่อนาที)', 'transcribePerMinute')}
+      {field('โคลนเสียง (ต่อครั้ง)', 'clone')}
+      {field('ออกแบบเสียง (ต่อครั้ง)', 'design')}
+      <h3 className="pt-3 text-sm font-semibold text-[var(--text-primary)]">ขีดจำกัด</h3>
+      {field('หักขั้นต่ำต่อครั้ง', 'minCharge')}
+      {field('ข้อความสูงสุดต่อครั้ง (ตัวอักษร)', 'maxChars')}
+      {field('ถอดเสียงสูงสุด (วินาที)', 'maxTranscribeSec')}
+      {field('ตัวคูณเป้าหมาย', 'multiplier', 'ใช้แสดงผลเทียบในหน้าสรุป')}
+      <div className="flex items-center gap-3 pt-2">
+        <button type="button" onClick={save} className={btnPrimary}>
+          บันทึกราคา
+        </button>
+        <Notice msg={msg} />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- packs + payment info
+
+function PacksTab() {
+  const [packs, setPacks] = useState<CreditPack[] | null>(null);
+  const [pay, setPay] = useState<PaymentInfo | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    Promise.all([api<{ packs: CreditPack[] }>('/packs'), api<{ paymentInfo: PaymentInfo }>('/payment-info')])
+      .then(([a, b]) => {
+        setPacks(a.packs);
+        setPay(b.paymentInfo);
+      })
+      .catch((err) => setMsg({ ok: false, text: String(err.message) }));
+  }, []);
+  if (!packs || !pay) return <Notice msg={msg} />;
+
+  const setPack = (i: number, patch: Partial<CreditPack>) => setPacks(packs.map((p, k) => (k === i ? { ...p, ...patch } : p)));
+  const save = async (kind: 'packs' | 'pay') => {
+    setMsg(null);
+    try {
+      if (kind === 'packs') setPacks((await api<{ packs: CreditPack[] }>('/packs', { method: 'PUT', json: { packs } })).packs);
+      else setPay((await api<{ paymentInfo: PaymentInfo }>('/payment-info', { method: 'PUT', json: pay })).paymentInfo);
+      setMsg({ ok: true, text: 'บันทึกแล้ว' });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ' });
+    }
+  };
+  const payFields: Array<[keyof PaymentInfo, string]> = [
+    ['bankName', 'ธนาคาร'],
+    ['accountName', 'ชื่อบัญชี'],
+    ['accountNumber', 'เลขบัญชี'],
+    ['promptPayId', 'พร้อมเพย์'],
+    ['note', 'หมายเหตุถึงผู้ใช้'],
+  ];
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className={`${card} space-y-2`}>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">แพ็กเติมเงิน</h3>
+        {packs.map((p, i) => (
+          <div key={i} className="flex flex-wrap items-center gap-2">
+            <input className={`${input} w-24`} value={p.id} onChange={(e) => setPack(i, { id: e.target.value })} aria-label="รหัสแพ็ก" />
+            <span className="text-xs text-[var(--text-muted)]">฿</span>
+            <input className={`${input} w-24 text-right`} value={p.thb} onChange={(e) => setPack(i, { thb: Number(e.target.value) })} aria-label="ราคา (บาท)" />
+            <span className="text-xs text-[var(--text-muted)]">→</span>
+            <input className={`${input} w-32 text-right`} value={p.credits} onChange={(e) => setPack(i, { credits: Number(e.target.value) })} aria-label="เครดิต" />
+            <button type="button" className={btnGhost} onClick={() => setPacks(packs.filter((_, k) => k !== i))} aria-label="ลบแพ็ก">
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ))}
+        <div className="flex gap-2 pt-2">
+          <button type="button" className={btnGhost} disabled={packs.length >= 8} onClick={() => setPacks([...packs, { id: `p${Date.now() % 100000}`, thb: 100, credits: 10000 }])}>
+            เพิ่มแพ็ก
+          </button>
+          <button type="button" className={btnPrimary} onClick={() => save('packs')}>
+            บันทึกแพ็ก
+          </button>
+        </div>
+      </div>
+      <div className={`${card} space-y-2`}>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">บัญชีรับเงิน (แสดงในหน้าเติมเครดิต)</h3>
+        {payFields.map(([k, label]) => (
+          <label key={k} className="flex items-center justify-between gap-3 text-sm">
+            <span className="text-[var(--text-secondary)]">{label}</span>
+            <input className={`${input} w-64`} maxLength={120} value={pay[k]} onChange={(e) => setPay({ ...pay, [k]: e.target.value })} />
+          </label>
+        ))}
+        <button type="button" className={btnPrimary} onClick={() => save('pay')}>
+          บันทึกบัญชีรับเงิน
+        </button>
+      </div>
+      <div className="lg:col-span-2">
+        <Notice msg={msg} />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- users
+
+function UsersTab() {
+  const [email, setEmail] = useState('');
+  const [user, setUser] = useState<{ uid: string; email: string; role: string | null; balance: number } | null>(null);
+  const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const loadLedger = async (uid: string) => {
+    const r = await api<{ balance: number; ledger: LedgerRow[] }>(`/users/${encodeURIComponent(uid)}/ledger`);
+    setLedger(r.ledger);
+    setUser((u) => (u ? { ...u, balance: r.balance } : u));
+  };
+  const find = async () => {
+    setMsg(null);
+    setUser(null);
+    setLedger([]);
+    try {
+      const u = await api<{ uid: string; email: string; role: string | null; balance: number }>(`/users?email=${encodeURIComponent(email.trim())}`);
+      setUser(u);
+      await loadLedger(u.uid);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'ไม่พบผู้ใช้' });
+    }
+  };
+  const adjust = async () => {
+    if (!user) return;
+    setMsg(null);
+    try {
+      await api(`/users/${encodeURIComponent(user.uid)}/adjust`, { method: 'POST', json: { amount: Number(amount), reason } });
+      setAmount('');
+      setReason('');
+      await loadLedger(user.uid);
+      setMsg({ ok: true, text: 'ปรับยอดแล้ว' });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'ปรับยอดไม่สำเร็จ' });
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <input className={`${input} w-72`} type="email" placeholder="อีเมลผู้ใช้" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <button type="button" className={btnPrimary} onClick={find} disabled={!email.trim()}>
+          ค้นหา
+        </button>
+      </div>
+      <Notice msg={msg} />
+      {user && (
+        <div className={`${card} space-y-3`}>
+          <div className="text-sm">
+            <span className="font-semibold text-[var(--text-primary)]">{user.email}</span>
+            <span className="ml-2 text-xs text-[var(--text-muted)]">บทบาท: {user.role ?? 'ยังไม่อนุญาต'}</span>
+            <div className="font-mono-num text-lg font-bold text-[var(--text-primary)]">{formatCredits(user.balance)}</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input className={`${input} w-32 text-right`} placeholder="+/- เครดิต" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <input className={`${input} w-72`} placeholder="เหตุผล (จำเป็น)" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <button type="button" className={btnPrimary} onClick={adjust} disabled={!amount || reason.trim().length < 3}>
+              ปรับยอด
+            </button>
+          </div>
+          <ul className="divide-y divide-[var(--border-hairline)] text-sm">
+            {ledger.map((e) => (
+              <li key={e.id} className="flex justify-between gap-3 py-1.5">
+                <span className="text-[var(--text-secondary)]">
+                  {e.type} · {fmtDate(e.at)}
+                  {e.reason ? ` · ${e.reason}` : ''}
+                </span>
+                <span className="font-mono-num text-[var(--text-primary)]">
+                  {e.amount > 0 ? '+' : ''}
+                  {e.amount.toLocaleString('en-US')} → {e.balanceAfter.toLocaleString('en-US')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- summary
+
+function monthRange(month: string): { from: string; to: string } {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` };
+}
+
+function SummaryTab({ target }: { target: number }) {
+  const thisMonth = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
+  const [data, setData] = useState<{ days: DayRow[]; totals: DayRow & { effectiveMultiplier: number | null } } | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const { from, to } = monthRange(month);
+    api<typeof data>(`/summary?from=${from}&to=${to}`)
+      .then(setData)
+      .catch((err) => setMsg({ ok: false, text: String(err.message) }));
+  }, [month]);
+
+  const t = data?.totals;
+  return (
+    <div className="space-y-4">
+      <input type="month" className={input} value={month} onChange={(e) => setMonth(e.target.value)} />
+      <Notice msg={msg} />
+      {t && (
+        <div className="grid gap-3 sm:grid-cols-4">
+          {[
+            ['รายได้ (เติมเงิน)', `฿${t.topupThb.toLocaleString('en-US')}`],
+            ['เครดิตที่ใช้ไป', formatCredits(t.chargedCredits)],
+            ['ต้นทุน Gemini ทั้งหมด', `฿${t.costThb.toFixed(2)}`],
+            [
+              `ตัวคูณจริง (เป้า ×${target})`,
+              t.effectiveMultiplier === null ? '—' : `×${t.effectiveMultiplier.toFixed(2)}`,
+            ],
+          ].map(([label, value]) => (
+            <div key={label} className={card}>
+              <div className="text-xs text-[var(--text-muted)]">{label}</div>
+              <div className="font-mono-num text-lg font-bold text-[var(--text-primary)]">{value}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {data && data.days.length > 0 && (
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs text-[var(--text-muted)]">
+            <tr>
+              <th className="py-1">วัน</th>
+              <th className="py-1 text-right">เติมเงิน ฿</th>
+              <th className="py-1 text-right">เครดิตที่ใช้</th>
+              <th className="py-1 text-right">ต้นทุน ฿ (ทั้งหมด / ที่เก็บเงิน)</th>
+              <th className="py-1 text-right">ครั้ง</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[var(--border-hairline)] font-mono-num">
+            {data.days.map((d) => (
+              <tr key={d.day}>
+                <td className="py-1">{d.day}</td>
+                <td className="py-1 text-right">{(d.topupThb || 0).toLocaleString('en-US')}</td>
+                <td className="py-1 text-right">{(d.chargedCredits || 0).toLocaleString('en-US')}</td>
+                <td className="py-1 text-right">
+                  {(d.costThb || 0).toFixed(2)} / {(d.paidCostThb || 0).toFixed(2)}
+                </td>
+                <td className="py-1 text-right">{d.calls || 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- view
+
+export function AdminView({ pricing }: { pricing: PricingTable | null }) {
+  const [tab, setTab] = useState<AdminTab>('slips');
+  const tabs: Array<[AdminTab, string]> = [
+    ['slips', 'สลิป'],
+    ['pricing', 'ราคา'],
+    ['packs', 'แพ็ก & บัญชีรับเงิน'],
+    ['users', 'ผู้ใช้'],
+    ['summary', 'สรุป'],
+  ];
+  return (
+    <section aria-labelledby="admin-heading" className="space-y-6">
+      <div className="border-b border-[var(--border-hairline)] pb-5">
+        <h1 id="admin-heading" className="font-display text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          แอดมิน
+        </h1>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {tabs.map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setTab(id)} aria-pressed={tab === id} className={tab === id ? btnPrimary : btnGhost}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {tab === 'slips' && <SlipsTab />}
+      {tab === 'pricing' && <PricingTab />}
+      {tab === 'packs' && <PacksTab />}
+      {tab === 'users' && <UsersTab />}
+      {tab === 'summary' && <SummaryTab target={pricing?.multiplier ?? 4} />}
+    </section>
+  );
+}

@@ -13,6 +13,7 @@
 | ยืนยันตัวตน | header `X-Bot-Api-Key: <BOT_API_KEY>` (หรือ `X-Api-Key`, หรือ `Authorization: Bearer <BOT_API_KEY>`) |
 | Rate limit | 60 คำขอ/นาที, สร้างเสียง 20 ครั้ง/นาที — เกินได้ `429` พร้อม `Retry-After` (วินาที) |
 | ขนาด body สูงสุด | 35 MB |
+| เครดิต | `BOT_API_KEY` ทำงานในนามเจ้าของ จึง **ไม่หักเครดิต** (ใช้เพดาน bot แทน); key ส่วนตัวที่หักเครดิตมาในเฟส 4 |
 
 ## REST: `POST /api/bot/speak`
 

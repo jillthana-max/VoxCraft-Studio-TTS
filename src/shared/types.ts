@@ -1,6 +1,7 @@
 export type StudioTheme = 'dark' | 'light' | 'analog';
 export type AppLocale = 'th' | 'en';
-export type StudioTab = 'studio' | 'voices' | 'history' | 'bot';
+export type StudioTab = 'studio' | 'voices' | 'history' | 'bot' | 'credits' | 'admin';
+export type ClientRole = 'owner' | 'trusted' | 'user';
 export type ScriptMode = 'single' | 'segments' | 'dual';
 
 export type GeminiTtsModelId =

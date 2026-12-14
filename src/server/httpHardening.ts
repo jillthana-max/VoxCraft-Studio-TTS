@@ -2,9 +2,12 @@ import type { RequestHandler } from 'express';
 
 const LARGE_BODY_PATHS = new Set(['/api/tts/transcribe', '/api/voices/replicate']);
 
-/** JSON body size limit: large only where audio files are uploaded. */
-export function bodyLimitFor(path: string): '1mb' | '35mb' {
-  return LARGE_BODY_PATHS.has(path) ? '35mb' : '1mb';
+const SLIP_UPLOAD_PATH = '/api/credits/slips';
+
+/** JSON body size limit: large only where audio files or slip images are uploaded. */
+export function bodyLimitFor(path: string): '1mb' | '12mb' | '35mb' {
+  if (LARGE_BODY_PATHS.has(path)) return '35mb';
+  return path === SLIP_UPLOAD_PATH ? '12mb' : '1mb';
 }
 
 // Report-only for now (backlog: enforce once no violations are reported), so the

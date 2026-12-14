@@ -50,6 +50,8 @@ import type {
 } from '../shared/types';
 import { base64ToBlob, convertBlobToWavBase64 } from '../utils/audioClient';
 import { authFetch } from '../utils/firebase';
+import { firstSentence, formatCredits } from '../utils/creditFormat';
+import { quoteSpeak, type PricingTable } from '../shared/pricing';
 import { t } from '../utils/i18n';
 import { VoicePickerModal } from './VoicePickerModal';
 
@@ -122,6 +124,8 @@ interface StudioViewProps {
   onPreviewVoice: (voice: VoiceEntry) => void;
   onAudioGenerated: (record: HistoryRecord) => void;
   onOpenVoiceLab: () => void;
+  /** Price table for credit labels; null for free roles (owner/trusted). */
+  pricing?: PricingTable | null;
 }
 
 function makeSegmentId(): string {
@@ -154,6 +158,7 @@ export function StudioView({
   onPreviewVoice,
   onAudioGenerated,
   onOpenVoiceLab,
+  pricing = null,
 }: StudioViewProps) {
   const [focusedSegmentId, setFocusedSegmentId] = useState<string>(
     state.segments[0]?.id ?? '',
@@ -182,6 +187,7 @@ export function StudioView({
   const [micLevel, setMicLevel] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const micChunksRef = useRef<BlobPart[]>([]);
+  const micStartedAtRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
@@ -359,6 +365,7 @@ export function StudioView({
               audioBase64,
               mimeType,
               language: state.language,
+              durationSec: Math.max(1, Math.round((Date.now() - micStartedAtRef.current) / 1000)),
             }),
           });
           const data = await resp.json();
@@ -380,6 +387,7 @@ export function StudioView({
       };
 
       mediaRecorderRef.current = recorder;
+      micStartedAtRef.current = Date.now();
       recorder.start();
       setIsRecordingMic(true);
     } catch {
@@ -671,6 +679,86 @@ export function StudioView({
   };
 
   // Quick listen of the user's actual typed script without saving to History
+  type PreviewSegment = {
+    speaker: 'A' | 'B';
+    text: string;
+    emotion: string;
+    customStyle: string;
+    speed: number;
+    pauseAfterMs: number;
+  };
+  const buildQuickPreviewSegments = (nonEmpty: StudioState['segments']): PreviewSegment[] => {
+    let previewSegments: Array<{
+      speaker: 'A' | 'B';
+      text: string;
+      emotion: string;
+      customStyle: string;
+      speed: number;
+      pauseAfterMs: number;
+    }>;
+
+    if (state.mode === 'single') {
+      // "ทดลองฟังประโยคแรก" (spec §5.4.1): only the first sentence, so the preview costs little
+      const fullText = nonEmpty.map((s) => s.text.trim()).join(' ');
+      const snippet = firstSentence(fullText);
+      previewSegments = [
+        {
+          speaker: 'A',
+          text: snippet,
+          emotion: state.globalEmotion,
+          customStyle: state.globalStyle,
+          speed: state.globalSpeed,
+          pauseAfterMs: 0,
+        },
+      ];
+    } else if (state.mode === 'segments') {
+      const targetSeg =
+        nonEmpty.find((s) => s.id === focusedSegmentId) ?? nonEmpty[0];
+      previewSegments = [
+        {
+          speaker: targetSeg.speaker,
+          text: firstSentence(targetSeg.text),
+          emotion: targetSeg.emotion,
+          customStyle: targetSeg.customStyle,
+          speed: targetSeg.speed,
+          pauseAfterMs: 0,
+        },
+      ];
+    } else {
+      previewSegments = nonEmpty.slice(0, 2).map((s) => ({
+        speaker: s.speaker,
+        text: s.text.trim().slice(0, 180),
+        emotion: s.emotion,
+        customStyle: s.customStyle,
+        speed: s.speed,
+        pauseAfterMs: 250,
+      }));
+    }
+    return previewSegments;
+  };
+
+  // Credit price labels (spec §5.3): shown before the click, only for paying users
+  const priceLabel = (model: string, segs: Array<{ text: string; customStyle?: string }>): string | null => {
+    if (!pricing || segs.length === 0) return null;
+    // Same count as the server (billableChars): text + the style sent with each segment
+    const chars = segs.reduce((a, seg) => a + seg.text.trim().length + (seg.customStyle || state.globalStyle || '').length, 0);
+    try {
+      return `≈ ${formatCredits(quoteSpeak(pricing, model, chars))}`;
+    } catch (err) {
+      return (err as { code?: string }).code === 'TEXT_TOO_LONG'
+        ? locale === 'th'
+          ? `ยาวเกิน ${pricing.maxChars.toLocaleString('en-US')} ตัวอักษร`
+          : `Over ${pricing.maxChars.toLocaleString('en-US')} chars`
+        : null;
+    }
+  };
+  const nonEmptyForPrice = state.segments.filter((seg) => seg.text.trim().length > 0);
+  const generatePrice = priceLabel(state.model, nonEmptyForPrice);
+  const quickPreviewPrice =
+    nonEmptyForPrice.length > 0
+      ? priceLabel(state.mode === 'dual' ? state.model : 'gemini-3.8-flash-lite-tts', buildQuickPreviewSegments(nonEmptyForPrice))
+      : null;
+
   const handleQuickPreviewScript = async () => {
     setErrorMsg(null);
     if (isPlayingQuickPreview) {
@@ -688,51 +776,7 @@ export function StudioView({
       return;
     }
 
-    let previewSegments: Array<{
-      speaker: 'A' | 'B';
-      text: string;
-      emotion: string;
-      customStyle: string;
-      speed: number;
-      pauseAfterMs: number;
-    }>;
-
-    if (state.mode === 'single') {
-      const fullText = nonEmpty.map((s) => s.text.trim()).join(' ');
-      const snippet = fullText.length > 260 ? `${fullText.slice(0, 260).trim()}...` : fullText;
-      previewSegments = [
-        {
-          speaker: 'A',
-          text: snippet,
-          emotion: state.globalEmotion,
-          customStyle: state.globalStyle,
-          speed: state.globalSpeed,
-          pauseAfterMs: 0,
-        },
-      ];
-    } else if (state.mode === 'segments') {
-      const targetSeg =
-        nonEmpty.find((s) => s.id === focusedSegmentId) ?? nonEmpty[0];
-      previewSegments = [
-        {
-          speaker: targetSeg.speaker,
-          text: targetSeg.text.trim().slice(0, 260),
-          emotion: targetSeg.emotion,
-          customStyle: targetSeg.customStyle,
-          speed: targetSeg.speed,
-          pauseAfterMs: 0,
-        },
-      ];
-    } else {
-      previewSegments = nonEmpty.slice(0, 2).map((s) => ({
-        speaker: s.speaker,
-        text: s.text.trim().slice(0, 180),
-        emotion: s.emotion,
-        customStyle: s.customStyle,
-        speed: s.speed,
-        pauseAfterMs: 250,
-      }));
-    }
+    const previewSegments = buildQuickPreviewSegments(nonEmpty);
 
     setIsQuickPreviewing(true);
     try {
@@ -1648,6 +1692,9 @@ export function StudioView({
                   : isPlayingQuickPreview
                     ? t(locale, 'quickPreviewStop')
                     : t(locale, 'quickPreviewBtn')}
+                {!isQuickPreviewing && !isPlayingQuickPreview && quickPreviewPrice && (
+                  <span className="font-mono-num opacity-75"> · {quickPreviewPrice}</span>
+                )}
               </span>
             </button>
 
@@ -1665,6 +1712,7 @@ export function StudioView({
               )}
               <span>
                 {isGenerating ? t(locale, 'generatingBtn') : t(locale, 'generateAndSaveBtn')}
+                {!isGenerating && generatePrice && <span className="font-mono-num opacity-80"> · {generatePrice}</span>}
               </span>
             </button>
           </div>

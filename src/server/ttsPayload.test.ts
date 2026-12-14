@@ -7,6 +7,7 @@ import {
   sanitizeTextForModel,
   splitTextIntoSegments,
   validateSpeakRequest,
+  billableChars,
 } from './ttsPayload';
 
 test('isCustomVoiceId recognizes voice_ and voicekey_ custom IDs', () => {
@@ -94,4 +95,34 @@ test('validateSpeakRequest keeps a well-formed saveToHistory and cleans it', () 
   assert.equal(none.ok && none.data.saveToHistory, undefined);
   const junk = validateSpeakRequest({ segments: [seg], saveToHistory: 'yes' as never });
   assert.equal(junk.ok && junk.data.saveToHistory, undefined);
+});
+
+test('validateSpeakRequest caps style, emotion and speaker name lengths', () => {
+  const r = validateSpeakRequest({
+    model: 'gemini-3.8-flash-tts',
+    globalStyle: 'g'.repeat(5000),
+    speakerAName: 'n'.repeat(500),
+    segments: [{ speaker: 'A', text: 'hi', emotion: 'e'.repeat(500), customStyle: 'c'.repeat(30000), speed: 1, pauseAfterMs: 0 }],
+  } as never);
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  assert.equal(r.data.globalStyle?.length, 300);
+  assert.equal(r.data.segments[0].customStyle.length, 300);
+  assert.equal(r.data.segments[0].emotion.length, 60);
+  assert.equal(r.data.speakerAName?.length, 40);
+});
+
+test('billableChars counts text plus the style sent with each segment', () => {
+  const r = validateSpeakRequest({
+    model: 'gemini-3.8-flash-tts',
+    globalStyle: 'warm',
+    segments: [
+      { speaker: 'A', text: 'hello', emotion: 'natural', customStyle: 'whisper', speed: 1, pauseAfterMs: 0 },
+      { speaker: 'A', text: 'world', emotion: 'natural', customStyle: '', speed: 1, pauseAfterMs: 0 },
+    ],
+  } as never);
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  // 'hello' + 'whisper' (own style wins) + 'world' + 'warm' (falls back to global)
+  assert.equal(billableChars(r.data), 5 + 7 + 5 + 4);
 });

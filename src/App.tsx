@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Globe, Moon, Radio, Sun } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
@@ -8,13 +8,22 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { StudioPlayerBar } from './components/StudioPlayerBar';
 import { StudioView, type StudioState } from './components/StudioView';
 import { TopBar } from './components/TopBar';
+import { CreditsView } from './components/CreditsView';
+import { AdminView } from './components/AdminView';
+import {
+  CREDITS_CHANGED_EVENT,
+  INSUFFICIENT_CREDITS_EVENT,
+  fetchCredits,
+  formatCredits,
+  type CreditsState,
+} from './utils/creditsApi';
+import type { ClientRole } from './shared/types';
 import { VoiceLabView } from './components/VoiceLabView';
 import {
   PREBUILT_GEMINI_VOICES,
   STARTER_SCRIPTS,
   SUPPORTED_LANGUAGES,
   getVoicePreviewCacheKey,
-  getVoicePreviewSample,
 } from './shared/catalog';
 import {
   appendNewCatalogVoices,
@@ -47,7 +56,6 @@ import type {
 } from './shared/types';
 import type { BotHistoryRecord, BotHistoryResponse } from './server/botArchiveUtils';
 import {
-  base64ToBlob,
   downloadBlob,
   downloadRecordMp3,
   sanitizeFilename,
@@ -97,6 +105,9 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
+  const [role, setRole] = useState<ClientRole | null>(null);
+  const [credits, setCredits] = useState<CreditsState | null>(null);
+  const [creditAlert, setCreditAlert] = useState<{ required: number; balance: number } | null>(null);
   const [customVoices, setCustomVoices] = useState<VoiceEntry[]>(() => loadCustomVoices());
   const [favoriteVoices, setFavoriteVoices] = useState<VoiceEntry[]>(() => loadFavoriteVoices());
   const [costLedger, setCostLedger] = useState<CostLedger>(() => loadCostLedger());
@@ -201,6 +212,7 @@ export default function App() {
         if (resp.ok) {
           // A new/changed vcRole claim only reaches Firestore/Storage rules after a token refresh
           const me = (await resp.json().catch(() => ({}))) as {
+            role?: ClientRole | null;
             claimsUpdated?: boolean;
             refreshToken?: boolean;
             claimSyncFailed?: boolean;
@@ -212,6 +224,7 @@ export default function App() {
             await user.getIdToken(true).catch(() => undefined);
           }
           if (!active) return;
+          setRole(me.role ?? null);
           setAuthStatus('authorized');
           try {
             // Ensure /users/{uid} exists first (required by Firestore Master Gate rules)
@@ -831,13 +844,43 @@ export default function App() {
     audio.play().catch(() => {});
   };
 
+  // Credits (spec §5.2): wallet + prices for labels; refreshed after paid calls and on 402
+  const reloadCredits = useCallback(async () => {
+    try {
+      setCredits(await fetchCredits());
+    } catch (err) {
+      console.error('[credits]', err instanceof Error ? err.message : err);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'authorized') return;
+    void reloadCredits();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onChanged = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void reloadCredits(), 400);
+    };
+    const onInsufficient = (e: Event) => {
+      const d = (e as CustomEvent<{ required: number; balance: number }>).detail;
+      setCreditAlert({ required: d.required, balance: d.balance });
+      onChanged();
+    };
+    window.addEventListener(CREDITS_CHANGED_EVENT, onChanged);
+    window.addEventListener(INSUFFICIENT_CREDITS_EVENT, onInsufficient);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener(CREDITS_CHANGED_EVENT, onChanged);
+      window.removeEventListener(INSUFFICIENT_CREDITS_EVENT, onInsufficient);
+    };
+  }, [authStatus, reloadCredits]);
+
   const handlePreviewVoice = async (voice: VoiceEntry) => {
     setPreviewError(null);
     const langCode = studioState.language || 'th';
     const langObj =
       SUPPORTED_LANGUAGES.find((l) => l.code === langCode) ?? SUPPORTED_LANGUAGES[0];
     const cacheKey = getVoicePreviewCacheKey(voice.voiceRef, langObj.code, voice.gender);
-    const previewText = getVoicePreviewSample(langObj.code, voice.gender);
 
     const cached = await getCachedPreview(cacheKey);
     if (cached) {
@@ -854,38 +897,15 @@ export default function App() {
 
     setPreviewingVoiceRef(voice.voiceRef);
     try {
-      const modelForPreview = 'gemini-3.8-flash-lite-tts';
-      const resp = await authFetch('/api/tts/speak', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: modelForPreview,
-          mode: 'single',
-          language: langObj.code,
-          voiceRef: voice.voiceRef,
-          ultraHuman: false,
-          globalSpeed: 1.0,
-          segments: [
-            {
-              speaker: 'A',
-              text: previewText,
-              emotion: 'natural',
-              customStyle: '',
-              speed: 1.0,
-              pauseAfterMs: 0,
-            },
-          ],
-        }),
-      });
-      const data = await resp.json();
+      // Free server-cached preview (spec §5.4.3) — no credits, shared by everyone
+      const qs = new URLSearchParams({ voiceRef: voice.voiceRef, language: langObj.code, gender: voice.gender });
+      const resp = await authFetch(`/api/voices/preview?${qs.toString()}`);
       if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
         setPreviewError(data.error || 'Voice preview failed.');
         return;
       }
-      if (data.usage) {
-        handleRecordUsageCost({ ...data.usage, action: 'preview' });
-      }
-      const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
+      const blob = await resp.blob();
       await setCachedPreview(cacheKey, blob);
       playPreviewBlob(blob);
     } catch (err) {
@@ -929,6 +949,8 @@ export default function App() {
         onDownloadLatest={handleDownloadLatest}
         userEmail={authUser?.email}
         onSignOut={handleSignOut}
+        role={role}
+        creditBalance={credits && !credits.free ? credits.balance : null}
       />
 
       <main className="mx-auto max-w-[1440px] px-4 pt-5 sm:px-6">
@@ -942,7 +964,11 @@ export default function App() {
                   ? t(prefs.locale, 'navVoices')
                   : activeTab === 'bot'
                     ? t(prefs.locale, 'navBot')
-                    : t(prefs.locale, 'navHistory')}
+                    : activeTab === 'credits'
+                      ? t(prefs.locale, 'navCredits')
+                      : activeTab === 'admin'
+                        ? t(prefs.locale, 'navAdmin')
+                        : t(prefs.locale, 'navHistory')}
             </span>
             <span aria-hidden="true">/</span>
             <span className="font-mono-num">{studioState.model}</span>
@@ -1024,6 +1050,32 @@ export default function App() {
           </div>
         )}
 
+        {creditAlert && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--status-danger)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--status-danger)]"
+          >
+            <span>
+              เครดิตไม่พอ ต้องใช้ {formatCredits(creditAlert.required)} มี {formatCredits(creditAlert.balance)}
+            </span>
+            <span className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreditAlert(null);
+                  setActiveTab('credits');
+                }}
+                className="rounded-md bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--accent-ink)]"
+              >
+                เติมเครดิต
+              </button>
+              <button type="button" onClick={() => setCreditAlert(null)} className="font-semibold" aria-label="ปิด">
+                ×
+              </button>
+            </span>
+          </div>
+        )}
+
         {/* Active View */}
         {activeTab === 'studio' && (
           <StudioView
@@ -1052,12 +1104,14 @@ export default function App() {
             onPreviewVoice={handlePreviewVoice}
             onAudioGenerated={handleAudioGenerated}
             onOpenVoiceLab={() => setActiveTab('voices')}
+            pricing={credits && !credits.free ? credits.pricing : null}
           />
         )}
 
         {activeTab === 'voices' && (
           <VoiceLabView
             locale={prefs.locale}
+            pricing={credits && !credits.free ? credits.pricing : null}
             allVoices={allVoices}
             filteredVoices={filteredVoices}
             voiceFilters={voiceFilters}
@@ -1118,6 +1172,10 @@ export default function App() {
             onGoToStudio={() => setActiveTab('studio')}
           />
         )}
+
+        {activeTab === 'credits' && <CreditsView credits={credits} onReload={reloadCredits} />}
+
+        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} />}
 
         {activeTab === 'bot' && (
           <BotHistoryView

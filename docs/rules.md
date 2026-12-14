@@ -6,6 +6,11 @@
 
 ## 🚫 ห้ามทำ
 
+### เงินและเครดิต
+- **ห้ามเปลี่ยนยอดเครดิตนอก `CreditStore`** (`src/server/creditStore.ts`) — ทุกการเปลี่ยนต้องเป็นรายการ ledger ใน transaction เดียวกับยอด; ห้ามแก้/ลบรายการ ledger
+- **ห้ามเพิ่ม route ที่เรียก Gemini โดยไม่ผ่าน `withCharge`** (หรือเป็นของฟรีที่ cache ไว้แบบ `/api/voices/preview`)
+- **ห้ามตั้ง `ALLOW_MEMORY_CREDIT_STORE` บน Cloud Run** — เครดิตจะหายตอนรีสตาร์ต
+
 ### ความลับและข้อมูลส่วนตัว
 1. **ห้าม commit ความลับ** — `.env`, API key, `BOT_API_KEY`, ไฟล์ service account (`service-account*.json`), token ใดๆ
 2. **ห้ามฝังอีเมลจริง** หรือข้อมูลส่วนตัวในโค้ด, test, เอกสาร — ใช้ env (`OWNER_EMAILS`) และอีเมลตัวอย่าง `@example.com` ใน test
