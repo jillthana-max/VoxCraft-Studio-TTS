@@ -9,6 +9,7 @@ import { StudioPlayerBar } from './components/StudioPlayerBar';
 import { StudioView, type StudioState } from './components/StudioView';
 import { TopBar } from './components/TopBar';
 import { CreditsView } from './components/CreditsView';
+import { AdminView } from './components/AdminView';
 import {
   CREDITS_CHANGED_EVENT,
   INSUFFICIENT_CREDITS_EVENT,
@@ -1173,6 +1174,8 @@ export default function App() {
         )}
 
         {activeTab === 'credits' && <CreditsView credits={credits} onReload={reloadCredits} />}
+
+        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} />}
 
         {activeTab === 'bot' && (
           <BotHistoryView
