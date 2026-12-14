@@ -9,12 +9,12 @@ import { StudioPlayerBar } from './components/StudioPlayerBar';
 import { StudioView, type StudioState } from './components/StudioView';
 import { TopBar } from './components/TopBar';
 import { CreditsView } from './components/CreditsView';
+import { InsufficientCreditsModal } from './components/InsufficientCreditsModal';
 import { AdminView } from './components/AdminView';
 import {
   CREDITS_CHANGED_EVENT,
   INSUFFICIENT_CREDITS_EVENT,
   fetchCredits,
-  formatCredits,
   type CreditsState,
 } from './utils/creditsApi';
 import type { ClientRole } from './shared/types';
@@ -1051,29 +1051,16 @@ export default function App() {
         )}
 
         {creditAlert && (
-          <div
-            role="alert"
-            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--status-danger)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--status-danger)]"
-          >
-            <span>
-              เครดิตไม่พอ ต้องใช้ {formatCredits(creditAlert.required)} มี {formatCredits(creditAlert.balance)}
-            </span>
-            <span className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setCreditAlert(null);
-                  setActiveTab('credits');
-                }}
-                className="rounded-md bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--accent-ink)]"
-              >
-                เติมเครดิต
-              </button>
-              <button type="button" onClick={() => setCreditAlert(null)} className="font-semibold" aria-label="ปิด">
-                ×
-              </button>
-            </span>
-          </div>
+          <InsufficientCreditsModal
+            required={creditAlert.required}
+            balance={creditAlert.balance}
+            onClose={() => setCreditAlert(null)}
+            onTopUp={() => {
+              setCreditAlert(null);
+              setActiveTab('credits');
+              window.scrollTo({ top: 0 });
+            }}
+          />
         )}
 
         {/* Active View */}

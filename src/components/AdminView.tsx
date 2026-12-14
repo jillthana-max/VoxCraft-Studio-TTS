@@ -211,6 +211,15 @@ function SlipsTab() {
 
 // ---------------------------------------------------------------- pricing
 
+/** "40 เครดิต (฿0.40)" — credits are not baht, so show both. */
+function CreditUnit({ value }: { value: number }) {
+  return (
+    <span className="w-28 shrink-0 text-xs text-[var(--text-muted)]">
+      เครดิต{Number.isFinite(value) ? ` (฿${(value / 100).toFixed(2)})` : ''}
+    </span>
+  );
+}
+
 function PricingTab() {
   const [table, setTable] = useState<PricingTable | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -222,17 +231,29 @@ function PricingTab() {
   if (!table) return <Notice msg={msg} />;
 
   const num = (v: string) => (v.trim() === '' ? NaN : Number(v));
-  const field = (label: string, key: Exclude<keyof PricingTable, 'ttsPer100Chars'>, hint?: string) => (
+  const field = (
+    label: string,
+    key: Exclude<keyof PricingTable, 'ttsPer100Chars'>,
+    unit: 'credits' | string,
+    hint?: string,
+  ) => (
     <label key={key} className="flex items-center justify-between gap-3 py-1.5 text-sm">
       <span className="text-[var(--text-secondary)]">
         {label}
         {hint && <span className="block text-xs text-[var(--text-muted)]">{hint}</span>}
       </span>
-      <input
-        className={`${input} w-28 text-right`}
-        value={Number.isNaN(table[key]) ? '' : String(table[key])}
-        onChange={(e) => setTable({ ...table, [key]: num(e.target.value) })}
-      />
+      <span className="flex items-center gap-2">
+        <input
+          className={`${input} w-28 text-right`}
+          value={Number.isNaN(table[key]) ? '' : String(table[key])}
+          onChange={(e) => setTable({ ...table, [key]: num(e.target.value) })}
+        />
+        {unit === 'credits' ? (
+          <CreditUnit value={table[key]} />
+        ) : (
+          <span className="w-28 shrink-0 text-xs text-[var(--text-muted)]">{unit}</span>
+        )}
+      </span>
     </label>
   );
   const save = async () => {
@@ -248,7 +269,10 @@ function PricingTab() {
 
   return (
     <div className={`${card} max-w-2xl space-y-2`}>
-      <h3 className="text-sm font-semibold text-[var(--text-primary)]">สร้างเสียง (เครดิตต่อ 100 ตัวอักษร)</h3>
+      <p className="rounded-md bg-[var(--bg-surface-alt)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+        ราคาทั้งหมดเป็น <b>เครดิต</b> (100 เครดิต = ฿1) · ต้นทุน Google แสดงเป็นบาท
+      </p>
+      <h3 className="pt-2 text-sm font-semibold text-[var(--text-primary)]">สร้างเสียง (เครดิตต่อ 100 ตัวอักษร)</h3>
       {Object.entries(table.ttsPer100Chars).map(([model, price]) => {
         const costThb = ttsCostPer100CharsThb(model);
         return (
@@ -259,24 +283,27 @@ function PricingTab() {
                 ต้นทุน Google ≈ ฿{costThb.toFixed(4)} · ตัวคูณที่ได้ ≈ ×{(price / 100 / costThb).toFixed(1)}
               </span>
             </span>
-            <input
-              className={`${input} w-28 text-right`}
-              value={Number.isNaN(price) ? '' : String(price)}
-              onChange={(e) => setTable({ ...table, ttsPer100Chars: { ...table.ttsPer100Chars, [model]: num(e.target.value) } })}
-            />
+            <span className="flex items-center gap-2">
+              <input
+                className={`${input} w-28 text-right`}
+                value={Number.isNaN(price) ? '' : String(price)}
+                onChange={(e) => setTable({ ...table, ttsPer100Chars: { ...table.ttsPer100Chars, [model]: num(e.target.value) } })}
+              />
+              <CreditUnit value={price} />
+            </span>
           </label>
         );
       })}
       <h3 className="pt-3 text-sm font-semibold text-[var(--text-primary)]">ฟีเจอร์อื่น</h3>
-      {field('ตัวกำกับบท (ต่อ 100 ตัวอักษร)', 'directPer100Chars')}
-      {field('ถอดเสียง (ต่อนาที)', 'transcribePerMinute')}
-      {field('โคลนเสียง (ต่อครั้ง)', 'clone')}
-      {field('ออกแบบเสียง (ต่อครั้ง)', 'design')}
+      {field('ตัวกำกับบท (ต่อ 100 ตัวอักษร)', 'directPer100Chars', 'credits')}
+      {field('ถอดเสียง (ต่อนาที)', 'transcribePerMinute', 'credits')}
+      {field('โคลนเสียง (ต่อครั้ง)', 'clone', 'credits')}
+      {field('ออกแบบเสียง (ต่อครั้ง)', 'design', 'credits')}
       <h3 className="pt-3 text-sm font-semibold text-[var(--text-primary)]">ขีดจำกัด</h3>
-      {field('หักขั้นต่ำต่อครั้ง', 'minCharge')}
-      {field('ข้อความสูงสุดต่อครั้ง (ตัวอักษร)', 'maxChars')}
-      {field('ถอดเสียงสูงสุด (วินาที)', 'maxTranscribeSec')}
-      {field('ตัวคูณเป้าหมาย', 'multiplier', 'ใช้แสดงผลเทียบในหน้าสรุป')}
+      {field('หักขั้นต่ำต่อครั้ง', 'minCharge', 'credits')}
+      {field('ข้อความสูงสุดต่อครั้ง', 'maxChars', 'ตัวอักษร')}
+      {field('ถอดเสียงสูงสุด', 'maxTranscribeSec', 'วินาที')}
+      {field('ตัวคูณเป้าหมาย', 'multiplier', 'เท่า', 'ใช้แสดงผลเทียบในหน้าสรุป')}
       <div className="flex items-center gap-3 pt-2">
         <button type="button" onClick={save} className={btnPrimary}>
           บันทึกราคา
@@ -439,7 +466,7 @@ function UsersTab() {
                 </span>
                 <span className="font-mono-num text-[var(--text-primary)]">
                   {e.amount > 0 ? '+' : ''}
-                  {e.amount.toLocaleString('en-US')} → {e.balanceAfter.toLocaleString('en-US')}
+                  {e.amount.toLocaleString('en-US')} → {formatCredits(e.balanceAfter)}
                 </span>
               </li>
             ))}
