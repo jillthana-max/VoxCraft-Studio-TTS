@@ -20,7 +20,8 @@
 
 ```
 push branch / เปิด PR ──► ci.yml: npm ci → lint → build → test
-push เข้า main      ──► deploy.yml: (test เหมือนกัน) → gcloud run deploy --source . → curl /api/health
+push เข้า main      ──► deploy.yml: (test เหมือนกัน) → docker build + push ไป Artifact Registry
+                                    → gcloud run deploy --image → curl /api/health
 ```
 
 - Docker image: `node:24-slim`, 2 stage, รันด้วย user `node`, พอร์ต 8080

@@ -70,6 +70,7 @@
 | BL-054 | `npm test` glob ไม่มีเครื่องหมายคำพูด — test ที่ลึกกว่านี้อาจไม่รันบน Linux | P2 |
 | BL-055 | GitHub Actions: checkout/setup-node v4 → v5, ล็อก google-github-actions เป็น commit SHA | P2 |
 | BL-056 | bootstrap: จำกัดสิทธิ์ runtime SA เฉพาะ bucket/secret ที่ใช้; ไม่เปลี่ยน project ตั้งต้นของ gcloud; กันค่า secret ว่าง; ตรวจ `BOT_API_KEY` ≥ 16 ตัว | P2 |
+| BL-058 | ลบของที่ไม่ใช้แล้วหลังเปลี่ยนไป build image บน GitHub: `voxcraft-builder` SA, bucket `run-sources-*`/`*_cloudbuild` และส่วนนั้นใน `gcp-bootstrap.sh`; ตัด role `cloudbuild.builds.editor` ของ deployer | P3 |
 | BL-057 | `npm audit` 4 moderate ในเครื่องมือ build PWA (แก้ได้เมื่อ vite-plugin-pwa ออกเวอร์ชันใหม่) | P3 |
 
 ## ✅ ปิดแล้ว
