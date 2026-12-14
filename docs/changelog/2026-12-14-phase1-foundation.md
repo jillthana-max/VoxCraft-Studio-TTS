@@ -22,6 +22,11 @@
 | `2f72f76` | fix | error handler คืนรหัส 400/413 ตามจริง (ไม่กลายเป็น 500) — จาก code review |
 | `0ee9a79` | fix | **ลดสิทธิ์ deploy:** อนุญาตเฉพาะ workflow บน `main` ของ repo นี้ (ตรวจ repository_id + ref), ตัด `storage.admin` ทั้ง project, ใช้ builder service account เฉพาะ — จาก code review |
 
+## แก้หลัง merge (deploy ครั้งแรก)
+- deploy แรกล้ม: `gcloud run deploy --source` สร้าง bucket ชื่อสุ่มเอง ต้องใช้สิทธิ์สร้าง bucket ทั้ง project
+- แก้: GitHub build Docker image เอง → push ไป Artifact Registry (`cloud-run-source-deploy`) → `gcloud run deploy --image` — ไม่ต้องใช้ Cloud Build และสิทธิ์ Storage
+- ผล: bucket `run-sources-*`/`*_cloudbuild` และ `voxcraft-builder` ที่สคริปต์สร้างไว้ไม่ได้ใช้แล้ว (backlog BL-058)
+
 ## ผลกระทบที่ต้องรู้
 - **ต้องตั้ง `OWNER_EMAILS`** ทั้งใน `.env` และ Secret Manager (`owner-emails`) ไม่งั้นไม่มีใครล็อกอินได้
 - `npm install` / `npm ci` ไม่ต้องใช้ `--legacy-peer-deps` แล้ว

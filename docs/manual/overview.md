@@ -43,5 +43,5 @@
 ## บริการภายนอกที่ใช้
 - **Google Gemini API** — TTS (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-flash/pro-preview-tts`), ข้อความ (`gemini-4-hydrogen`), ถอดเสียง (`gemini-3.5-transcribe`), Voices API v1beta
 - **Firebase** project `gen-lang-client-0941658607` — Auth, Firestore (database แยกชื่อ), Storage
-- **Google Cloud Run / Cloud Build / Artifact Registry / Secret Manager** — production
+- **Google Cloud Run / Artifact Registry / Secret Manager** — production (image build บน GitHub Actions)
 - **GitHub Actions** — CI และ deploy
