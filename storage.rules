@@ -1,0 +1,22 @@
+rules_version = '2';
+
+// Deployed with scripts/deploy-rules.mjs — never edit these in the Firebase console.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny. bot-audio/ and consent/ are server-only (Admin SDK bypasses rules).
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.vcRole in ['owner', 'trusted', 'user'];
+    }
+
+    // History audio is written by the server; owners may read and delete their own files.
+    match /users/{userId}/audio/{fileName} {
+      allow read, delete: if isMember() && request.auth.uid == userId;
+    }
+  }
+}

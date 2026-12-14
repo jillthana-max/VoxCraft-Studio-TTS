@@ -23,11 +23,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedOwner() {
+    // Signed in, verified, and given a role by the server (custom claim vcRole).
+    // No email addresses in rules: the server decides who is allowed (OWNER_EMAILS / ALLOWED_EMAILS / PUBLIC_SIGNUP).
+    function isMember() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'jillthana@gmail.com';
+        && request.auth.token.vcRole in ['owner', 'trusted', 'user'];
     }
+
 
     function hasOwnerProfile(userId) {
       return exists(/databases/$(database)/documents/users/$(userId));
@@ -124,7 +127,7 @@ service cloud.firestore {
           'uid', 'id', 'name', 'kind', 'voiceRef', 'gender', 'pitch',
           'languageCode', 'accent', 'traitEn', 'traitTh',
           'descriptionEn', 'descriptionTh', 'fromExtendedCatalog',
-          'createdAtMs', 'createdAt', 'updatedAt'
+          'createdAtMs', 'createdAt', 'updatedAt', 'expiresAt', 'expiresAtMs'
         ])
         && data.uid is string
         && data.uid == request.auth.uid
@@ -200,20 +203,20 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isVerifiedOwner()
+      allow get: if isMember()
         && isValidId(userId)
         && request.auth.uid == userId;
 
       allow list: if false;
 
-      allow create: if isVerifiedOwner()
+      allow create: if isMember()
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserProfile(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedOwner()
+      allow update: if isMember()
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserProfile(incoming())
@@ -226,13 +229,13 @@ service cloud.firestore {
       allow delete: if false;
 
       match /meta/preferences {
-        allow get: if isVerifiedOwner()
+        allow get: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId;
 
         allow list: if false;
 
-        allow create: if isVerifiedOwner()
+        allow create: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId
           && isValidPreferences(incoming())
@@ -240,7 +243,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasOwnerProfile(userId);
 
-        allow update: if isVerifiedOwner()
+        allow update: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId
           && isValidPreferences(incoming())
@@ -256,13 +259,13 @@ service cloud.firestore {
       }
 
       match /meta/costLedger {
-        allow get: if isVerifiedOwner()
+        allow get: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId;
 
         allow list: if false;
 
-        allow create: if isVerifiedOwner()
+        allow create: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId
           && isValidCostLedger(incoming())
@@ -270,7 +273,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasOwnerProfile(userId);
 
-        allow update: if isVerifiedOwner()
+        allow update: if isMember()
           && isValidId(userId)
           && request.auth.uid == userId
           && isValidCostLedger(incoming())
@@ -289,16 +292,16 @@ service cloud.firestore {
       }
 
       match /favorites/{voiceId} {
-        allow get: if isVerifiedOwner()
+        allow get: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId;
 
-        allow list: if isVerifiedOwner()
+        allow list: if isMember()
           && request.auth.uid == userId
           && existing().uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner()
+        allow create: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -307,7 +310,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasOwnerProfile(userId);
 
-        allow update: if isVerifiedOwner()
+        allow update: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -323,7 +326,7 @@ service cloud.firestore {
           ])
           && hasOwnerProfile(userId);
 
-        allow delete: if isVerifiedOwner()
+        allow delete: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -331,16 +334,16 @@ service cloud.firestore {
       }
 
       match /customVoices/{voiceId} {
-        allow get: if isVerifiedOwner()
+        allow get: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId;
 
-        allow list: if isVerifiedOwner()
+        allow list: if isMember()
           && request.auth.uid == userId
           && existing().uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner()
+        allow create: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -349,7 +352,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && hasOwnerProfile(userId);
 
-        allow update: if isVerifiedOwner()
+        allow update: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -365,7 +368,7 @@ service cloud.firestore {
           ])
           && hasOwnerProfile(userId);
 
-        allow delete: if isVerifiedOwner()
+        allow delete: if isMember()
           && isValidId(userId)
           && isValidId(voiceId)
           && request.auth.uid == userId
@@ -373,25 +376,19 @@ service cloud.firestore {
       }
 
       match /recordings/{recordId} {
-        allow get: if isVerifiedOwner()
+        allow get: if isMember()
           && isValidId(userId)
           && isValidId(recordId)
           && request.auth.uid == userId;
 
-        allow list: if isVerifiedOwner()
+        allow list: if isMember()
           && request.auth.uid == userId
           && existing().uid == request.auth.uid;
 
-        allow create: if isVerifiedOwner()
-          && isValidId(userId)
-          && isValidId(recordId)
-          && request.auth.uid == userId
-          && isValidRecording(incoming(), recordId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && hasOwnerProfile(userId);
+        // Recordings are written by the server only (spec §5.11)
+        allow create: if false;
 
-        allow update: if isVerifiedOwner()
+        allow update: if isMember()
           && isValidId(userId)
           && isValidId(recordId)
           && request.auth.uid == userId
@@ -401,11 +398,11 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'audioUrl', 'storagePath', 'fileSizeBytes', 'audioFormat', 'updatedAt'
+            'title', 'updatedAt'
           ])
           && hasOwnerProfile(userId);
 
-        allow delete: if isVerifiedOwner()
+        allow delete: if isMember()
           && isValidId(userId)
           && isValidId(recordId)
           && request.auth.uid == userId

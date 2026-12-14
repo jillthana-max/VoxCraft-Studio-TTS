@@ -32,6 +32,9 @@
 17. **ห้ามกลับไปใช้ `--legacy-peer-deps`** — ถ้าติด peer conflict ให้แก้เวอร์ชันให้ตรงกัน
 18. **ห้ามแก้หรือ deploy ผ่าน Google AI Studio อีก** — จะเปิดเซิร์ฟเวอร์เก่า `voxcraft-studio-jill-tts` ขึ้นมาใหม่และอาจ push ทับ GitHub; แก้โค้ดผ่าน repo นี้เท่านั้น
 19. **ห้ามเพิ่มทางเรียก Gemini ให้ bot ที่ไม่ผ่าน `botService`** — กันซ้ำและเพดานรายวัน/เดือนอยู่ที่นั่น
+20. **ห้ามแก้ Firestore/Storage rules ใน Firebase console** — แก้ `firestore.rules` / `storage.rules` ใน repo แล้ว deploy ด้วย `node scripts/deploy-rules.mjs` (console จะถูกเขียนทับ และไม่มีประวัติ)
+21. **ห้ามเปิด `PUBLIC_SIGNUP=true` ก่อนระบบเครดิต (เฟส 3) พร้อม** — role user ใช้ของเสียเงินไม่ได้อยู่แล้ว แต่เปิดเร็วไปจะมีบัญชีขยะ
+22. **ห้ามสังเคราะห์เสียง custom โดยไม่ผ่าน `checkVoiceAccess`** — ทุกทาง (เว็บ, REST, MCP) ต้องตรวจเจ้าของเสียง
 
 ## ✅ ทำได้ / ควรทำ
 
@@ -48,7 +51,8 @@
 | เรื่อง | ระวังอะไร |
 |---|---|
 | `OWNER_EMAILS` ว่าง | ไม่มีใครล็อกอินได้เลย (ตั้งใจให้เป็นแบบนี้) |
-| `OWNER_EMAILS` ≠ อีเมลใน `firestore.rules` | เซิร์ฟเวอร์ให้เข้า แต่ client อ่าน/เขียน Firestore ไม่ได้ — ต้องแก้ทั้งสองที่จนกว่าเฟส 2 จะเสร็จ |
+| เพิ่ม/ย้ายอีเมลใน `OWNER_EMAILS`/`ALLOWED_EMAILS` | ผู้ใช้คนนั้นต้องเปิดแอปใหม่ 1 ครั้ง (ระบบอัปเดต claim `vcRole` และรีเฟรช token เอง) |
+| deploy rules ก่อนผู้ใช้มี claim `vcRole` | ผู้ใช้ที่ยังไม่เคยเปิดแอปหลังเฟส 2 จะอ่าน Firestore ไม่ได้จนกว่าจะเปิดแอป 1 ครั้ง |
 | โดเมนใหม่ (run.app, โดเมนตัวเอง) | ต้องเพิ่มใน Firebase Authorized domains ไม่งั้นล็อกอินไม่ได้ |
 | เปลี่ยนโดเมน | ผู้ใช้ OpenBot ต้องแก้ URL ใน bot เอง |
 | Node ในเครื่อง | ต้อง ≥ 24.12 (`engines`); Node 22 รันได้แต่มีคำเตือน |

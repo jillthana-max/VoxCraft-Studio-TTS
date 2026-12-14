@@ -18,6 +18,7 @@ import {
   isBotRecordExpired,
   isSafeBotRecordId,
   normalizeBotUsageLedger,
+  toFirestoreBotRecord,
   type BotHistoryRecord,
   type BotHistoryResponse,
   type BotUsageLedger,
@@ -74,7 +75,8 @@ export function isCloudArchiveEnabled(): boolean {
   return cloudArchiveEnabled;
 }
 
-function getAdminServices(): {
+/** Firestore + Storage bucket via firebase-admin, or null when Google credentials are unavailable. */
+export function getAdminServices(): {
   db: Firestore;
   bucket: ReturnType<ReturnType<typeof getStorage>['bucket']> | null;
 } | null {
@@ -332,7 +334,7 @@ export async function recordBotSpeechArchive(params: {
           now,
         );
         tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
-        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), persistedRecord);
+        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), toFirestoreBotRecord(persistedRecord));
       });
 
       storageBackend = 'cloud';

@@ -13,7 +13,12 @@
    - ตอนล็อกอิน `loadCloudStudioState(uid)` ดึงทั้งหมดมารวมกับของในเครื่อง
    - สิทธิ์ควบคุมด้วย `firestore.rules` (default deny, ตรวจรูปแบบข้อมูล, เจ้าของเท่านั้น)
 
+## ประวัติบนคลาวด์ — เซิร์ฟเวอร์เป็นคนเขียน (`src/server/historyStore.ts`)
+- ปุ่ม "สร้างและบันทึกเสียง" ส่ง `saveToHistory` ไปกับ `/api/tts/speak` → เซิร์ฟเวอร์แปลงเป็น MP3, เก็บที่ Storage `users/{uid}/audio/{id}.mp3`, เขียน `users/{uid}/recordings/{id}` แล้วตอบ `cloud` กลับมา
+- เบราว์เซอร์ **อัปโหลดเองไม่ได้แล้ว** (กฎห้าม) — ทำได้แค่อ่าน, แก้ชื่อ, ลบของตัวเอง
+- ลบอัตโนมัติ 30 วัน: record มี `expiresAt` (Firestore TTL) + Storage lifecycle ลบไฟล์ใน `users/` และ `bot-audio/` อายุเกิน 30 วัน (`scripts/setup-retention.sh`) — ทำงานแม้ Cloud Run ไม่มี instance
+- รันในเครื่องโดยไม่มี Google credentials: ไม่มีสำเนาบนคลาวด์ (เก็บแค่ในเบราว์เซอร์)
+
 ## ข้อควรระวัง
-- client เป็นคนเขียน Firestore/Storage เอง → ข้อมูลพวกนี้ **เชื่อถือไม่ได้สำหรับเรื่องเงิน** (ตัวนับค่าใช้จ่ายแก้เองได้)
-- `firestore.rules` ยังฝังอีเมลเจ้าของ — ถ้าเปลี่ยน `OWNER_EMAILS` ต้องแก้ rules ด้วย (backlog เฟส 2)
-- ประวัติฝั่งเว็บยังไม่มีการลบอัตโนมัติ 30 วัน (มีเฉพาะคลังของ bot)
+- preferences, favorites, ตัวนับค่าใช้จ่าย ยังเป็นข้อมูลที่ client เขียนเอง → **ห้ามใช้เป็นยอดเงิน**
+- record เก่าก่อนเฟส 2 ไม่มี `expiresAt` → TTL ไม่ลบ (ไฟล์เสียงถูก lifecycle ลบ แต่ record ยังค้าง)

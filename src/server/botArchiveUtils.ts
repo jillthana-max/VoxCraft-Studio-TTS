@@ -181,6 +181,11 @@ export function applyBotUsageToLedger(
   };
 }
 
+/** Firestore document for a bot record; `expiresAt` (a Date) drives the Firestore TTL policy. */
+export function toFirestoreBotRecord(record: BotHistoryRecord): Record<string, unknown> {
+  return { ...record, expiresAt: new Date(record.expiresAtMs) };
+}
+
 export function buildBotRecordTitle(text: string, voiceUsed: string): string {
   const clean = text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
   if (!clean) {

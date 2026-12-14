@@ -7,13 +7,29 @@
 - โดเมนที่ใช้ต้องอยู่ใน Firebase → Authentication → Settings → **Authorized domains** (`localhost` เพิ่มแล้ว; โดเมน run.app ต้องเพิ่มหลัง deploy)
 - client แนบ Firebase ID token ทุกคำขอผ่าน `authFetch`
 
-## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
-ผ่านได้ 2 ทาง:
-1. **Bot:** header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer` ตรงกับ `BOT_API_KEY` (≥ 16 ตัว, เทียบแบบ constant-time) — **ห้ามเข้า** route ของเจ้าของ (`/auth/me`, `/bot/history*`, `/bot/usage*`)
-2. **คน:** Firebase ID token ที่ `email_verified = true` และอีเมลอยู่ใน allowlist = `OWNER_EMAILS` + `ALLOWED_EMAILS`
-   - ทั้งสองค่าว่าง → **ไม่มีใครเข้าได้** (fail closed)
+## ระดับผู้ใช้ (role) — `src/server/authGuard.ts` `resolveRole()`
 
-ผลลัพธ์: ไม่มี token → 401 `AUTH_REQUIRED`; อีเมลไม่อยู่ในรายชื่อ → 403 `EMAIL_NOT_ALLOWED`
+| role | ใคร | ใช้ฟีเจอร์ที่เสียเงิน | หน้าเจ้าของ (bot history/usage) |
+|---|---|---|---|
+| `owner` | อีเมลใน `OWNER_EMAILS` | ฟรี | ✔ |
+| `trusted` | อีเมลใน `ALLOWED_EMAILS` | ฟรี | ✘ (403 `OWNER_ONLY`) |
+| `user` | Google account ที่ยืนยันอีเมลแล้ว — **เฉพาะเมื่อ `PUBLIC_SIGNUP=true`** | ✘ 402 `CREDITS_REQUIRED` (เฟส 3 จะใช้เครดิต) | ✘ |
+
+- `PUBLIC_SIGNUP` ค่าเริ่มต้น **ปิด** → คนนอกได้ 403 `EMAIL_NOT_ALLOWED` เหมือนเดิม
+- role ถูกเขียนเป็น custom claim `vcRole` ตอนเรียก `/api/auth/me` (`src/server/roleClaims.ts`); ถ้า claim เปลี่ยน แอปรีเฟรช token เอง (`claimsUpdated: true`) — กฎ Firestore/Storage ตรวจ claim นี้
+- ต้องให้ service account `voxcraft-runtime` มี `roles/firebaseauth.admin`
+
+## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
+1. **Bot:** header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer` = `BOT_API_KEY` → ทำงานในนาม owner (ช่วงเปลี่ยนผ่าน) — ห้ามเข้า `/auth/me`, `/bot/history*`, `/bot/usage*`
+2. **คน:** Firebase ID token ที่ `email_verified = true` → `resolveRole()`; ไม่ได้ role → 403; ทั้ง `OWNER_EMAILS` และ `ALLOWED_EMAILS` ว่าง → ไม่มีใครเข้าได้ (มีคำเตือนตอน start)
+
+ผลลัพธ์: ไม่มี token → 401 `AUTH_REQUIRED`; ไม่มีสิทธิ์ → 403 `EMAIL_NOT_ALLOWED` / `OWNER_ONLY`; role user ใช้ของเสียเงิน → 402 `CREDITS_REQUIRED`
+
+## กฎ Firestore / Storage (`firestore.rules`, `storage.rules`)
+- ไม่มีอีเมลในกฎ — ตรวจ `request.auth.uid == userId` + claim `vcRole` + email verified
+- `users/{uid}/recordings` client **สร้างไม่ได้** (เซิร์ฟเวอร์เขียน), แก้ได้แค่ `title`, ลบได้
+- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `voices`, `botArchive` เฉพาะเซิร์ฟเวอร์
+- deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
 ## Rate limit (ต่อผู้ใช้/ต่อ bot, หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
 
@@ -27,7 +43,9 @@
 ## ความทนทานของเซิร์ฟเวอร์
 - promise ที่ไม่มีใครดัก → log แล้วทำงานต่อ; exception ที่หลุด → log แล้ว exit (Cloud Run เปิดใหม่)
 - error ใน route → 500 `Internal server error` ไม่เปิดเผยรายละเอียด; JSON ผิดรูป → 400; body ใหญ่เกิน → 413
-- header ความปลอดภัยที่มีตอนนี้: `X-Content-Type-Options: nosniff`, `Referrer-Policy`, ปิด `X-Powered-By` (ยังไม่มี CSP/HSTS — backlog)
+- header ความปลอดภัย (`src/server/httpHardening.ts`): HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, CSP แบบ **report-only** (ยังไม่บังคับ — backlog), ปิด `X-Powered-By`
+- ขนาด body: 1MB ทุก route ยกเว้น `/api/tts/transcribe` และ `/api/voices/replicate` = 35MB
+- `trust proxy` เปิด → `req.ip` เป็น IP จริงของผู้ใช้บน Cloud Run (rate limit แยกคนได้ถูก)
 
 ## ความลับ
 `GEMINI_API_KEY`, `BOT_API_KEY`, `OWNER_EMAILS` อยู่ใน `.env` (ในเครื่อง, ไม่อยู่ใน git) และ Secret Manager (production) — ดู [configuration.md](configuration.md)

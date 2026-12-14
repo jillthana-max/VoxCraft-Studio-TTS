@@ -138,7 +138,17 @@ export interface SpeakRequestPayload {
     speed: number;
     pauseAfterMs: number;
   }>;
+  /** Ask the server to store this result in the caller's cloud history. */
+  saveToHistory?: {
+    id: string;
+    title: string;
+    voiceName: string;
+    secondaryVoiceName?: string;
+    autoDirected: boolean;
+  };
 }
+
+export type SaveToHistory = NonNullable<SpeakRequestPayload['saveToHistory']>;
 
 export interface SpeakResponsePayload {
   audioBase64: string;
@@ -147,6 +157,15 @@ export interface SpeakResponsePayload {
   fileSizeBytes: number;
   modelUsed: string;
   usage?: UsageCostSummary;
+  /** Present when the server stored the result in cloud history. */
+  cloud?: {
+    recordId: string;
+    storagePath: string;
+    audioUrl: string;
+    fileSizeBytes: number;
+    audioFormat: 'mp3';
+    expiresAtMs: number;
+  };
 }
 
 export interface DirectRequestPayload {

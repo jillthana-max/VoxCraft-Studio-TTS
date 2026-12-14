@@ -59,7 +59,6 @@ import {
   loadCloudStudioState,
   saveCloudCostLedger,
   saveCloudPreferences,
-  uploadAndSaveCloudRecording,
   upsertCloudCustomVoice,
   upsertCloudFavoriteVoice,
 } from './utils/cloudSync';
@@ -200,6 +199,19 @@ export default function App() {
         const resp = await authFetch('/api/auth/me');
         if (!active) return;
         if (resp.ok) {
+          // A new/changed vcRole claim only reaches Firestore/Storage rules after a token refresh
+          const me = (await resp.json().catch(() => ({}))) as {
+            claimsUpdated?: boolean;
+            refreshToken?: boolean;
+            claimSyncFailed?: boolean;
+          };
+          if (me.claimSyncFailed) {
+            console.error('[auth] The server could not set your access role; cloud history may not load.');
+          }
+          if (me.refreshToken || me.claimsUpdated) {
+            await user.getIdToken(true).catch(() => undefined);
+          }
+          if (!active) return;
           setAuthStatus('authorized');
           try {
             // Ensure /users/{uid} exists first (required by Firestore Master Gate rules)
@@ -734,33 +746,10 @@ export default function App() {
       defaultVoiceRef: record.voiceRef,
     }));
     try {
+      // Cloud copy (if any) was already written by the server during /api/tts/speak
       await saveHistoryRecord(record);
     } catch {
       // Non-fatal if browser blocks IndexedDB in private mode
-    }
-
-    // Upload MP3 to Firebase Storage & save metadata to Firestore in the background
-    if (authUser?.uid && record.audioBlob) {
-      uploadAndSaveCloudRecording(authUser.uid, record)
-        .then(async (cloudMeta) => {
-          const syncedRecord: HistoryRecord = {
-            ...record,
-            audioUrl: cloudMeta.audioUrl,
-            storagePath: cloudMeta.storagePath,
-            audioFormat: cloudMeta.audioFormat,
-            syncedToCloud: true,
-          };
-          setHistory((prev) => prev.map((r) => (r.id === record.id ? syncedRecord : r)));
-          setActiveTrack((curr) => (curr?.id === record.id ? syncedRecord : curr));
-          try {
-            await saveHistoryRecord(syncedRecord);
-          } catch {
-            // ignore IndexedDB update failure
-          }
-        })
-        .catch(() => {
-          // Recording remains safely cached in local IndexedDB even if cloud upload fails
-        });
     }
   };
 
@@ -1099,7 +1088,12 @@ export default function App() {
               }
             }}
             onDeleteCustomVoice={(id) => {
+              const target = customVoices.find((v) => v.id === id);
               setCustomVoices((prev) => prev.filter((v) => v.id !== id));
+              // spec §5.6: deleting removes the voice at Gemini too (server keeps the consent evidence)
+              if (target?.voiceRef && /^voice(key)?_/.test(target.voiceRef)) {
+                void authFetch(`/api/voices/${encodeURIComponent(target.voiceRef)}`, { method: 'DELETE' }).catch(() => {});
+              }
               if (authUser?.uid && cloudHydratedRef.current) {
                 void deleteCloudCustomVoice(authUser.uid, id).catch(() => {});
               }

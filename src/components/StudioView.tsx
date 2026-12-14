@@ -824,6 +824,18 @@ export function StudioView({
               pauseAfterMs: s.pauseAfterMs,
             }));
 
+      const fullPreview = preparedSegments.map((s) => s.text).join(' ');
+      const cleanTitle = fullPreview
+        .replace(/<[^>]+>|\|[^|]+\|/g, '')
+        .trim()
+        .slice(0, 44);
+      const recordId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const recordTitle = cleanTitle || (locale === 'th' ? 'ผลงานเสียงใหม่' : 'Untitled Recording');
+      const voiceName =
+        state.mode === 'dual'
+          ? `${activeVoiceObj?.name ?? state.voiceRef} + ${secondaryVoiceObj?.name ?? state.secondaryVoiceRef}`
+          : activeVoiceObj?.name ?? state.voiceRef;
+
       const resp = await authFetch('/api/tts/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -839,6 +851,14 @@ export function StudioView({
           globalSpeed: state.globalSpeed,
           globalStyle: state.globalStyle,
           segments: preparedSegments,
+          // the server stores the result in cloud history (browsers no longer upload)
+          saveToHistory: {
+            id: recordId,
+            title: recordTitle,
+            voiceName,
+            ...(state.mode === 'dual' && secondaryVoiceObj?.name ? { secondaryVoiceName: secondaryVoiceObj.name } : {}),
+            autoDirected: autoDirectedFlag,
+          },
         }),
       });
 
@@ -853,23 +873,15 @@ export function StudioView({
       }
 
       const audioBlob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
-      const fullPreview = preparedSegments.map((s) => s.text).join(' ');
-      const cleanTitle = fullPreview
-        .replace(/<[^>]+>|\|[^|]+\|/g, '')
-        .trim()
-        .slice(0, 44);
 
       const record: HistoryRecord = {
-        id: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: cleanTitle || (locale === 'th' ? 'ผลงานเสียงใหม่' : 'Untitled Recording'),
+        id: data.cloud?.recordId ?? recordId,
+        title: recordTitle,
         textPreview: fullPreview,
         mode: state.mode,
         model: state.model,
         language: state.language,
-        voiceName:
-          state.mode === 'dual'
-            ? `${activeVoiceObj?.name ?? state.voiceRef} + ${secondaryVoiceObj?.name ?? state.secondaryVoiceRef}`
-            : activeVoiceObj?.name ?? state.voiceRef,
+        voiceName,
         voiceRef: state.voiceRef,
         secondaryVoiceName: state.mode === 'dual' ? secondaryVoiceObj?.name : undefined,
         secondaryVoiceRef: state.mode === 'dual' ? state.secondaryVoiceRef : undefined,
@@ -881,6 +893,14 @@ export function StudioView({
         usage: data.usage ? { ...data.usage, action: 'generate' } : undefined,
         segments: state.segments,
         audioBlob,
+        ...(data.cloud
+          ? {
+              storagePath: data.cloud.storagePath,
+              audioUrl: data.cloud.audioUrl,
+              audioFormat: data.cloud.audioFormat,
+              syncedToCloud: true,
+            }
+          : {}),
       };
 
       onAudioGenerated(record);

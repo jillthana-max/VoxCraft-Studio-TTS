@@ -10,8 +10,10 @@ import {
   createSlidingWindowLimiter,
   extractBearerToken,
   extractBotApiKey,
-  isAuthorizedIdentity,
-  parseAllowedEmails,
+  parseEmailList,
+  parsePublicSignup,
+  resolveRole,
+  type StudioRole,
   verifyBotApiKey,
 } from './src/server/authGuard.ts';
 import {
@@ -24,6 +26,7 @@ import {
   deleteBotRecord,
   findCachedBotDirect,
   findReusableBotSpeech,
+  getAdminServices,
   getBotUsageLedger,
   saveBotDirect,
   getBotArchiveSnapshot,
@@ -35,9 +38,27 @@ import {
 } from './src/server/botArchiveStore.ts';
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
-import { expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
+import { asyncRoute, expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits } from './src/server/botGuard.ts';
+import { syncRoleClaim } from './src/server/roleClaims.ts';
+import {
+  checkVoiceAccess,
+  collectVoiceRefs,
+  finalizeVoiceCreation,
+  voiceLimitFor,
+  VoiceNotAllowedError,
+} from './src/server/voiceOwnership.ts';
+import {
+  claimVoiceIfUnregistered,
+  getVoice,
+  listVoicesOwnedBy,
+  markVoiceDeleted,
+  registerVoice,
+} from './src/server/voiceRegistry.ts';
+import { saveUserRecording } from './src/server/historyStore.ts';
+import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
+import { authorizeApiRequest, classifyApiPath, needsTokenRefresh } from './src/server/apiAccess.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -64,7 +85,12 @@ import {
   normalizeGender,
   normalizePitch,
 } from './src/shared/voiceFilter.ts';
-import type { DirectRequestPayload, SpeakRequestPayload, VoiceEntry } from './src/shared/types.ts';
+import type {
+  DirectRequestPayload,
+  SpeakRequestPayload,
+  SpeakResponsePayload,
+  VoiceEntry,
+} from './src/shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -320,14 +346,19 @@ async function synthesizeDualCall(data: SpeakRequestPayload): Promise<Synthesize
 
 async function startServer() {
   installProcessGuards(process, console.error);
+  if (parseEmailList(process.env.OWNER_EMAILS).size === 0 && parseEmailList(process.env.ALLOWED_EMAILS).size === 0) {
+    console.warn('[auth] OWNER_EMAILS and ALLOWED_EMAILS are both empty — nobody can sign in.');
+  }
   const app = express();
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
-  app.use(express.json({ limit: '35mb' }));
+  // Cloud Run sits behind one Google front end: trust it so req.ip is the real client
+  app.set('trust proxy', 1);
+  // "/API/Bot/History" must not reach "/api/bot/history" handlers (defense in depth; the gate also lowercases)
+  app.set('case sensitive routing', true);
+  app.use(securityHeaders);
+  const jsonSmall = express.json({ limit: bodyLimitFor('/') });
+  const jsonLarge = express.json({ limit: '35mb' });
+  app.use((req, res, next) => (bodyLimitFor(req.path) === '35mb' ? jsonLarge : jsonSmall)(req, res, next));
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
@@ -554,10 +585,70 @@ async function startServer() {
       });
   }
 
+  // Voice ownership: who is calling, and may they use these voices?
+  type Actor = { uid: string; role: StudioRole };
+  let botOwnerUidCache = '';
+  async function resolveBotOwnerUid(): Promise<string> {
+    if (botOwnerUidCache) return botOwnerUidCache;
+    // The FIRST address in OWNER_EMAILS is the primary owner: the bot acts as this account,
+    // and only this account claims legacy (unregistered) voices.
+    const firstOwner = [...parseEmailList(process.env.OWNER_EMAILS)][0];
+    if (!firstOwner) throw new Error('OWNER_EMAILS is empty: no owner account for BOT_API_KEY.');
+    botOwnerUidCache = (await getFirebaseAdminAuth().getUserByEmail(firstOwner)).uid; // throws → no fake uid
+    return botOwnerUidCache;
+  }
+  async function deleteGeminiVoice(voiceRef: string): Promise<Response> {
+    return fetch(`https://generativelanguage.googleapis.com/v1beta/voices/${voiceRef}`, {
+      method: 'DELETE',
+      headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY || '', 'User-Agent': USER_AGENT },
+    });
+  }
+  async function actorFrom(res: express.Response): Promise<Actor> {
+    const a = res.locals.authUser as { uid: string; actor: 'user' | 'bot'; role: StudioRole };
+    if (a.actor === 'bot') return { uid: await resolveBotOwnerUid(), role: 'owner' };
+    return { uid: a.uid, role: a.role };
+  }
+  async function assertVoicesAllowed(refs: string[], actor: Actor): Promise<void> {
+    const access = await checkVoiceAccess(refs, actor, getVoice);
+    if (!access.ok) throw new VoiceNotAllowedError(access.voiceRef);
+  }
+  function sendVoiceNotAllowed(res: express.Response, err: VoiceNotAllowedError) {
+    res.status(403).json({ code: 'VOICE_NOT_ALLOWED', voiceRef: err.voiceRef, error: err.message });
+  }
+  /** Voice cap (spec §5.11): false (and a 409 sent) when the account already has its maximum. */
+  async function hasVoiceSlot(res: express.Response, actor: Actor): Promise<boolean> {
+    const limit = voiceLimitFor(actor.role, process.env);
+    if ((await listVoicesOwnedBy(actor.uid)).length < limit) return true;
+    res.status(409).json({ code: 'VOICE_LIMIT', limit, error: `Voice limit reached (${limit}). Delete a voice first.` });
+    return false;
+  }
+  /** Keeps a server-side copy of the spoken consent as evidence (spec §5.6). Best effort. */
+  async function storeConsentAudio(uid: string, voiceRef: string, base64: string, mimeType?: string): Promise<string> {
+    const bucket = getAdminServices()?.bucket;
+    if (!bucket || !/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return '';
+    const path = `consent/${uid}/${voiceRef}.audio`;
+    try {
+      await bucket.file(path).save(Buffer.from(base64, 'base64'), {
+        resumable: false,
+        contentType: typeof mimeType === 'string' && mimeType.startsWith('audio/') ? mimeType : 'audio/wav',
+      });
+      return path;
+    } catch (err) {
+      console.error('[voices] Could not store consent audio:', err instanceof Error ? err.message : err);
+      return '';
+    }
+  }
+
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
   const botService = createBotService({
     limits: parseBotLimits(process.env),
-    synthesize: (input) => synthesizeForBot(input),
+    synthesize: async (input) => {
+      // prebuilt voices need no owner lookup (keeps the bot working without Google credentials)
+      if (isCustomVoiceId(input.voice)) {
+        await assertVoicesAllowed([input.voice], { uid: await resolveBotOwnerUid(), role: 'owner' });
+      }
+      return synthesizeForBot(input);
+    },
     direct: (input) => runAutoDirect(input),
     findReusableSpeech: findReusableBotSpeech,
     archiveSpeech: async ({ hash, input, speech, source }) => {
@@ -601,21 +692,15 @@ async function startServer() {
       return;
     }
 
-    const isOwnerOnlyRoute =
-      req.path === '/auth/me' ||
-      req.path.startsWith('/bot/history') ||
-      req.path.startsWith('/bot/usage');
-
-    const isPaidEndpoint =
-      req.method === 'POST' &&
-      (req.path.startsWith('/tts/') ||
-        req.path === '/bot/speak' ||
-        req.path === '/voices/replicate' ||
-        req.path === '/voices/design');
+    // Case-insensitive classification (Express routing ignores case) — see apiAccess.ts
+    const route = classifyApiPath(req.path, req.method);
+    const isOwnerOnlyRoute = route.ownerOnly;
+    const isSessionRoute = route.session;
+    const isPaidEndpoint = route.paid;
 
     // Path A: Trusted Bot API Key authentication (for external bots / automation)
     const providedBotKey = extractBotApiKey(req.headers);
-    if (isOwnerOnlyRoute && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+    if ((isOwnerOnlyRoute || isSessionRoute) && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
       res.status(403).json({
         code: 'OWNER_AUTH_REQUIRED',
         error: 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.',
@@ -623,7 +708,7 @@ async function startServer() {
       return;
     }
 
-    if (!isOwnerOnlyRoute) {
+    if (!isOwnerOnlyRoute && !isSessionRoute) {
       if (verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
         const botKey = `bot:${req.ip || 'default'}`;
         const generalCheck = botGeneralLimiter.check(botKey);
@@ -646,7 +731,8 @@ async function startServer() {
             return;
           }
         }
-        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot' };
+        // Transitional (spec §5.11): BOT_API_KEY acts as the owner
+        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot', role: 'owner' };
         next();
         return;
       }
@@ -664,12 +750,28 @@ async function startServer() {
 
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      const allowedEmails = parseAllowedEmails(process.env.OWNER_EMAILS, process.env.ALLOWED_EMAILS);
-      if (!isAuthorizedIdentity(decoded, allowedEmails)) {
+      const role = resolveRole(
+        decoded,
+        parseEmailList(process.env.OWNER_EMAILS),
+        parseEmailList(process.env.ALLOWED_EMAILS),
+        parsePublicSignup(process.env.PUBLIC_SIGNUP),
+      );
+      if (!role) {
         res.status(403).json({
           code: 'EMAIL_NOT_ALLOWED',
           email: decoded.email || null,
           error: 'Access denied. This studio is restricted to authorized accounts only.',
+        });
+        return;
+      }
+      const access = authorizeApiRequest({ path: req.path, method: req.method, actor: 'user', role });
+      if (!access.ok) {
+        res.status(access.status).json({
+          code: access.code,
+          error:
+            access.code === 'CREDITS_REQUIRED'
+              ? 'Credits are required for this feature.'
+              : 'Only the studio owner can use this endpoint.',
         });
         return;
       }
@@ -701,6 +803,8 @@ async function startServer() {
         uid: decoded.uid,
         email: decoded.email || '',
         actor: 'user',
+        role,
+        tokenRole: (decoded as { vcRole?: unknown }).vcRole,
       };
       next();
     } catch {
@@ -712,17 +816,34 @@ async function startServer() {
   });
 
   // Verified session check endpoint
-  app.get('/api/auth/me', (_req, res) => {
-    const authUser = res.locals.authUser as { uid: string; email: string } | undefined;
+  app.get('/api/auth/me', asyncRoute(async (_req, res) => {
+    const authUser = res.locals.authUser as
+      | { uid: string; email: string; role: StudioRole; tokenRole?: unknown }
+      | undefined;
+    let claimsUpdated = false;
+    let claimSyncFailed = false;
+    if (authUser?.uid) {
+      try {
+        claimsUpdated = await syncRoleClaim(getFirebaseAdminAuth(), authUser.uid, authUser.role);
+      } catch (err) {
+        claimSyncFailed = true;
+        console.error('[auth] Could not sync vcRole claim:', err instanceof Error ? err.message : err);
+      }
+    }
     res.json({
       authorized: true,
       uid: authUser?.uid ?? '',
       email: authUser?.email ?? '',
+      role: authUser?.role ?? null,
+      claimsUpdated,
+      // true also for a second device whose cached token predates the claim
+      refreshToken: authUser ? needsTokenRefresh(claimsUpdated, authUser.tokenRole, authUser.role) : false,
+      claimSyncFailed,
     });
-  });
+  }));
 
   // 0. Simplified Bot REST API Endpoint (supports JSON base64 or raw MP3/WAV binary)
-  app.post('/api/bot/speak', async (req, res) => {
+  app.post('/api/bot/speak', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -766,15 +887,19 @@ async function startServer() {
         res.status(429).json({ code: err.code, error: err.message });
         return;
       }
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 0a. Owner-Only Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
-  app.get('/api/bot/history', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+  app.get('/api/bot/history', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -786,11 +911,11 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.get('/api/bot/history/:id/audio', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+  app.get('/api/bot/history/:id/audio', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -818,11 +943,11 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.delete('/api/bot/history/:id', async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+  app.delete('/api/bot/history/:id', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -838,11 +963,11 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.delete('/api/bot/history', async (_req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+  app.delete('/api/bot/history', asyncRoute(async (_req, res) => {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -853,11 +978,11 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  app.post('/api/bot/usage/reset', async (_req, res) => {
-    const authUser = res.locals.authUser as { actor?: string } | undefined;
-    if (authUser?.actor !== 'user') {
+  app.post('/api/bot/usage/reset', asyncRoute(async (_req, res) => {
+    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
+    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
       res.status(403).json({ error: 'Owner Google Sign-In required.' });
       return;
     }
@@ -868,7 +993,7 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 0b. Streamable HTTP MCP Server Endpoint for OpenBot & MCP-compatible AI agents
   app.get('/mcp', (_req, res) => {
@@ -885,7 +1010,7 @@ async function startServer() {
     res.status(204).end();
   });
 
-  app.post('/mcp', async (req, res) => {
+  app.post('/mcp', asyncRoute(async (req, res) => {
     const providedBotKey = extractBotApiKey(req.headers);
     if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
       res.status(401).json({
@@ -941,7 +1066,17 @@ async function startServer() {
         const { reused: _reused, ...directed } = await botService.direct(input, 'mcp');
         return directed;
       },
-      listCustomVoices: () => fetchProjectCustomVoices(),
+      listCustomVoices: async () => {
+        // the bot acts as the owner: its own registered voices plus legacy unregistered ones
+        const ownerUid = await resolveBotOwnerUid();
+        const voices = await fetchProjectCustomVoices();
+        const out = [];
+        for (const v of voices) {
+          const rec = await getVoice(v.voiceRef);
+          if (rec ? rec.ownerUid === ownerUid && !rec.deletedAtMs : true) out.push(v);
+        }
+        return out;
+      },
     });
 
     if (result.status === 202 || result.body === null) {
@@ -949,10 +1084,10 @@ async function startServer() {
       return;
     }
     res.status(result.status).json(result.body);
-  });
+  }));
 
   // 1. Speech Generation Endpoint
-  app.post('/api/tts/speak', async (req, res) => {
+  app.post('/api/tts/speak', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({
         error: 'GEMINI_API_KEY is not configured on the server.',
@@ -967,6 +1102,16 @@ async function startServer() {
     }
 
     const data = validated.data;
+
+    try {
+      await assertVoicesAllowed(collectVoiceRefs(data), await actorFrom(res));
+    } catch (err) {
+      if (err instanceof VoiceNotAllowedError) {
+        sendVoiceNotAllowed(res, err);
+        return;
+      }
+      throw err;
+    }
 
     try {
       let finalWav: Buffer;
@@ -1035,6 +1180,24 @@ async function startServer() {
         fallbackDurationSec: durationSec,
       });
 
+      // Server-written cloud history (spec §5.11): only for signed-in users who asked for it
+      let cloud: SpeakResponsePayload['cloud'] | null = null;
+      const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+      if (data.saveToHistory && authUser.actor === 'user') {
+        try {
+          cloud = await saveUserRecording({
+            uid: authUser.uid,
+            meta: data.saveToHistory,
+            payload: data,
+            wav: finalWav,
+            durationSec,
+            usage,
+          });
+        } catch (err) {
+          console.error('[history] Could not save recording:', err instanceof Error ? err.message : err);
+        }
+      }
+
       res.json({
         audioBase64: finalWav.toString('base64'),
         mimeType: 'audio/wav',
@@ -1042,15 +1205,16 @@ async function startServer() {
         fileSizeBytes: finalWav.length,
         modelUsed: data.model,
         usage,
+        ...(cloud ? { cloud } : {}),
       });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 2. Auto-Context Emotion & Ultra-Human Script Director
-  app.post('/api/tts/direct', async (req, res) => {
+  app.post('/api/tts/direct', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1167,10 +1331,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 3. Microphone Audio Transcription via gemini-3.5-transcribe (requires v1beta)
-  app.post('/api/tts/transcribe', async (req, res) => {
+  app.post('/api/tts/transcribe', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1225,10 +1389,15 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 4. Gemini Voices API (v1beta) — List project custom/cloned voices
-  app.get('/api/voices', async (_req, res) => {
+  app.get('/api/voices', asyncRoute(async (_req, res) => {
+    const actor = await actorFrom(res);
+    const primaryOwnerUid = actor.role === 'owner' ? await resolveBotOwnerUid().catch(() => '') : '';
+    const mine = new Set((await listVoicesOwnedBy(actor.uid)).map((v) => v.voiceRef));
+    const visible = async (ref: string) =>
+      mine.has(ref) || (actor.role === 'owner' && (await getVoice(ref)) === null);
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1273,15 +1442,74 @@ async function startServer() {
           };
         });
 
-      res.json({ voices: customVoices, rawCount: rawVoices.length });
+      const ownVoices = [];
+      for (const v of customVoices) {
+        if (!(await visible(v.voiceRef))) continue;
+        ownVoices.push(v);
+        // Legacy voices (cloned before the registry existed) become the PRIMARY owner's on first
+        // listing — create-only, so a registration that exists is never overwritten
+        if (actor.role === 'owner' && !mine.has(v.voiceRef) && actor.uid === primaryOwnerUid) {
+          await claimVoiceIfUnregistered({
+            voiceRef: v.voiceRef,
+            ownerUid: actor.uid,
+            kind: v.kind === 'designed' ? 'designed' : 'replicated',
+            displayName: String(v.name).slice(0, 160),
+            createdAtMs: Date.now(),
+          }).catch((err) => console.error('[voices] Could not register legacy voice:', err));
+        }
+      }
+      res.json({ voices: ownVoices, rawCount: ownVoices.length });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
+
+  // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
+  app.delete('/api/voices/:voiceRef', asyncRoute(async (req, res) => {
+    const voiceRef = String(req.params.voiceRef ?? '');
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !isCustomVoiceId(voiceRef)) {
+      res.status(400).json({ error: 'Invalid voice id.' });
+      return;
+    }
+    const actor = await actorFrom(res);
+    const rec = await getVoice(voiceRef);
+    const allowed = rec ? rec.ownerUid === actor.uid && !rec.deletedAtMs : actor.role === 'owner';
+    if (!allowed) {
+      sendVoiceNotAllowed(res, new VoiceNotAllowedError(voiceRef));
+      return;
+    }
+    try {
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/voices/${voiceRef}`, {
+        method: 'DELETE',
+        headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY || '', 'User-Agent': USER_AGENT },
+      });
+      if (!resp.ok && resp.status !== 404) {
+        const data = await resp.json().catch(() => ({}));
+        res.status(resp.status).json({ error: data?.error?.message || `Voice delete failed (HTTP ${resp.status})` });
+        return;
+      }
+      if (rec) {
+        await markVoiceDeleted(voiceRef);
+      } else {
+        await registerVoice({
+          voiceRef,
+          ownerUid: actor.uid,
+          kind: 'replicated',
+          displayName: '',
+          createdAtMs: Date.now(),
+          deletedAtMs: Date.now(),
+        });
+      }
+      res.json({ deleted: true, voiceRef });
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  }));
 
   // 4b. Gemini Voices API (v1beta) — Server-side filtered 2,000+ prebuilt catalog
-  app.get('/api/voices/catalog', async (req, res) => {
+  app.get('/api/voices/catalog', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.json({
         voices: [],
@@ -1485,10 +1713,10 @@ async function startServer() {
         error: message,
       });
     }
-  });
+  }));
 
   // 5. Gemini Voices API (v1beta) — Replicate (Clone) a Voice with source_audio + consent_audio
-  app.post('/api/voices/replicate', async (req, res) => {
+  app.post('/api/voices/replicate', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1507,6 +1735,9 @@ async function startServer() {
       });
       return;
     }
+
+    const actor = await actorFrom(res);
+    if (!(await hasVoiceSlot(res, actor))) return;
 
     try {
       const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
@@ -1557,21 +1788,31 @@ async function startServer() {
           data.name ??
           '',
       ).replace(/^voices\//, '');
-      res.json({
-        voiceRef,
-        displayName: String(
-          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
-        ),
-        kind: 'replicated',
-      });
+      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+      const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+      await finalizeVoiceCreation(
+        () =>
+          registerVoice({
+            voiceRef,
+            ownerUid: actor.uid,
+            kind: 'replicated',
+            displayName: finalName.slice(0, 160),
+            createdAtMs: Date.now(),
+            ...(consentStoragePath ? { consentStoragePath } : {}),
+          }),
+        async () => {
+          await deleteGeminiVoice(voiceRef);
+        },
+      );
+      res.json({ voiceRef, displayName: finalName, kind: 'replicated' });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // 6. Gemini Voices API (v1beta) — Prompted Voice Design
-  app.post('/api/voices/design', async (req, res) => {
+  app.post('/api/voices/design', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -1582,6 +1823,9 @@ async function startServer() {
       res.status(400).json({ error: 'Both voice name and voice description prompt are required.' });
       return;
     }
+
+    const actor = await actorFrom(res);
+    if (!(await hasVoiceSlot(res, actor))) return;
 
     try {
       const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
@@ -1622,18 +1866,26 @@ async function startServer() {
           data.name ??
           '',
       ).replace(/^voices\//, '');
-      res.json({
-        voiceRef,
-        displayName: String(
-          data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim(),
-        ),
-        kind: 'designed',
-      });
+      const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+      await finalizeVoiceCreation(
+        () =>
+          registerVoice({
+            voiceRef,
+            ownerUid: actor.uid,
+            kind: 'designed',
+            displayName: finalName.slice(0, 160),
+            createdAtMs: Date.now(),
+          }),
+        async () => {
+          await deleteGeminiVoice(voiceRef);
+        },
+      );
+      res.json({ voiceRef, displayName: finalName, kind: 'designed' });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
   // Mount Vite middleware in dev or serve built assets in production
   if (process.env.NODE_ENV !== 'production') {
@@ -1660,4 +1912,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[startup]', err);
+  process.exit(1);
+});

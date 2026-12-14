@@ -8,7 +8,9 @@
 |---|---|---|---|---|
 | `GEMINI_API_KEY` | ✔ | `.env` | Secret `gemini-api-key` | key ของ Gemini API |
 | `OWNER_EMAILS` | ✔ | `.env` | Secret `owner-emails` | อีเมลเจ้าของ คั่นด้วย `,` — ว่าง = ไม่มีใครเข้าได้ |
-| `ALLOWED_EMAILS` | | `.env` | — | อีเมลเพิ่มเติมที่ให้เข้า |
+| `ALLOWED_EMAILS` | | `.env` | — | อีเมล role `trusted` (ใช้ฟรี ไม่เข้าหน้าเจ้าของ) |
+| `PUBLIC_SIGNUP` | | `.env` | env ของ Cloud Run | `true` = ใครก็สมัครได้เป็น role `user` (ค่าเริ่มต้นปิด — เปิดเมื่อมีระบบเครดิต) |
+| `VOICE_LIMIT_PER_USER` | | `.env` | env ของ Cloud Run | จำนวนเสียงโคลน/ออกแบบต่อบัญชี (ค่าเริ่มต้น 5; owner ไม่จำกัด) |
 | `BOT_API_KEY` | | `.env` | Secret `bot-api-key` | key ของ bot ≥ 16 ตัว; ว่าง = ปิด bot |
 | `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของ bot (ค่าเริ่มต้น 300 / 300) |
 | `BOT_LIMIT_DAILY_THB` / `BOT_LIMIT_MONTHLY_THB` | | `.env` | env ของ Cloud Run | เพดานค่าใช้จ่าย bot ต่อวัน/เดือน (ค่าเริ่มต้น ฿100 / ฿1,500) |

@@ -182,6 +182,21 @@ export function validateSpeakRequest(
             ? Math.max(0, Math.min(3000, Math.round(s.pauseAfterMs)))
             : 0,
       })),
+      ...(cleanSaveToHistory(payload.saveToHistory) ? { saveToHistory: cleanSaveToHistory(payload.saveToHistory) } : {}),
     },
+  };
+}
+
+function cleanSaveToHistory(raw: unknown): SpeakRequestPayload['saveToHistory'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const id = String(r.id ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!id) return undefined;
+  return {
+    id,
+    title: String(r.title ?? '').slice(0, 160),
+    voiceName: String(r.voiceName ?? '').slice(0, 160),
+    ...(typeof r.secondaryVoiceName === 'string' ? { secondaryVoiceName: r.secondaryVoiceName.slice(0, 160) } : {}),
+    autoDirected: r.autoDirected === true,
   };
 }

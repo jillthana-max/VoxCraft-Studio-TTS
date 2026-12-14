@@ -64,7 +64,8 @@ ensure_sa "$RUNTIME_SA_NAME" "VoxCraft Cloud Run runtime"
 ensure_sa "$DEPLOY_SA_NAME" "VoxCraft GitHub deployer"
 ensure_sa "$BUILD_SA_NAME" "VoxCraft Cloud Build builder"
 
-for role in roles/datastore.user roles/storage.objectAdmin roles/secretmanager.secretAccessor; do
+# firebaseauth.admin: the server sets the vcRole custom claim (Phase 2 roles)
+for role in roles/datastore.user roles/storage.objectAdmin roles/secretmanager.secretAccessor roles/firebaseauth.admin; do
   grant_project_role "$RUNTIME_SA" "$role"
 done
 # Deployer: no project-wide Storage rights (user audio lives in the Firebase bucket).
