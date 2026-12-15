@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BotLimitError, createBotService, type BotServiceDeps, type GeneratedSpeech } from './botService.ts';
 import { createEmptyBotUsageLedger, type BotUsageLedger } from './botArchiveUtils.ts';
-import { parseBotLimits } from './botGuard.ts';
+import { buildDirectFingerprint, parseBotLimits } from './botGuard.ts';
 import { botSpeakBillableChars, type BotSpeakInput } from './botMcp.ts';
 import { naturalizeBillableChars } from './naturalVoice.ts';
 import { createMemoryCreditStore } from './creditStore.ts';
@@ -19,6 +19,7 @@ const input: BotSpeakInput = {
   speed: 1,
   model: 'gemini-3.8-flash-tts',
   ultraHuman: true,
+  naturalVoice: false,
   format: 'mp3',
   responseType: 'json',
   forceNew: false,
@@ -233,4 +234,265 @@ test('billing via botService matches web app: paying user charged for direct (7/
   assert.ok(Math.abs(stats[0].paidCostThb - 0.06) < 1e-9);
   assert.ok(Math.abs(stats[0].costThb - 0.12) < 1e-9);
   assert.equal(stats[0].chargedCredits, 62);
+});
+
+test('naturalVoice default (true) directs script, bills director + final speech (with pauses), and caches both', async () => {
+  const store = createMemoryCreditStore();
+  await store.adjust('u_pay', 500, 'seed', 'admin');
+  const payingKey: BillingActor = { uid: 'u_pay', role: 'user', actor: 'personal_key' };
+
+  const synthTexts: string[] = [];
+  const { deps, calls } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const service = createBotService({
+    ...deps,
+    direct: async (req, payer) => {
+      calls.direct += 1;
+      const units = naturalizeBillableChars(req.segments);
+      const credits = payer && !isFreeRole(payer) ? quoteDirect(DEFAULT_PRICING, units) : 0;
+      const billed = await withCharge(
+        { store },
+        payer ?? payingKey,
+        { credits, feature: 'direct', model: 'gemini-4-hydrogen', units },
+        async () => {
+          const out = req.segments.map((s) => `<breath> ${s} [พัก 1 วิ]`);
+          return { text: out.join('\n'), segments: out, unchanged: 0, usage: { ...usage, action: 'direct' as const } };
+        },
+      );
+      return billed.result;
+    },
+    synthesize: async (i, payer) => {
+      synthTexts.push(i.text);
+      const units = botSpeakBillableChars(i);
+      const credits = payer && !isFreeRole(payer) ? quoteSpeak(DEFAULT_PRICING, i.model, units) : 0;
+      const billed = await withCharge(
+        { store },
+        payer ?? payingKey,
+        { credits, feature: 'speak', model: i.model, units },
+        () => rawSynth(i),
+      );
+      return billed.result;
+    },
+  });
+
+  // 100-char plain text -> director bills 100 chars (min 10 credits since 7 < minCharge 10),
+  // directed text = "<breath> " (9) + 100 + " [พัก 1 วิ]" (1 + 10 pause chars) = 120 chars -> speak bills 48 credits.
+  const plain100 = 'ก'.repeat(100);
+  const first = await service.speak({ ...input, text: plain100, naturalVoice: true }, 'mcp', {
+    scopeUid: 'u_pay',
+    payer: payingKey,
+  });
+  assert.equal(calls.direct, 1);
+  assert.equal(calls.synth, 1);
+  assert.deepEqual(first.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  assert.equal(synthTexts[0], `<breath> ${plain100} [พัก 1 วิ]`);
+  const expectedDirectCredits = quoteDirect(DEFAULT_PRICING, 100);
+  const expectedSpeakCredits = quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', botSpeakBillableChars({ text: synthTexts[0], style: '' }));
+  assert.equal(await store.getBalance('u_pay'), 500 - expectedDirectCredits - expectedSpeakCredits);
+
+  // Repeating the same request hits both direct cache and speech cache -> 0 extra calls, 0 extra charge
+  const second = await service.speak({ ...input, text: plain100, naturalVoice: true }, 'mcp', {
+    scopeUid: 'u_pay',
+    payer: payingKey,
+  });
+  assert.equal(calls.direct, 1);
+  assert.equal(calls.synth, 1);
+  assert.equal(second.reused, true);
+  assert.deepEqual(second.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  assert.equal(await store.getBalance('u_pay'), 500 - expectedDirectCredits - expectedSpeakCredits);
+});
+
+test('naturalVoice skips director when already tagged or disabled', async () => {
+  const { deps, calls } = fakeDeps();
+  const service = createBotService(deps);
+
+  const vocalTagged = await service.speak({ ...input, text: '<breath> สวัสดีครับ', naturalVoice: true }, 'mcp');
+  assert.equal(calls.direct, 0);
+  assert.deepEqual(vocalTagged.naturalVoice, {
+    applied: false,
+    skippedReason: 'already_tagged',
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+  });
+
+  const pauseTagged = await service.speak({ ...input, text: 'สวัสดีครับ [พัก 0.5 วิ]', naturalVoice: true }, 'mcp');
+  assert.equal(calls.direct, 0);
+  assert.deepEqual(pauseTagged.naturalVoice, {
+    applied: false,
+    skippedReason: 'already_tagged',
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+  });
+
+  const disabled = await service.speak({ ...input, text: 'ข้อความธรรมดา', naturalVoice: false }, 'mcp');
+  assert.equal(calls.direct, 0);
+  assert.deepEqual(disabled.naturalVoice, {
+    applied: false,
+    skippedReason: 'disabled',
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+  });
+});
+
+test('naturalVoice falls back to original text and refunds director charge when director fails', async () => {
+  const store = createMemoryCreditStore();
+  await store.adjust('u_fail', 500, 'seed', 'admin');
+  const payingKey: BillingActor = { uid: 'u_fail', role: 'user', actor: 'personal_key' };
+
+  const synthTexts: string[] = [];
+  const { deps, calls } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const service = createBotService({
+    ...deps,
+    direct: async (req, payer) => {
+      calls.direct += 1;
+      const units = naturalizeBillableChars(req.segments);
+      const credits = quoteDirect(DEFAULT_PRICING, units);
+      const billed = await withCharge(
+        { store },
+        payer ?? payingKey,
+        { credits, feature: 'direct', model: 'gemini-4-hydrogen', units },
+        async () => {
+          throw new Error('Gemini 500 boom');
+        },
+      );
+      return billed.result;
+    },
+    synthesize: async (i, payer) => {
+      synthTexts.push(i.text);
+      const units = botSpeakBillableChars(i);
+      const credits = quoteSpeak(DEFAULT_PRICING, i.model, units);
+      const billed = await withCharge(
+        { store },
+        payer ?? payingKey,
+        { credits, feature: 'speak', model: i.model, units },
+        () => rawSynth(i),
+      );
+      return billed.result;
+    },
+  });
+
+  const plainText = 'ก'.repeat(100);
+  const res = await service.speak({ ...input, text: plainText, naturalVoice: true }, 'mcp', {
+    scopeUid: 'u_fail',
+    payer: payingKey,
+  });
+  assert.equal(calls.direct, 1);
+  assert.equal(calls.synth, 1);
+  assert.equal(synthTexts[0], plainText);
+  assert.deepEqual(res.naturalVoice, {
+    applied: false,
+    skippedReason: 'failed',
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+  });
+  // Only speak was charged; director charge was refunded
+  const expectedSpeakCredits = quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', 100);
+  assert.equal(await store.getBalance('u_fail'), 500 - expectedSpeakCredits);
+});
+
+test('naturalVoice directs each segment separately when input came as segments, and reports unchanged when untouched', async () => {
+  const seenDirectSegments: string[][] = [];
+  const synthTexts: string[] = [];
+  const { deps } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const service = createBotService({
+    ...deps,
+    direct: async (req) => {
+      seenDirectSegments.push(req.segments);
+      if (req.segments[0] === 'ไม่เปลี่ยน') {
+        return { text: req.segments.join('\n'), segments: req.segments, unchanged: req.segments.length, usage };
+      }
+      const out = req.segments.map((s) => `<breath> ${s}`);
+      return { text: out.join('\n'), segments: out, unchanged: 0, usage };
+    },
+    synthesize: async (i) => {
+      synthTexts.push(i.text);
+      return rawSynth(i);
+    },
+  });
+
+  const segRes = await service.speak(
+    { ...input, text: 'ท่อนหนึ่ง\nท่อนสอง', segments: ['ท่อนหนึ่ง', 'ท่อนสอง'], naturalVoice: true },
+    'mcp',
+  );
+  assert.deepEqual(seenDirectSegments[0], ['ท่อนหนึ่ง', 'ท่อนสอง']);
+  assert.equal(synthTexts[0], '<breath> ท่อนหนึ่ง\n<breath> ท่อนสอง');
+  assert.deepEqual(segRes.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+
+  const unchangedRes = await service.speak({ ...input, text: 'ไม่เปลี่ยน', naturalVoice: true }, 'mcp');
+  assert.deepEqual(unchangedRes.naturalVoice, {
+    applied: false,
+    skippedReason: 'unchanged',
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+  });
+});
+
+test('naturalVoiceTags strips disallowed tags on pre-tagged scripts, keeps pauses, and separates director cache fingerprints', async () => {
+  const synthTexts: string[] = [];
+  const { deps, calls } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const service = createBotService({
+    ...deps,
+    direct: async (req) => {
+      calls.direct += 1;
+      const prefix = req.naturalVoiceTags && req.naturalVoiceTags.length === 0 ? '' : '<breath> ';
+      const out = req.segments.map((s) => `${prefix}${s} [พัก 0.5 วิ]`);
+      return { text: out.join('\n'), segments: out, unchanged: 0, usage };
+    },
+    synthesize: async (i) => {
+      synthTexts.push(i.text);
+      return rawSynth(i);
+    },
+  });
+
+  // 1. Pre-tagged script with disallowed <laugh> -> stripped before synthesis, <breath> and [พัก 0.5 วิ] kept
+  const preTagged = await service.speak(
+    {
+      ...input,
+      text: '<breath> สวัสดี <laugh> ครับ [พัก 0.5 วิ]',
+      naturalVoice: true,
+      naturalVoiceTags: ['breath', 'sigh'],
+    },
+    'mcp',
+  );
+  assert.equal(calls.direct, 0);
+  assert.equal(synthTexts[0], '<breath> สวัสดี ครับ [พัก 0.5 วิ]');
+  assert.deepEqual(preTagged.naturalVoice, {
+    applied: false,
+    skippedReason: 'already_tagged',
+    tags: ['breath', 'sigh'],
+  });
+
+  // 2. Empty naturalVoiceTags on pre-tagged script -> all vocal tags stripped, pauses kept
+  await service.speak(
+    {
+      ...input,
+      text: '<breath> ทดสอบ <sigh> [พัก 0.5 วิ]',
+      naturalVoice: true,
+      naturalVoiceTags: [],
+    },
+    'mcp',
+  );
+  assert.equal(synthTexts[1], 'ทดสอบ [พัก 0.5 วิ]');
+
+  // 2b. Backchannel markers |mhm| / |yeah| are never stripped (default or subset)
+  await service.speak(
+    {
+      ...input,
+      text: '|mhm| สวัสดี <laugh> |yeah|',
+      naturalVoice: true,
+      naturalVoiceTags: ['breath'],
+    },
+    'mcp',
+  );
+  assert.equal(synthTexts[2], '|mhm| สวัสดี |yeah|');
+
+  // 3. Different tag sets produce different director cache fingerprints and do not share cached results
+  const fpAll = buildDirectFingerprint({ segments: ['บทเดียวกัน'], language: 'th', naturalVoiceTags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  const fpSubset = buildDirectFingerprint({ segments: ['บทเดียวกัน'], language: 'th', naturalVoiceTags: ['breath', 'sigh'] });
+  const fpEmpty = buildDirectFingerprint({ segments: ['บทเดียวกัน'], language: 'th', naturalVoiceTags: [] });
+  assert.notEqual(fpAll, fpSubset);
+  assert.notEqual(fpSubset, fpEmpty);
+  assert.notEqual(fpAll, fpEmpty);
+
+  await service.speak({ ...input, text: 'บทเดียวกัน', naturalVoice: true, naturalVoiceTags: ['breath', 'sigh'] }, 'mcp');
+  await service.speak({ ...input, text: 'บทเดียวกัน', naturalVoice: true, naturalVoiceTags: [] }, 'mcp');
+  assert.equal(calls.direct, 2);
 });

@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   botSpeakBillableChars,
   handleMcpJsonRpc,
   MCP_TOOLS,
+  mcpHistoryScope,
   validateBotDirectPayload,
   validateBotSpeakPayload,
 } from './botMcp.ts';
@@ -40,6 +44,8 @@ test('MCP Streamable HTTP handles initialize, notifications/initialized (202), a
       throw new Error('not called');
     },
     listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
   };
 
   const init = await handleMcpJsonRpc(
@@ -69,11 +75,32 @@ test('MCP Streamable HTTP handles initialize, notifications/initialized (202), a
   );
   assert.equal(list.status, 200);
   const listBody = list.body as { result: { tools: typeof MCP_TOOLS } };
-  assert.equal(listBody.result.tools.length, 3);
+  assert.equal(listBody.result.tools.length, 5);
   assert.deepEqual(
     listBody.result.tools.map((t) => t.name),
-    ['generate_speech', 'auto_direct_script', 'list_voices'],
+    ['generate_speech', 'auto_direct_script', 'list_voices', 'list_recent_speech', 'get_speech'],
   );
+  const genTool = listBody.result.tools.find((t) => t.name === 'generate_speech');
+  assert.ok(genTool);
+  assert.match(genTool.description, /archiveId/);
+  assert.match(genTool.description, /get_speech/);
+  assert.match(genTool.description, /naturalVoice=false/);
+  assert.match(genTool.description, /naturalVoiceTags/);
+  const genProps = genTool.inputSchema.properties as Record<
+    string,
+    { type: string; items?: { type: string; enum?: readonly string[] } }
+  >;
+  assert.equal(genProps.naturalVoice?.type, 'boolean');
+  assert.equal(genProps.naturalVoiceTags?.type, 'array');
+  assert.deepEqual(genProps.naturalVoiceTags?.items?.enum, ['breath', 'sigh', 'laugh', 'gasp']);
+  const directTool = listBody.result.tools.find((t) => t.name === 'auto_direct_script');
+  assert.ok(directTool);
+  assert.match(directTool.description, /generate_speech/);
+  const directProps = directTool.inputSchema.properties as Record<
+    string,
+    { type: string; items?: { type: string; enum?: readonly string[] } }
+  >;
+  assert.deepEqual(directProps.naturalVoiceTags?.items?.enum, ['breath', 'sigh', 'laugh', 'gasp']);
 });
 
 test('MCP tools/call executes list_voices and generate_speech cleanly', async () => {
@@ -113,6 +140,8 @@ test('MCP tools/call executes list_voices and generate_speech cleanly', async ()
     listCustomVoices: async () => [
       { voiceRef: 'voice_myclone', name: 'Jill Clone', kind: 'replicated', description: 'Owner' },
     ],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
   };
 
   const voicesRes = await handleMcpJsonRpc(
@@ -163,6 +192,53 @@ test('validateBotSpeakPayload reads forceNew (default false)', () => {
   assert.equal(forced.ok && forced.data.forceNew, true);
 });
 
+test('validateBotSpeakPayload defaults naturalVoice to true, honors false, and preserves segments', () => {
+  const def = validateBotSpeakPayload({ text: 'สวัสดีครับ' });
+  assert.equal(def.ok, true);
+  if (def.ok) {
+    assert.equal(def.data.naturalVoice, true);
+    assert.equal(def.data.segments, undefined);
+  }
+
+  const off = validateBotSpeakPayload({ text: 'สวัสดีครับ', naturalVoice: false });
+  assert.equal(off.ok, true);
+  if (off.ok) assert.equal(off.data.naturalVoice, false);
+
+  const segs = validateBotSpeakPayload({ segments: ['ท่อนหนึ่ง', 'ท่อนสอง'] });
+  assert.equal(segs.ok, true);
+  if (segs.ok) {
+    assert.equal(segs.data.naturalVoice, true);
+    assert.deepEqual(segs.data.segments, ['ท่อนหนึ่ง', 'ท่อนสอง']);
+    assert.equal(segs.data.text, 'ท่อนหนึ่ง\nท่อนสอง');
+  }
+});
+
+test('validateBotSpeakPayload and validateBotDirectPayload validate naturalVoiceTags (default all 4, empty ok, dupes ok, unknown rejected)', () => {
+  const defSpeak = validateBotSpeakPayload({ text: 'สวัสดี' });
+  assert.equal(defSpeak.ok, true);
+  if (defSpeak.ok) assert.deepEqual(defSpeak.data.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+
+  const subsetSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['sigh', 'breath', 'breath'] });
+  assert.equal(subsetSpeak.ok, true);
+  if (subsetSpeak.ok) assert.deepEqual(subsetSpeak.data.naturalVoiceTags, ['breath', 'sigh']);
+
+  const emptySpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: [] });
+  assert.equal(emptySpeak.ok, true);
+  if (emptySpeak.ok) assert.deepEqual(emptySpeak.data.naturalVoiceTags, []);
+
+  const badSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['breath', 'scream'] });
+  assert.equal(badSpeak.ok, false);
+  if (!badSpeak.ok) assert.match(badSpeak.error, /breath.*sigh.*laugh.*gasp/i);
+
+  const badDirect = validateBotDirectPayload({ text: 'สวัสดี', naturalVoiceTags: ['whisper'] });
+  assert.equal(badDirect.ok, false);
+  if (!badDirect.ok) assert.match(badDirect.error, /breath.*sigh.*laugh.*gasp/i);
+
+  const okDirect = validateBotDirectPayload({ text: 'สวัสดี', naturalVoiceTags: ['breath'] });
+  assert.equal(okDirect.ok, true);
+  if (okDirect.ok) assert.deepEqual(okDirect.data.naturalVoiceTags, ['breath']);
+});
+
 test('MCP generate_speech reports reused and auto_direct_script forwards forceNew', async () => {
   let directForceNew: boolean | undefined;
   const usage = { model: 'm', action: 'generate' as const, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0, estimatedCostThb: 0, timestamp: 1 };
@@ -176,6 +252,8 @@ test('MCP generate_speech reports reused and auto_direct_script forwards forceNe
       return { text: input.segments.join('\n'), segments: input.segments, unchanged: 0, usage, reused: false };
     },
     listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
   };
   const speak = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'generate_speech', arguments: { text: 'x' } } },
@@ -316,6 +394,8 @@ test('MCP auto_direct_script returns natural-voice output that feeds directly in
       reused: false,
     }),
     listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
   };
 
   const directRes = await handleMcpJsonRpc(
@@ -360,4 +440,401 @@ test('MCP tool schemas avoid oneOf/anyOf/allOf/$ref (some LLM providers reject t
   for (const keyword of ['oneOf', 'anyOf', 'allOf', '$ref']) {
     assert.equal(text.includes(`"${keyword}"`), false, `${keyword} must not appear in MCP tool schemas`);
   }
+});
+
+test('MCP generate_speech includes archiveId, downloadPath, and recovery hint (and omits them when archiveId is empty)', async () => {
+  const usage = {
+    model: 'gemini-3.8-flash-tts',
+    action: 'generate' as const,
+    inputTokens: 10,
+    outputTokens: 20,
+    estimatedCostUsd: 0.001,
+    estimatedCostThb: 0.035,
+    timestamp: 1700000000000,
+  };
+  let nextArchiveId = 'bot_1700000000000_abcd1234';
+  const handlers = {
+    generateSpeech: async () => ({
+      archiveId: nextArchiveId,
+      audioBase64: 'SUQzAwAAAA==',
+      mimeType: 'audio/mpeg',
+      format: 'mp3' as const,
+      durationSec: 3.25,
+      fileSizeBytes: 5120,
+      modelUsed: 'gemini-3.8-flash-tts',
+      voiceUsed: 'Kore',
+      usage,
+      reused: false,
+      naturalVoice: { applied: true },
+    }),
+    autoDirectScript: async () => {
+      throw new Error('not called');
+    },
+    listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
+  };
+
+  const withId = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'tools/call',
+      params: { name: 'generate_speech', arguments: { text: 'สวัสดี' } },
+    },
+    handlers,
+  );
+  const contentWithId = (
+    withId.body as {
+      result: { isError: boolean; content: Array<{ type: string; data?: string; mimeType?: string; text?: string }> };
+    }
+  ).result;
+  assert.equal(contentWithId.isError, false);
+  assert.equal(contentWithId.content[0].type, 'audio');
+  assert.equal(contentWithId.content[0].data, 'SUQzAwAAAA==');
+  const summaryWithId = JSON.parse(contentWithId.content[1].text as string) as Record<string, unknown>;
+  assert.equal(summaryWithId.archiveId, 'bot_1700000000000_abcd1234');
+  assert.equal(summaryWithId.downloadPath, '/api/bot/history/bot_1700000000000_abcd1234/audio?download=1');
+  assert.match(String(summaryWithId.hint ?? ''), /get_speech/i);
+  assert.deepEqual(summaryWithId.naturalVoice, { applied: true });
+
+  // When archiving failed (empty archiveId), omit archiveId and downloadPath
+  nextArchiveId = '';
+  const withoutId = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'generate_speech', arguments: { text: 'สวัสดี' } },
+    },
+    handlers,
+  );
+  const contentWithoutId = (
+    withoutId.body as { result: { isError: boolean; content: Array<{ type: string; text?: string }> } }
+  ).result;
+  assert.equal(contentWithoutId.isError, false);
+  const summaryWithoutId = JSON.parse(contentWithoutId.content[1].text as string) as Record<string, unknown>;
+  assert.equal('archiveId' in summaryWithoutId, false);
+  assert.equal('downloadPath' in summaryWithoutId, false);
+});
+
+test('MCP list_recent_speech clamps limit 1..20 (default 10) and truncates textPreview to 60 chars', async () => {
+  const seenLimits: number[] = [];
+  const longText = 'ก'.repeat(120);
+  const handlers = {
+    generateSpeech: async () => {
+      throw new Error('not called');
+    },
+    autoDirectScript: async () => {
+      throw new Error('not called');
+    },
+    listCustomVoices: async () => [],
+    listRecentSpeech: async (limit: number) => {
+      seenLimits.push(limit);
+      return [
+        {
+          archiveId: 'bot_1700000002000_bbbb2222',
+          createdAt: new Date(1700000002000).toISOString(),
+          durationSec: 4.5,
+          format: 'mp3' as const,
+          voiceUsed: 'Puck',
+          textPreview: longText,
+          sizeBytes: 8192,
+        },
+      ];
+    },
+    getSpeech: async () => null,
+  };
+
+  const defRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 30, method: 'tools/call', params: { name: 'list_recent_speech', arguments: {} } },
+    handlers,
+  );
+  const hiRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'list_recent_speech', arguments: { limit: 99 } } },
+    handlers,
+  );
+  const loRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 32, method: 'tools/call', params: { name: 'list_recent_speech', arguments: { limit: 0 } } },
+    handlers,
+  );
+  assert.deepEqual(seenLimits, [10, 20, 1]);
+  assert.equal((hiRes.body as { result: { isError: boolean } }).result.isError, false);
+  assert.equal((loRes.body as { result: { isError: boolean } }).result.isError, false);
+
+  const defResult = (defRes.body as { result: { isError: boolean; content: Array<{ type: string; text: string }> } }).result;
+  assert.equal(defResult.isError, false);
+  const parsed = JSON.parse(defResult.content[0].text) as {
+    count: number;
+    recordings: Array<{
+      archiveId: string;
+      createdAt: string;
+      durationSec: number;
+      format: string;
+      voiceUsed: string;
+      textPreview: string;
+      sizeBytes: number;
+    }>;
+  };
+  assert.equal(parsed.count, 1);
+  assert.equal(parsed.recordings[0].archiveId, 'bot_1700000002000_bbbb2222');
+  assert.equal(parsed.recordings[0].textPreview.length, 60);
+  assert.equal(parsed.recordings[0].sizeBytes, 8192);
+});
+
+test('MCP get_speech returns stored audio, rejects unsafe IDs, and returns not-found error on miss', async () => {
+  let getSpeechCalls = 0;
+  const handlers = {
+    generateSpeech: async () => {
+      throw new Error('generateSpeech must not be called by get_speech');
+    },
+    autoDirectScript: async () => {
+      throw new Error('not called');
+    },
+    listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async (archiveId: string) => {
+      getSpeechCalls += 1;
+      if (archiveId === 'bot_1700000003000_cccc3333') {
+        return {
+          archiveId,
+          audioBase64: 'UklGRg==',
+          mimeType: 'audio/wav',
+          format: 'wav' as const,
+          fileSizeBytes: 4,
+        };
+      }
+      return null;
+    },
+  };
+
+  // Unsafe id must be rejected before calling handler
+  const unsafe = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'get_speech', arguments: { archiveId: '../etc/passwd' } } },
+    handlers,
+  );
+  assert.equal((unsafe.body as { result: { isError: boolean } }).result.isError, true);
+  assert.equal(getSpeechCalls, 0);
+
+  // Unknown/expired id -> tool error "not found or expired"
+  const missing = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'get_speech', arguments: { archiveId: 'bot_1700000000000_deadbeef' } } },
+    handlers,
+  );
+  const missingResult = (missing.body as { result: { isError: boolean; content: Array<{ text: string }> } }).result;
+  assert.equal(missingResult.isError, true);
+  assert.match(missingResult.content[0].text, /not found or expired/i);
+  assert.equal(getSpeechCalls, 1);
+
+  // Valid hit -> audio block + text summary
+  const hit = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'get_speech', arguments: { archiveId: 'bot_1700000003000_cccc3333' } } },
+    handlers,
+  );
+  const hitResult = (
+    hit.body as {
+      result: { isError: boolean; content: Array<{ type: string; data?: string; mimeType?: string; text?: string }> };
+    }
+  ).result;
+  assert.equal(hitResult.isError, false);
+  assert.equal(hitResult.content[0].type, 'audio');
+  assert.equal(hitResult.content[0].data, 'UklGRg==');
+  assert.equal(hitResult.content[0].mimeType, 'audio/wav');
+  const summary = JSON.parse(hitResult.content[1].text as string) as Record<string, unknown>;
+  assert.equal(summary.archiveId, 'bot_1700000003000_cccc3333');
+  assert.equal(summary.downloadPath, '/api/bot/history/bot_1700000003000_cccc3333/audio?download=1');
+  assert.equal(summary.format, 'wav');
+  assert.equal(summary.fileSizeBytes, 4);
+});
+
+test('MCP list_recent_speech and get_speech enforce scope isolation between two keys/users', async () => {
+  // Isolate botArchiveStore to in-memory mode (no ADC / Firestore)
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voxcraft-mcp-scope-'));
+  delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  delete process.env.K_SERVICE;
+  process.env.APPDATA = emptyDir;
+  process.env.HOME = emptyDir;
+  process.env.USERPROFILE = emptyDir;
+  process.env.FIREBASE_PROJECT_ID = 'test-project';
+
+  const store = await import('./botArchiveStore.ts');
+  await store.clearAllBotRecords();
+
+  const usage = {
+    model: 'gemini-3.8-flash-tts',
+    action: 'generate' as const,
+    inputTokens: 5,
+    outputTokens: 10,
+    estimatedCostUsd: 0.0005,
+    estimatedCostThb: 0.02,
+    timestamp: Date.now(),
+  };
+
+  // Seed records for personal user A, personal user B, service key end user, and legacy (no ownerUid)
+  const recA = await store.recordBotSpeechArchive({
+    text: 'ข้อความของ user A ยาวๆ เพื่อทดสอบการตัดตัวอย่างที่หกสิบตัวอักษรพอดี 1234567890',
+    voiceUsed: 'Kore',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 2.1,
+    buffer: Buffer.from('audio-user-a'),
+    source: 'mcp',
+    usage,
+    ownerUid: 'uid-alice',
+  });
+  const recB = await store.recordBotSpeechArchive({
+    text: 'ข้อความของ user B',
+    voiceUsed: 'Puck',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'warm',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 1.5,
+    buffer: Buffer.from('audio-user-b'),
+    source: 'mcp',
+    usage,
+    ownerUid: 'uid-bob',
+  });
+  const recService = await store.recordBotSpeechArchive({
+    text: 'ข้อความของ LINE user',
+    voiceUsed: 'Zephyr',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'wav',
+    mimeType: 'audio/wav',
+    durationSec: 3.0,
+    buffer: Buffer.from('audio-line-u1'),
+    source: 'mcp',
+    usage,
+    ownerUid: 'obo_line_U123',
+  });
+  await store.recordBotSpeechArchive({
+    text: 'legacy record without ownerUid',
+    voiceUsed: 'Kore',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 1.0,
+    buffer: Buffer.from('audio-legacy'),
+    source: 'mcp',
+    usage,
+  });
+
+  function makeHandlersFor(identity: { actor: 'personal_key' | 'service_key'; uid: string; voiceUid?: string }) {
+    const scope = mcpHistoryScope(identity);
+    return {
+      generateSpeech: async () => {
+        throw new Error('not called');
+      },
+      autoDirectScript: async () => {
+        throw new Error('not called');
+      },
+      listCustomVoices: async () => [],
+      listRecentSpeech: async (limit: number) => {
+        const snap = await store.getBotArchiveSnapshot({
+          ownerUid: scope.ownerUid,
+          includeLegacy: scope.includeLegacy,
+        });
+        return snap.records.slice(0, limit).map((r) => ({
+          archiveId: r.id,
+          createdAt: new Date(r.createdAtMs).toISOString(),
+          durationSec: Number(r.durationSec.toFixed(2)),
+          format: r.format,
+          voiceUsed: r.voiceUsed,
+          textPreview: r.textPreview.slice(0, 60),
+          sizeBytes: r.fileSizeBytes,
+        }));
+      },
+      getSpeech: async (archiveId: string) => {
+        const audio = await store.getBotAudioBuffer(archiveId, scope);
+        if (!audio) return null;
+        return {
+          archiveId,
+          audioBase64: audio.buffer.toString('base64'),
+          mimeType: audio.mimeType,
+          format: audio.format,
+          fileSizeBytes: audio.buffer.length,
+        };
+      },
+    };
+  }
+
+  const aliceHandlers = makeHandlersFor({ actor: 'personal_key', uid: 'uid-alice' });
+  const bobHandlers = makeHandlersFor({ actor: 'personal_key', uid: 'uid-bob' });
+  const lineHandlers = makeHandlersFor({ actor: 'service_key', uid: 'uid-owner', voiceUid: 'obo_line_U123' });
+
+  // Alice sees only Alice's record (no Bob, no LINE, no legacy)
+  const aliceList = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name: 'list_recent_speech', arguments: {} } },
+    aliceHandlers,
+  );
+  const aliceParsed = JSON.parse(
+    (aliceList.body as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { recordings: Array<{ archiveId: string; textPreview: string }> };
+  assert.deepEqual(
+    aliceParsed.recordings.map((r) => r.archiveId),
+    [recA.id],
+  );
+  assert.ok(aliceParsed.recordings[0].textPreview.length <= 60);
+
+  // Bob sees only Bob's record
+  const bobList = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'list_recent_speech', arguments: {} } },
+    bobHandlers,
+  );
+  const bobParsed = JSON.parse(
+    (bobList.body as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { recordings: Array<{ archiveId: string }> };
+  assert.deepEqual(
+    bobParsed.recordings.map((r) => r.archiveId),
+    [recB.id],
+  );
+
+  // Service key sees only its on-behalf-of end user's record (never owner's or other users')
+  const lineList = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 52, method: 'tools/call', params: { name: 'list_recent_speech', arguments: {} } },
+    lineHandlers,
+  );
+  const lineParsed = JSON.parse(
+    (lineList.body as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { recordings: Array<{ archiveId: string }> };
+  assert.deepEqual(
+    lineParsed.recordings.map((r) => r.archiveId),
+    [recService.id],
+  );
+
+  // Cross-user get_speech: Bob trying to fetch Alice's recording -> "not found or expired" (no leak)
+  const bobSteal = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 53, method: 'tools/call', params: { name: 'get_speech', arguments: { archiveId: recA.id } } },
+    bobHandlers,
+  );
+  const bobStealResult = (bobSteal.body as { result: { isError: boolean; content: Array<{ text: string }> } }).result;
+  assert.equal(bobStealResult.isError, true);
+  assert.match(bobStealResult.content[0].text, /not found or expired/i);
+  assert.doesNotMatch(bobStealResult.content[0].text, /alice|owner|permission|forbidden/i);
+
+  // Same-user get_speech: Alice fetches her own recording -> exact audio back
+  const aliceGet = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 54, method: 'tools/call', params: { name: 'get_speech', arguments: { archiveId: recA.id } } },
+    aliceHandlers,
+  );
+  const aliceGetResult = (
+    aliceGet.body as { result: { isError: boolean; content: Array<{ type: string; data?: string; mimeType?: string }> } }
+  ).result;
+  assert.equal(aliceGetResult.isError, false);
+  assert.equal(aliceGetResult.content[0].type, 'audio');
+  assert.equal(Buffer.from(aliceGetResult.content[0].data as string, 'base64').toString(), 'audio-user-a');
+
+  await store.clearAllBotRecords();
 });

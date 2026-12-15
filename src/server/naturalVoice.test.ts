@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptNaturalized, naturalizeBillableChars, validateNaturalizeRequest } from './naturalVoice.ts';
+import {
+  acceptNaturalized,
+  naturalizeBillableChars,
+  naturalizeInstruction,
+  validateNaturalizeRequest,
+} from './naturalVoice.ts';
 import { DEFAULT_PRICING, quoteDirect } from '../shared/pricing.ts';
 
 test('acceptNaturalized keeps the model text when only tags were added', () => {
@@ -46,4 +51,45 @@ test('naturalizeBillableChars sums segment lengths and matches web quoteDirect (
   const chars = naturalizeBillableChars(segs);
   assert.equal(chars, 200);
   assert.equal(quoteDirect(DEFAULT_PRICING, chars), 14);
+});
+
+test('acceptNaturalized strips disallowed vocal tags while preserving words, allowed tags, and pauses', () => {
+  const original = 'สวัสดีค่ะ วันนี้อากาศดีมาก';
+  const proposed = '<breath> สวัสดีค่ะ <laugh> [พัก 0.5 วิ] วันนี้อากาศดีมาก <sigh>';
+  assert.equal(
+    acceptNaturalized(original, proposed, ['breath', 'sigh']),
+    '<breath> สวัสดีค่ะ [พัก 0.5 วิ] วันนี้อากาศดีมาก <sigh>',
+  );
+  // Empty allowed list strips all vocal tags, keeps pauses
+  assert.equal(
+    acceptNaturalized(original, proposed, []),
+    'สวัสดีค่ะ [พัก 0.5 วิ] วันนี้อากาศดีมาก',
+  );
+});
+
+test('stripDisallowedVocalTags and acceptNaturalized preserve |mhm| and |yeah| backchannel markers', () => {
+  const original = '|mhm| สวัสดีค่ะ <laugh> |yeah|';
+  // Default (all four allowed) keeps |mhm|, |yeah|, and <laugh>
+  assert.equal(acceptNaturalized(original, original), original);
+  // Subset ["breath"] removes <laugh> but keeps |mhm| and |yeah|
+  assert.equal(
+    acceptNaturalized(original, '<breath> |mhm| สวัสดีค่ะ <laugh> |yeah|', ['breath']),
+    '<breath> |mhm| สวัสดีค่ะ |yeah|',
+  );
+  // /api/tts/naturalize fallback path: when model rewords text, returns original unchanged including |mhm|
+  assert.equal(
+    acceptNaturalized('|mhm| สวัสดีค่ะ', '|mhm| สวัสดีครับ <breath>'),
+    '|mhm| สวัสดีค่ะ',
+  );
+});
+
+test('naturalizeInstruction tells the model which vocal tags are allowed and forbids the rest', () => {
+  const subset = naturalizeInstruction('Thai', ['breath', 'sigh']);
+  assert.match(subset, /<breath>/);
+  assert.match(subset, /<sigh>/);
+  assert.match(subset, /forbidden/i);
+
+  const empty = naturalizeInstruction('Thai', []);
+  assert.match(empty, /forbidden|do NOT insert any vocal tags/i);
+  assert.match(empty, /\[พัก N วิ\]/);
 });

@@ -4,9 +4,20 @@
  * Note: All relative imports keep explicit `.ts` extensions for Node.js v22 production runtime.
  */
 import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES } from '../shared/catalog.ts';
-import { billableTextChars, formatPauseTag, MAX_PAUSE_SEC } from '../shared/pauseTags.ts';
+import {
+  ALL_NATURAL_VOICE_TAGS,
+  billableTextChars,
+  formatPauseTag,
+  MAX_PAUSE_SEC,
+  type NaturalVoiceTag,
+} from '../shared/pauseTags.ts';
 import type { GeminiTtsModelId, UsageCostSummary } from '../shared/types.ts';
-import { NATURALIZE_MAX_SEGMENTS, validateNaturalizeRequest } from './naturalVoice.ts';
+import { isSafeBotRecordId } from './botArchiveUtils.ts';
+import {
+  NATURALIZE_MAX_SEGMENTS,
+  validateNaturalizeRequest,
+  validateNaturalVoiceTags,
+} from './naturalVoice.ts';
 
 const VALID_MODELS = new Set<GeminiTtsModelId>([
   'gemini-3.8-flash-tts',
@@ -15,8 +26,16 @@ const VALID_MODELS = new Set<GeminiTtsModelId>([
   'gemini-2.5-pro-preview-tts',
 ]);
 
+export interface NaturalVoiceStatus {
+  applied: boolean;
+  skippedReason?: 'disabled' | 'already_tagged' | 'unchanged' | 'failed';
+  tags?: NaturalVoiceTag[];
+}
+
 export interface BotSpeakInput {
   text: string;
+  /** Original per-segment strings when input arrived as `segments` (directed separately when naturalVoice is enabled). */
+  segments?: string[];
   voice: string;
   language: string;
   emotion: string;
@@ -24,6 +43,10 @@ export interface BotSpeakInput {
   speed: number;
   model: GeminiTtsModelId;
   ultraHuman: boolean;
+  /** Automatically add natural-voice tags & short pauses before synthesis (default true). */
+  naturalVoice?: boolean;
+  /** Allowed vocal tags for natural-voice directing (default all four; [] = pauses only). */
+  naturalVoiceTags?: NaturalVoiceTag[];
   format: 'mp3' | 'wav';
   responseType: 'json' | 'audio';
   /** Skip reuse of an identical earlier result and generate a new take (charged normally). */
@@ -34,12 +57,13 @@ export interface BotDirectInput {
   segments: string[];
   language: string;
   forceNew: boolean;
+  naturalVoiceTags?: NaturalVoiceTag[];
 }
 
 const TRAILING_PAUSE_RE = /(?:\[\s*(?:พัก|pause)\s*\d+(?:\.\d+)?\s*(?:วิ(?:นาที)?|s(?:ec(?:ond)?s?)?)?\s*\])$/i;
 
-function extractSegmentsToText(rawSegments: unknown): string {
-  if (!Array.isArray(rawSegments)) return '';
+function extractSegmentsList(rawSegments: unknown): string[] {
+  if (!Array.isArray(rawSegments)) return [];
   const parts: string[] = [];
   for (const item of rawSegments) {
     if (typeof item === 'string') {
@@ -62,45 +86,45 @@ function extractSegmentsToText(rawSegments: unknown): string {
       parts.push(t);
     }
   }
-  return parts.join('\n');
+  return parts;
 }
 
 /**
- * Extracts speakable text from `segments` (string[] or legacy segment objects) or `text`.
- * Defensively unwraps JSON strings pasted from `auto_direct_script` output while leaving
- * scripts that start with a pause tag (e.g. `[พัก 0.5 วิ] ...`) untouched.
+ * Extracts speakable text (and optional per-segment list) from `segments` (string[] or legacy
+ * segment objects) or `text`. Defensively unwraps JSON strings pasted from `auto_direct_script`
+ * output while leaving scripts that start with a pause tag (e.g. `[พัก 0.5 วิ] ...`) untouched.
  */
-function extractSpeakText(rawText: unknown, rawSegments: unknown): string {
+function extractSpeakContent(rawText: unknown, rawSegments: unknown): { text: string; segments?: string[] } {
   if (Array.isArray(rawSegments) && rawSegments.length > 0) {
-    const fromSegments = extractSegmentsToText(rawSegments);
-    if (fromSegments) return fromSegments;
+    const segs = extractSegmentsList(rawSegments);
+    if (segs.length > 0) return { text: segs.join('\n'), segments: segs };
   }
   if (typeof rawText === 'string') {
     const trimmed = rawText.trim();
-    if (!trimmed) return '';
+    if (!trimmed) return { text: '' };
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         const parsed: unknown = JSON.parse(trimmed);
         if (Array.isArray(parsed)) {
-          const fromArr = extractSegmentsToText(parsed);
-          if (fromArr) return fromArr;
+          const segs = extractSegmentsList(parsed);
+          if (segs.length > 0) return { text: segs.join('\n'), segments: segs };
         } else if (parsed && typeof parsed === 'object') {
           const rec = parsed as Record<string, unknown>;
           if (typeof rec.text === 'string' && rec.text.trim()) {
-            return rec.text.trim();
+            return { text: rec.text.trim() };
           }
           if (Array.isArray(rec.segments)) {
-            const fromObjSegs = extractSegmentsToText(rec.segments);
-            if (fromObjSegs) return fromObjSegs;
+            const segs = extractSegmentsList(rec.segments);
+            if (segs.length > 0) return { text: segs.join('\n'), segments: segs };
           }
         }
       } catch {
         // Not valid JSON (e.g. a script starting with "[พัก 0.5 วิ] ...") — treat as plain text.
       }
     }
-    return trimmed;
+    return { text: trimmed };
   }
-  return '';
+  return { text: '' };
 }
 
 /** Characters billed for a bot speak request: pauses at 10 chars/sec (max 3s/tag) + style length (matches web app). */
@@ -139,7 +163,10 @@ export function validateBotDirectPayload(
     return { ok: false, error: 'Total script length exceeds the 15,000 character limit.' };
   }
 
-  return { ok: true, data: { segments, language, forceNew } };
+  const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
+  if (!tagsCheck.ok) return tagsCheck;
+
+  return { ok: true, data: { segments, language, forceNew, naturalVoiceTags: tagsCheck.tags } };
 }
 
 export function validateBotSpeakPayload(
@@ -149,7 +176,8 @@ export function validateBotSpeakPayload(
     return { ok: false, error: 'Request body must be a JSON object.' };
   }
   const obj = raw as Record<string, unknown>;
-  const text = extractSpeakText(obj.text, obj.segments);
+  const extracted = extractSpeakContent(obj.text, obj.segments);
+  const text = extracted.text;
   if (!text) {
     return { ok: false, error: 'Field "text" (or "segments") is required and cannot be empty.' };
   }
@@ -182,6 +210,9 @@ export function validateBotSpeakPayload(
   const speed = Number.isFinite(speedNum) ? Math.max(0.7, Math.min(1.4, speedNum)) : 1.0;
 
   const ultraHuman = obj.ultraHuman === undefined ? true : Boolean(obj.ultraHuman);
+  const naturalVoice = obj.naturalVoice === undefined ? true : Boolean(obj.naturalVoice);
+  const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
+  if (!tagsCheck.ok) return tagsCheck;
 
   const rawFormat = typeof obj.format === 'string' ? obj.format.trim().toLowerCase() : 'mp3';
   if (rawFormat !== 'mp3' && rawFormat !== 'wav') {
@@ -196,6 +227,7 @@ export function validateBotSpeakPayload(
     ok: true,
     data: {
       text,
+      ...(extracted.segments ? { segments: extracted.segments } : {}),
       voice,
       language,
       emotion,
@@ -203,6 +235,8 @@ export function validateBotSpeakPayload(
       speed,
       model,
       ultraHuman,
+      naturalVoice,
+      naturalVoiceTags: tagsCheck.tags,
       format: rawFormat,
       responseType,
       forceNew: obj.forceNew === true,
@@ -214,7 +248,7 @@ export const MCP_TOOLS = [
   {
     name: 'generate_speech',
     description:
-      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Accepts plain text, text with natural vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and pause markers ([พัก X วิ], max 3s each, billed at 10 chars/sec), or the "segments" array returned by auto_direct_script directly. Returns MP3 or WAV audio (base64) with duration and estimated API cost.',
+      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Natural-voice directing is ON by default: breaths, light reactions and short pauses are added to your script automatically (words are never changed). Set naturalVoice=false only if the user asks for a plain, untouched read. Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing (or [] for pauses only); omit it if the user did not ask for specific sounds. Do not call auto_direct_script first unless you want to show the user the directed text. Accepts plain text, text with vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and pause markers ([พัก X วิ], max 3s each, billed at 10 chars/sec), or a "segments" array. Returns MP3 or WAV audio (base64) plus a JSON summary containing archiveId, downloadPath, naturalVoice status, duration, and estimated API cost. If you did not receive the audio, call get_speech with that archiveId (or list_recent_speech to find it) instead of calling generate_speech again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -265,6 +299,20 @@ export const MCP_TOOLS = [
           type: 'boolean',
           description: 'Enable ultra-human natural pacing and breathing (default true).',
         },
+        naturalVoice: {
+          type: 'boolean',
+          description:
+            'Automatically run natural-voice directing (<breath>, <laugh>, <sigh>, <gasp>, and [พัก X วิ] up to 1s) before synthesis without changing words (default true). Automatically skipped if the script already contains vocal or pause tags. Set false only if the user asks for a plain, untouched read.',
+        },
+        naturalVoiceTags: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [...ALL_NATURAL_VOICE_TAGS],
+          },
+          description:
+            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to all four).',
+        },
         format: {
           type: 'string',
           enum: ['mp3', 'wav'],
@@ -281,7 +329,7 @@ export const MCP_TOOLS = [
   {
     name: 'auto_direct_script',
     description:
-      'Add natural-voice delivery tags (<breath>, <laugh>, <sigh>, <gasp>) and short pause markers ([พัก X วิ], max 1s each) INTO your existing script WITHOUT splitting into new segments or changing any words — keeps a consistent tone across the whole read. Pass either "text" (a single script) or "segments" (your own array of strings, max 30). Pass the returned "text" or "segments" directly to generate_speech.',
+      'Preview or prepare a natural-voice directed script by inserting vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and short pause markers ([พัก X วิ], max 1s each) WITHOUT splitting into new segments or changing any words. Note: generate_speech already runs natural-voice directing automatically by default (naturalVoice=true), so only call auto_direct_script first when you want to show or edit the directed text with the user before speaking.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -298,6 +346,15 @@ export const MCP_TOOLS = [
         language: {
           type: 'string',
           description: 'Language code ("th", "en", "auto", etc.). Defaults to "th".',
+        },
+        naturalVoiceTags: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [...ALL_NATURAL_VOICE_TAGS],
+          },
+          description:
+            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to all four).',
         },
         forceNew: {
           type: 'boolean',
@@ -329,10 +386,72 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'list_recent_speech',
+    description:
+      'List your most recent generated speech recordings (newest first) with their archiveId, createdAt, durationSec, format, voiceUsed, textPreview (first 60 chars), and sizeBytes. Use this when audio from a previous generate_speech call was missed, then pass the archiveId to get_speech instead of generating again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum number of recent recordings to return (1–20, default 10).',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_speech',
+    description:
+      'Fetch the stored audio of a previously generated recording by its archiveId (free, no Gemini call). Use this to recover audio returned by generate_speech or found via list_recent_speech instead of calling generate_speech again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        archiveId: {
+          type: 'string',
+          description: 'The archiveId returned by generate_speech or list_recent_speech.',
+        },
+      },
+      required: ['archiveId'],
+    },
+  },
 ] as const;
+
+/** Scope filter for MCP history/audio recovery: personal keys see only their owner; service keys see only their on-behalf-of end user. */
+export function mcpHistoryScope(identity: {
+  actor: 'bot' | 'personal_key' | 'service_key';
+  uid: string;
+  voiceUid?: string;
+}): { ownerUid: string; includeLegacy: false } {
+  if (identity.actor === 'service_key') {
+    return { ownerUid: identity.voiceUid || identity.uid, includeLegacy: false };
+  }
+  return { ownerUid: identity.uid, includeLegacy: false };
+}
+
+export interface RecentSpeechItem {
+  archiveId: string;
+  createdAt: string;
+  durationSec: number;
+  format: 'mp3' | 'wav';
+  voiceUsed: string;
+  textPreview: string;
+  sizeBytes: number;
+}
+
+export interface StoredSpeechAudio {
+  archiveId: string;
+  audioBase64: string;
+  mimeType: string;
+  format: 'mp3' | 'wav';
+  fileSizeBytes: number;
+}
 
 export interface McpToolHandlers {
   generateSpeech: (input: BotSpeakInput) => Promise<{
+    archiveId?: string;
     audioBase64: string;
     mimeType: string;
     format: 'mp3' | 'wav';
@@ -343,6 +462,8 @@ export interface McpToolHandlers {
     usage: UsageCostSummary;
     /** true when an identical earlier result was returned without a new Gemini call. */
     reused?: boolean;
+    /** Whether natural-voice directing was applied or why it was skipped. */
+    naturalVoice?: NaturalVoiceStatus;
   }>;
   autoDirectScript: (input: BotDirectInput) => Promise<{
     text: string;
@@ -355,6 +476,8 @@ export interface McpToolHandlers {
   listCustomVoices: () => Promise<
     Array<{ voiceRef: string; name: string; kind: string; description: string }>
   >;
+  listRecentSpeech: (limit: number) => Promise<RecentSpeechItem[]>;
+  getSpeech: (archiveId: string) => Promise<StoredSpeechAudio | null>;
 }
 
 interface JsonRpcRequest {
@@ -543,7 +666,16 @@ async function processSingleRpc(
           };
         }
         const generated = await handlers.generateSpeech(validated.data);
+        const rawArchiveId = typeof generated.archiveId === 'string' ? generated.archiveId.trim() : '';
+        const archiveId = rawArchiveId && isSafeBotRecordId(rawArchiveId) ? rawArchiveId : '';
         const summary = {
+          ...(archiveId
+            ? {
+                archiveId,
+                downloadPath: `/api/bot/history/${archiveId}/audio?download=1`,
+                hint: 'If you did not receive the audio, call get_speech with this archiveId instead of generating again.',
+              }
+            : {}),
           format: generated.format,
           mimeType: generated.mimeType,
           durationSec: Number(generated.durationSec.toFixed(2)),
@@ -553,6 +685,7 @@ async function processSingleRpc(
           estimatedCostUsd: generated.usage.estimatedCostUsd,
           estimatedCostThb: generated.usage.estimatedCostThb,
           reused: generated.reused === true,
+          ...(generated.naturalVoice ? { naturalVoice: generated.naturalVoice } : {}),
         };
         return {
           jsonrpc: '2.0',
@@ -563,6 +696,90 @@ async function processSingleRpc(
                 type: 'audio',
                 data: generated.audioBase64,
                 mimeType: generated.mimeType,
+              },
+              {
+                type: 'text',
+                text: JSON.stringify(summary, null, 2),
+              },
+            ],
+            isError: false,
+          },
+        };
+      }
+
+      if (toolName === 'list_recent_speech') {
+        const rawLimit = args.limit === undefined || args.limit === null ? 10 : Number(args.limit);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 10;
+        const items = await handlers.listRecentSpeech(limit);
+        const recordings = items.slice(0, limit).map((item) => ({
+          archiveId: item.archiveId,
+          createdAt: item.createdAt,
+          durationSec: Number(item.durationSec.toFixed(2)),
+          format: item.format,
+          voiceUsed: item.voiceUsed,
+          textPreview: item.textPreview.slice(0, 60),
+          sizeBytes: item.sizeBytes,
+        }));
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ count: recordings.length, recordings }, null, 2),
+              },
+            ],
+            isError: false,
+          },
+        };
+      }
+
+      if (toolName === 'get_speech') {
+        const archiveId = typeof args.archiveId === 'string' ? args.archiveId.trim() : '';
+        if (!isSafeBotRecordId(archiveId)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: 'Validation error: Field "archiveId" is required and must be a valid recording ID.',
+                },
+              ],
+              isError: true,
+            },
+          };
+        }
+        const audio = await handlers.getSpeech(archiveId);
+        if (!audio) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: 'Audio not found or expired.' }],
+              isError: true,
+            },
+          };
+        }
+        const summary = {
+          archiveId: audio.archiveId,
+          downloadPath: `/api/bot/history/${audio.archiveId}/audio?download=1`,
+          format: audio.format,
+          mimeType: audio.mimeType,
+          fileSizeBytes: audio.fileSizeBytes,
+          reused: true,
+        };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'audio',
+                data: audio.audioBase64,
+                mimeType: audio.mimeType,
               },
               {
                 type: 'text',

@@ -18,6 +18,7 @@ import {
 import {
   botSpeakBillableChars,
   handleMcpJsonRpc,
+  mcpHistoryScope,
   validateBotSpeakPayload,
   type BotSpeakInput,
 } from './src/server/botMcp.ts';
@@ -497,7 +498,11 @@ async function startServer() {
     };
   }
 
-  async function runNaturalize(input: { segments: string[]; language: string }) {
+  async function runNaturalize(input: {
+    segments: string[];
+    language: string;
+    naturalVoiceTags?: import('./src/shared/pauseTags.ts').NaturalVoiceTag[];
+  }) {
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured on the server.');
     }
@@ -511,6 +516,7 @@ async function startServer() {
       config: {
         systemInstruction: naturalizeInstruction(
           langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null,
+          input.naturalVoiceTags,
         ),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
@@ -530,7 +536,7 @@ async function startServer() {
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
     const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
     const segments = input.segments.map((original, i) =>
-      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
+      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : '', input.naturalVoiceTags),
     );
     const unchanged = segments.filter((s, i) => s === input.segments[i]).length;
 
@@ -1253,6 +1259,7 @@ async function startServer() {
       res.json({
         archiveId: archiveId || undefined,
         reused: result.reused,
+        naturalVoice: result.naturalVoice,
         audioBase64: result.buffer.toString('base64'),
         mimeType: result.mimeType,
         format: result.format,
@@ -1470,6 +1477,8 @@ async function startServer() {
       return;
     }
 
+    const historyScope = mcpHistoryScope(identity);
+
     const result = await handleMcpJsonRpc(req.body, {
       generateSpeech: async (input) => {
         const paidCheck = botPaidLimiter.check(botKey);
@@ -1479,6 +1488,7 @@ async function startServer() {
         const ctx = await buildBotSpeakContext(identity, input);
         const generated = await botService.speak(input, 'mcp', ctx);
         return {
+          archiveId: generated.archiveId,
           audioBase64: generated.buffer.toString('base64'),
           mimeType: generated.mimeType,
           format: generated.format,
@@ -1488,6 +1498,7 @@ async function startServer() {
           voiceUsed: generated.voiceUsed,
           usage: generated.usage,
           reused: generated.reused,
+          naturalVoice: generated.naturalVoice,
         };
       },
       autoDirectScript: async (input) => {
@@ -1514,6 +1525,32 @@ async function startServer() {
           if (rec ? rec.ownerUid === voiceUid && !rec.deletedAtMs : allowLegacy) out.push(v);
         }
         return out;
+      },
+      listRecentSpeech: async (limit) => {
+        const snapshot = await getBotArchiveSnapshot({
+          ownerUid: historyScope.ownerUid,
+          includeLegacy: historyScope.includeLegacy,
+        });
+        return snapshot.records.slice(0, limit).map((rec) => ({
+          archiveId: rec.id,
+          createdAt: new Date(rec.createdAtMs).toISOString(),
+          durationSec: Number(rec.durationSec.toFixed(2)),
+          format: rec.format,
+          voiceUsed: rec.voiceUsed,
+          textPreview: rec.textPreview.slice(0, 60),
+          sizeBytes: rec.fileSizeBytes,
+        }));
+      },
+      getSpeech: async (archiveId) => {
+        const audio = await getBotAudioBuffer(archiveId, historyScope);
+        if (!audio) return null;
+        return {
+          archiveId,
+          audioBase64: audio.buffer.toString('base64'),
+          mimeType: audio.mimeType,
+          format: audio.format,
+          fileSizeBytes: audio.buffer.length,
+        };
       },
     });
 

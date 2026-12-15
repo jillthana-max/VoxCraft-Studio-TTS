@@ -32,6 +32,8 @@
 | `speed` | number | `1.0` | 0.7–1.4 (นอกช่วงถูกปรับเข้าขอบ) |
 | `model` | string | `"gemini-3.8-flash-tts"` | `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-flash-preview-tts`, `gemini-2.5-pro-preview-tts` |
 | `ultraHuman` | boolean | `true` | ใส่จังหวะหายใจ/ความเป็นธรรมชาติ |
+| `naturalVoice` | boolean | `true` | กำกับเสียงธรรมชาติอัตโนมัติก่อนสร้างเสียง (`<breath>`/`<laugh>`/`<sigh>`/`<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ไม่เปลี่ยนคำ) — ข้ามอัตโนมัติถ้ามีแท็กอยู่แล้ว; ส่ง `false` เมื่อต้องการอ่านแบบดิบ |
+| `naturalVoiceTags` | `("breath" \| "sigh" \| "laugh" \| "gasp")[]` | ทั้ง 4 ชนิด | จำกัดชนิดแท็กเสียงที่อนุญาต เช่น `["breath","sigh"]` (ห้ามหัวเราะ) หรือ `[]` (ใช้เฉพาะแท็กพัก ไม่มีแท็กเสียง); ตัดแท็กที่ไม่อนุญาตออกทั้งผลจากโมเดลและสคริปต์ที่ติดแท็กมาแล้ว (ค่าไม่รู้จัก → 400) |
 | `format` | `"mp3"` \| `"wav"` | `"mp3"` | ค่าอื่น → 400 |
 | `responseType` | `"json"` \| `"audio"` | `"json"` | `audio` = ได้ไฟล์เสียงตรงๆ |
 | `forceNew` | boolean | `false` | ขอ "เทคใหม่" แม้เคยสร้างคำขอเดียวกันไว้แล้ว (คิดเงินปกติ) |
@@ -66,6 +68,7 @@ curl -X POST "$APP_URL/api/bot/speak" \
 {
   "archiveId": "a1b2c3…",
   "reused": false,
+  "naturalVoice": { "applied": true, "tags": ["breath", "sigh", "laugh", "gasp"] },
   "audioBase64": "SUQzBAAAAA…",
   "mimeType": "audio/mpeg",
   "format": "mp3",
@@ -116,16 +119,25 @@ JSON-RPC 2.0 แบบ Streamable HTTP (MCP protocol `2025-03-26`) · ต้อ�
 
 ### Tools
 
-**`generate_speech`** — arguments เหมือน REST (`text` หรือ `segments` จำเป็นอย่างน้อยหนึ่งอย่าง; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `format`, `forceNew`)
-รองรับแท็กเสียงธรรมชาติ (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และแท็กพัก (`[พัก X วิ]` สูงสุด 3 วิ, คิด 1 วิ = 10 ตัวอักษร), รับ `segments` จาก `auto_direct_script` ได้โดยตรง (และกันพลาดกรณีแปะ JSON string ลงใน `text`)
-ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …) — กันซ้ำและเพดานเหมือน REST
+**`generate_speech`** — arguments เหมือน REST (`text` หรือ `segments` จำเป็นอย่างน้อยหนึ่งอย่าง; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `naturalVoice`, `naturalVoiceTags`, `format`, `forceNew`)
+เปิด `naturalVoice: true` เป็นค่าเริ่มต้น (กำกับเสียงธรรมชาติอัตโนมัติก่อนสังเคราะห์ ไม่เปลี่ยนคำ ข้ามเองถ้ามีแท็กอยู่แล้ว; ตั้ง `naturalVoice: false` เฉพาะเมื่อผู้ใช้ขอให้อ่านแบบดิบ; ใช้ `naturalVoiceTags` จำกัดชนิดแท็กเสียง เช่น `["breath","sigh"]` หรือ `[]` สำหรับแท็กพักอย่างเดียว; ไม่ต้องเรียก `auto_direct_script` ก่อนเว้นแต่อยากให้ผู้ใช้ดูข้อความที่กำกับแล้ว) รองรับแท็กเสียงธรรมชาติ (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และแท็กพัก (`[พัก X วิ]` สูงสุด 3 วิ, คิด 1 วิ = 10 ตัวอักษร), รับ `segments` ได้โดยตรง (กำกับแยกทีละท่อน)
+ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`archiveId`, `downloadPath`, `hint`, `naturalVoice: { applied, skippedReason?, tags }`, `durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …; หากเก็บคลังไม่สำเร็จจะไม่ใส่ `archiveId`/`downloadPath`) — กันซ้ำและเพดานเหมือน REST
 
-**`auto_direct_script`** — ใช้การกำกับแบบเดียวกับปุ่ม "เพิ่มเสียงธรรมชาติ" บนเว็บ: ใส่แท็กเสียง (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และ `[พัก X วิ]` (≤ 1 วิ) ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**
+**`auto_direct_script`** — ดูตัวอย่างหรือเตรียมสคริปต์เสียงธรรมชาติก่อนพูด (ใส่แท็กเสียง `<breath>`, `<laugh>`, `<sigh>`, `<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**, รองรับ `naturalVoiceTags`) — เนื่องจาก `generate_speech` เปิด `naturalVoice` อัตโนมัติอยู่แล้ว ใช้เมื่อต้องการให้ผู้ใช้ดู/แก้ไขสคริปต์ก่อนสร้างเสียงเท่านั้น
 arguments: `text` (สคริปต์เดียว) หรือ `segments` (array ของข้อความ ≤ 30 ท่อน), `language` (`th`), `forceNew` (`false`) — บทเดิมได้ผลเดิมจาก cache ไม่คิดเงิน; มีเพดานรายวันของตัวเอง
 ผลลัพธ์: ข้อความ JSON `{ text, segments, unchanged, usage, reused }` (ส่ง `text` หรือ `segments` ต่อไป `generate_speech` ได้ทันที)
 
 **`list_voices`** — `gender` (`all` | `female` | `male`), `search`, `includeCustom` (`true`)
 ผลลัพธ์: ข้อความ JSON `{ count, voices: [{ voiceRef, name, kind, gender, pitch, trait, description }] }`
+
+**`list_recent_speech`** — `limit` (ไม่บังคับ, 1–20 ค่าเริ่มต้น `10`)
+คืนรายการเสียงที่ผู้เรียกสร้างไว้ล่าสุด เรียงใหม่สุดก่อน เห็นเฉพาะของเจ้าของคีย์ (หรือผู้ใช้ปลายทาง `X-On-Behalf-Of` สำหรับ Service Key)
+ผลลัพธ์: ข้อความ JSON `{ count, recordings: [{ archiveId, createdAt, durationSec, format, voiceUsed, textPreview, sizeBytes }] }` (`textPreview` ตัดไม่เกิน 60 ตัวอักษร)
+
+**`get_speech`** — `archiveId` (จำเป็น)
+ดึงไฟล์เสียงที่เก็บไว้กลับมาอีกครั้งเป็น `content[0]` (`{ "type": "audio", "data": "<base64>", "mimeType": ... }`) + `content[1]` สรุป JSON (`archiveId`, `downloadPath`, `format`, `mimeType`, `fileSizeBytes`, `reused: true`) — ฟรี ไม่เรียก Gemini ไม่เสียเครดิต; หากไม่พบ/หมดอายุ/ไม่ใช่ของตัวเองคืน `isError: true` พร้อมข้อความ `Audio not found or expired.`
+
+> **คำแนะนำสำหรับบอท:** หากไม่ได้รับไฟล์เสียงจาก `generate_speech` ให้เรียก `get_speech` ด้วย `archiveId` (หรือเรียก `list_recent_speech` แล้วตามด้วย `get_speech`) แทนการเรียก `generate_speech` ซ้ำ เว้นแต่ผู้ใช้ขอเทคใหม่
 
 ### ตัวอย่าง
 ```bash
