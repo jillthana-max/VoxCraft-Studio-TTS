@@ -254,3 +254,120 @@ export function getWavDurationSeconds(wavBuffer: Buffer): number {
   if (bytesPerSec <= 0) return 0;
   return Number((info.pcmData.length / bytesPerSec).toFixed(2));
 }
+
+export type WavBillingInspection =
+  | {
+      ok: true;
+      sampleRate: number;
+      channels: number;
+      bitsPerSample: number;
+      dataBytes: number;
+      durationSec: number;
+    }
+  | { ok: false; error: string };
+
+const ALLOWED_WAV_BITS = new Set([8, 16, 24, 32]);
+
+/**
+ * Strictly validates a PCM WAV buffer for transcription billing (BL-068):
+ * - Checks RIFF/WAVE header, PCM format (1), channel count (1–2), sample rate (8–48 kHz),
+ *   bits per sample (8/16/24/32), and header byteRate/blockAlign consistency.
+ * - Uses the actual byte count after the `data` chunk header so an under-declared `data`
+ *   chunk size cannot under-bill real audio appended after it, and rejects truncated/empty WAVs.
+ */
+export function inspectWavForBilling(wavBuffer: Buffer): WavBillingInspection {
+  if (!isWavBuffer(wavBuffer) || wavBuffer.length < 44) {
+    return { ok: false, error: 'Malformed WAV file: missing RIFF/WAVE header.' };
+  }
+
+  let fmt: {
+    audioFormat: number;
+    channels: number;
+    sampleRate: number;
+    byteRate: number;
+    blockAlign: number;
+    bitsPerSample: number;
+  } | null = null;
+  let dataChunk: { declaredSize: number; actualBytesAfterData: number } | null = null;
+
+  let offset = 12;
+  while (offset + 8 <= wavBuffer.length) {
+    const chunkId = wavBuffer.toString('ascii', offset, offset + 4);
+    const chunkSize = wavBuffer.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16 || dataStart + 16 > wavBuffer.length) {
+        return { ok: false, error: 'Malformed WAV file: truncated fmt chunk.' };
+      }
+      fmt = {
+        audioFormat: wavBuffer.readUInt16LE(dataStart),
+        channels: wavBuffer.readUInt16LE(dataStart + 2),
+        sampleRate: wavBuffer.readUInt32LE(dataStart + 4),
+        byteRate: wavBuffer.readUInt32LE(dataStart + 8),
+        blockAlign: wavBuffer.readUInt16LE(dataStart + 12),
+        bitsPerSample: wavBuffer.readUInt16LE(dataStart + 14),
+      };
+    } else if (chunkId === 'data') {
+      dataChunk = {
+        declaredSize: chunkSize,
+        actualBytesAfterData: wavBuffer.length - dataStart,
+      };
+      break;
+    }
+
+    const nextOffset = dataStart + chunkSize + (chunkSize % 2);
+    if (nextOffset <= offset) {
+      return { ok: false, error: 'Malformed WAV file: invalid chunk size.' };
+    }
+    offset = nextOffset;
+  }
+
+  if (!fmt) {
+    return { ok: false, error: 'Malformed WAV file: missing fmt chunk.' };
+  }
+  if (!dataChunk) {
+    return { ok: false, error: 'Malformed WAV file: missing data chunk.' };
+  }
+  if (fmt.audioFormat !== 1) {
+    return { ok: false, error: 'Unsupported WAV format: only uncompressed PCM (format 1) is accepted.' };
+  }
+  if (fmt.channels < 1 || fmt.channels > 2) {
+    return { ok: false, error: 'Unsupported WAV channel count: only mono (1) or stereo (2) is accepted.' };
+  }
+  if (fmt.sampleRate < 8000 || fmt.sampleRate > 48000) {
+    return { ok: false, error: 'Unsupported WAV sample rate: must be between 8,000 and 48,000 Hz.' };
+  }
+  if (!ALLOWED_WAV_BITS.has(fmt.bitsPerSample)) {
+    return { ok: false, error: 'Unsupported WAV bit depth: must be 8, 16, 24, or 32 bits.' };
+  }
+
+  const expectedBlockAlign = fmt.channels * (fmt.bitsPerSample / 8);
+  const expectedByteRate = fmt.sampleRate * expectedBlockAlign;
+  if (fmt.blockAlign !== expectedBlockAlign || fmt.byteRate !== expectedByteRate) {
+    return { ok: false, error: 'Malformed WAV file: header byte rate or block align does not match format.' };
+  }
+  if (dataChunk.actualBytesAfterData <= 0) {
+    return { ok: false, error: 'Malformed WAV file: audio data is empty.' };
+  }
+  if (dataChunk.declaredSize > dataChunk.actualBytesAfterData) {
+    return { ok: false, error: 'Malformed WAV file: data chunk is truncated.' };
+  }
+
+  // Always bill using the actual bytes present after the `data` chunk header so an
+  // under-declared data chunk size cannot reduce billed duration below real audio length.
+  const dataBytes = dataChunk.actualBytesAfterData;
+  const durationSec = dataBytes / expectedByteRate;
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return { ok: false, error: 'Malformed WAV file: invalid audio duration.' };
+  }
+
+  return {
+    ok: true,
+    sampleRate: fmt.sampleRate,
+    channels: fmt.channels,
+    bitsPerSample: fmt.bitsPerSample,
+    dataBytes,
+    durationSec,
+  };
+}

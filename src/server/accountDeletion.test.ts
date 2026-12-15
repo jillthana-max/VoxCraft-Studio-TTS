@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { deleteUserAccount } from './accountDeletion.ts';
 import { createMemoryCreditStore } from './creditStore.ts';
 import { createMemoryLegalStore } from './legalStore.ts';
-import { createMemorySlipRepo, createSlipService } from './slipStore.ts';
+import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from './slipStore.ts';
 import { CONSENT_RETENTION_MS } from './consentRetention.ts';
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from '../shared/legal/versions.ts';
 import type { VoiceRecord } from './voiceOwnership.ts';
@@ -99,6 +99,7 @@ test('deleteUserAccount removes only caller data, preserves 1-year voice consent
   ]);
 
   const geminiDeleted: string[] = [];
+  const deletedVoiceCounters: string[] = [];
   const deletedAuthUids: string[] = [];
 
   const result = await deleteUserAccount(
@@ -120,6 +121,10 @@ test('deleteUserAccount removes only caller data, preserves 1-year voice consent
       markVoiceDeleted: async (ref, nowMs) => {
         const v = voices.get(ref)!;
         voices.set(ref, { ...v, deletedAtMs: nowMs, purgeAfterMs: nowMs + CONSENT_RETENTION_MS });
+      },
+      deleteVoiceCounter: async (uid) => {
+        order.push(`voiceCounter:${uid}`);
+        deletedVoiceCounters.push(uid);
       },
       purgeUserSlips: (uid) => {
         order.push(`slips:${uid}`);
@@ -175,19 +180,98 @@ test('deleteUserAccount removes only caller data, preserves 1-year voice consent
   assert.equal(u1Ledger[0].amount, -500);
   assert.equal(await credits.getBalance('u2'), 800);
 
-  // u1 slips: s2 deleted, s1 anonymized, images removed; u2 slip untouched
+  // u1 slips: s2 deleted, s1 anonymized, images removed, slipCounter deleted; u2 slip untouched
   assert.equal(await slipRepo.get('s2'), null);
   const s1 = await slipRepo.get('s1');
   assert.equal(s1?.email, '[deleted]');
   assert.equal(s1?.imagePath, '');
   assert.equal(slipRepo.images.has('slips/u1/s1.png'), false);
   assert.equal(slipRepo.images.has('slips/u1/s2.png'), false);
+  assert.equal(slipRepo.deletedCounters.has('u1'), true);
+  assert.equal(slipRepo.deletedCounters.has('u2'), false);
   assert.equal((await slipRepo.get('s3'))?.email, 'u2@example.com');
   assert.equal(slipRepo.images.has('slips/u2/s3.png'), true);
+
+  // u1 voiceCounter deleted; u2 untouched
+  assert.deepEqual(deletedVoiceCounters, ['u1']);
 
   // u1 legal acceptance marked deleted for 1 year; u2 untouched
   assert.equal((await legal.get('u1'))?.deletedAtMs, t0);
   assert.equal((await legal.get('u2'))?.deletedAtMs, undefined);
+});
+
+test('purgeUserSlips deletes Firestore slipCounters/{uid} for the deleted user only (BL-044 + BL-069)', async () => {
+  const deletedDocs: string[] = [];
+  const fakeDb = {
+    collection(name: string) {
+      return {
+        where(_field: string, _op: string, uid: string) {
+          return {
+            limit() {
+              return {
+                async get() {
+                  if (name === 'slips' && uid === 'u1') {
+                    return {
+                      docs: [
+                        {
+                          data: () => ({
+                            id: 's_pending',
+                            uid: 'u1',
+                            email: 'u1@example.com',
+                            packId: 'p100',
+                            packThb: 100,
+                            packCredits: 10_000,
+                            status: 'pending',
+                            qrReadable: false,
+                            qrKey: null,
+                            imagePath: 'slips/u1/s_pending.png',
+                            mime: 'image/png',
+                            createdAt: new Date(),
+                          }),
+                        },
+                      ],
+                    };
+                  }
+                  return { docs: [] };
+                },
+              };
+            },
+          };
+        },
+        doc(id: string) {
+          return {
+            async delete() {
+              deletedDocs.push(`${name}/${id}`);
+            },
+          };
+        },
+      };
+    },
+  };
+  const deletedFiles: string[] = [];
+  const fakeBucket = {
+    file(p: string) {
+      return {
+        async save() {},
+        async delete() {
+          deletedFiles.push(p);
+        },
+      };
+    },
+  };
+
+  const repo = createFirestoreSlipRepo(fakeDb as never, fakeBucket);
+  const service = createSlipService({
+    repo,
+    credits: createMemoryCreditStore(),
+    getPacks: async () => [],
+  });
+
+  const r = await service.purgeUserSlips('u1');
+  assert.equal(r.deletedSlips, 1);
+  assert.equal(r.deletedImages, 1);
+  assert.deepEqual(deletedFiles, ['slips/u1/s_pending.png']);
+  assert.deepEqual(deletedDocs, ['slips/s_pending', 'slipCounters/u1']);
 });
 
 test('deleteUserAccount rejects invalid uid', async () => {

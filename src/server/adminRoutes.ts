@@ -30,9 +30,11 @@ export function summarize(days: DayStats[]) {
       costThb: a.costThb + (d.costThb || 0),
       paidCostThb: a.paidCostThb + (d.paidCostThb || 0),
       paidCredits: a.paidCredits + (d.paidCredits || 0),
+      botCostThb: a.botCostThb + (d.botCostThb || 0),
+      botCalls: a.botCalls + (d.botCalls || 0),
       calls: a.calls + (d.calls || 0),
     }),
-    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, calls: 0 },
+    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, botCostThb: 0, botCalls: 0, calls: 0 },
   );
   return { ...t, effectiveMultiplier: t.paidCostThb > 0 ? t.paidCredits / 100 / t.paidCostThb : null };
 }

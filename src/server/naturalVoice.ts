@@ -8,6 +8,11 @@ import { MAX_AUTO_PAUSE_SEC, clampAutoPauses, spokenText } from '../shared/pause
 
 export const NATURALIZE_MAX_SEGMENTS = 30;
 
+/** Characters billed for a natural-voice directing call (same as web /api/tts/naturalize). */
+export function naturalizeBillableChars(segments: string[]): number {
+  return segments.reduce((acc, s) => acc + s.length, 0);
+}
+
 export interface NaturalizeRequest {
   segments: string[];
   language: string;

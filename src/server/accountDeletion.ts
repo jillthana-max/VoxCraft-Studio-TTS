@@ -24,6 +24,8 @@ export interface AccountDeletionDeps {
   deleteGeminiVoice(voiceRef: string): Promise<void>;
   deleteVoicePreviews(uid: string): Promise<void>;
   markVoiceDeleted(voiceRef: string, nowMs: number): Promise<void>;
+  /** Deletes the per-user `voiceCounters/{uid}` doc (BL-069). */
+  deleteVoiceCounter?(uid: string): Promise<void>;
   purgeUserSlips(uid: string): Promise<{ deletedSlips: number; anonymizedSlips: number; deletedImages: number }>;
   /** Deletes any personal API keys belonging to `uid`. */
   deleteUserApiKeys?(uid: string): Promise<number>;
@@ -74,6 +76,9 @@ export async function deleteUserAccount(
     }
   }
   await deps.deleteVoicePreviews(uid);
+  if (deps.deleteVoiceCounter) {
+    await deps.deleteVoiceCounter(uid);
+  }
 
   // 4. Slips per retention policy
   const slips = await deps.purgeUserSlips(uid);

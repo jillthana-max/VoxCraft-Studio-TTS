@@ -127,3 +127,31 @@ test('approve validates admin inputs', async () => {
   assert.equal(await code(slips.approveSlip({ slipId: s.id, adminUid: 'a', transferredThb: 100, credits: 1.5 })), 'BAD_INPUT');
   assert.equal(await code(slips.approveSlip({ slipId: 'missing', adminUid: 'a', transferredThb: 100, credits: 100 })), 'SLIP_NOT_FOUND');
 });
+
+test('concurrent submitSlip calls never exceed the max 3 pending cap (BL-069)', async () => {
+  const { slips, repo } = setup();
+  // Add a tiny async delay on saveImage to widen the race window between check and create
+  const origSave = repo.saveImage.bind(repo);
+  repo.saveImage = async (p, img, mime) => {
+    await new Promise((r) => setTimeout(r, 10));
+    return origSave(p, img, mime);
+  };
+
+  const results = await Promise.allSettled(
+    Array.from({ length: 6 }, () => submit(slips, 'u_race', blankPng)),
+  );
+  const ok = results.filter((r) => r.status === 'fulfilled');
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+  assert.equal(ok.length, 3);
+  assert.equal(rejected.length, 3);
+  assert.ok(rejected.every((r) => r.reason instanceof SlipError && r.reason.code === 'TOO_MANY_PENDING'));
+  assert.equal((await slips.listSlips({ uid: 'u_race', status: 'pending' })).length, 3);
+
+  // After rejecting one pending slip, another submission is allowed again
+  const firstId = (ok[0] as PromiseFulfilledResult<{ id: string }>).value.id;
+  await slips.rejectSlip({ slipId: firstId, adminUid: 'admin', reason: 'blurry image' });
+  const fourth = await submit(slips, 'u_race', qrPng);
+  assert.equal(fourth.status, 'pending');
+  assert.equal((await slips.listSlips({ uid: 'u_race', status: 'pending' })).length, 3);
+});
