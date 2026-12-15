@@ -168,7 +168,22 @@ function deserializeFirestoreRecord(id: string, data: Record<string, unknown>): 
     expiresAtMs,
     hasAudio: Boolean(data.hasAudio ?? true),
     ...(typeof data.requestHash === 'string' ? { requestHash: data.requestHash } : {}),
+    ...(typeof data.ownerUid === 'string' && data.ownerUid ? { ownerUid: data.ownerUid } : {}),
+    ...(typeof data.apiKeyId === 'string' && data.apiKeyId ? { apiKeyId: data.apiKeyId } : {}),
   };
+}
+
+export interface BotOwnerFilter {
+  ownerUid?: string;
+  /** When true, records without `ownerUid` (pre-phase-4 legacy records) are also matched. */
+  includeLegacy?: boolean;
+}
+
+function matchesOwner(recordOwnerUid: string | undefined, filter?: BotOwnerFilter): boolean {
+  if (!filter?.ownerUid) return true;
+  if (recordOwnerUid === filter.ownerUid) return true;
+  if (filter.includeLegacy && !recordOwnerUid) return true;
+  return false;
 }
 
 export async function purgeExpiredBotRecords(options?: { force?: boolean; minIntervalMs?: number }): Promise<number> {
@@ -251,6 +266,10 @@ export async function recordBotSpeechArchive(params: {
   usage: UsageCostSummary;
   /** Request fingerprint used to reuse this file for identical later requests. */
   requestHash?: string;
+  /** Owner UID (or virtual on-behalf-of UID) for per-user history isolation. */
+  ownerUid?: string;
+  /** ID of the API key that generated this record, if any. */
+  apiKeyId?: string;
 }): Promise<{ id: string; storageBackend: 'cloud' | 'memory' }> {
   const now = Date.now();
   const id = `bot_${now}_${crypto.randomBytes(4).toString('hex')}`;
@@ -281,6 +300,8 @@ export async function recordBotSpeechArchive(params: {
     expiresAtMs: now + BOT_RETENTION_MS,
     hasAudio: canStoreBuffer,
     ...(params.requestHash ? { requestHash: params.requestHash } : {}),
+    ...(params.ownerUid ? { ownerUid: params.ownerUid } : {}),
+    ...(params.apiKeyId ? { apiKeyId: params.apiKeyId } : {}),
   };
 
   // Always update in-memory mirror first
@@ -396,7 +417,10 @@ export async function getBotUsageLedger(): Promise<BotUsageLedger> {
 }
 
 /** Unexpired archived speech generated from an identical request, with its audio. */
-export async function findReusableBotSpeech(hash: string): Promise<{
+export async function findReusableBotSpeech(
+  hash: string,
+  ownerUid?: string,
+): Promise<{
   archiveId: string;
   buffer: Buffer;
   speech: {
@@ -409,6 +433,7 @@ export async function findReusableBotSpeech(hash: string): Promise<{
   };
 } | null> {
   if (!SAFE_HASH_REGEX.test(hash)) return null;
+  const ownerFilter: BotOwnerFilter | undefined = ownerUid ? { ownerUid } : undefined;
   const toHit = (rec: BotHistoryRecord, buffer: Buffer) => ({
     archiveId: rec.id,
     buffer,
@@ -423,7 +448,12 @@ export async function findReusableBotSpeech(hash: string): Promise<{
   });
 
   for (const item of memoryItems.values()) {
-    if (item.record.requestHash === hash && item.buffer && !isBotRecordExpired(item.record.createdAtMs)) {
+    if (
+      item.record.requestHash === hash &&
+      item.buffer &&
+      !isBotRecordExpired(item.record.createdAtMs) &&
+      matchesOwner(item.record.ownerUid, ownerFilter)
+    ) {
       return toHit(item.record, item.buffer);
     }
   }
@@ -434,7 +464,10 @@ export async function findReusableBotSpeech(hash: string): Promise<{
     const snap = await services.db.collection(BOT_RECORDS_COLLECTION_PATH).where('requestHash', '==', hash).limit(5).get();
     const candidates = snap.docs
       .map((d) => deserializeFirestoreRecord(d.id, d.data() as Record<string, unknown>))
-      .filter((r): r is BotHistoryRecord => !!r && r.hasAudio && !isBotRecordExpired(r.createdAtMs))
+      .filter(
+        (r): r is BotHistoryRecord =>
+          !!r && r.hasAudio && !isBotRecordExpired(r.createdAtMs) && matchesOwner(r.ownerUid, ownerFilter),
+      )
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
     for (const rec of candidates) {
       if (!rec.storagePath.startsWith('bot-audio/')) continue;
@@ -496,8 +529,13 @@ export async function saveBotDirect(params: {
 
 export async function getBotArchiveSnapshot(options?: {
   forceCleanup?: boolean;
+  ownerUid?: string;
+  includeLegacy?: boolean;
 }): Promise<BotHistoryResponse> {
   const now = Date.now();
+  const ownerFilter: BotOwnerFilter | undefined = options?.ownerUid
+    ? { ownerUid: options.ownerUid, includeLegacy: options.includeLegacy }
+    : undefined;
   await purgeExpiredBotRecords({
     force: options?.forceCleanup,
     minIntervalMs: READ_CLEANUP_THROTTLE_MS,
@@ -525,6 +563,7 @@ export async function getBotArchiveSnapshot(options?: {
       for (const docSnap of recordsSnap.docs) {
         const rec = deserializeFirestoreRecord(docSnap.id, docSnap.data() as Record<string, unknown>);
         if (!rec || isBotRecordExpired(rec.createdAtMs, now)) continue;
+        if (!matchesOwner(rec.ownerUid, ownerFilter)) continue;
         // If audio is still cached in local memory even if Storage upload failed earlier, mark hasAudio true
         const memHasAudio = Boolean(memoryItems.get(rec.id)?.buffer);
         const finalRec: BotHistoryRecord = {
@@ -551,6 +590,7 @@ export async function getBotArchiveSnapshot(options?: {
   evictMemoryOverflow();
   const records = Array.from(memoryItems.values())
     .map((item) => item.record)
+    .filter((r) => matchesOwner(r.ownerUid, ownerFilter))
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
   const totalStorageBytes = records.reduce((sum, r) => sum + r.fileSizeBytes, 0);
 
@@ -564,7 +604,10 @@ export async function getBotArchiveSnapshot(options?: {
   };
 }
 
-export async function getBotAudioBuffer(recordId: string): Promise<{
+export async function getBotAudioBuffer(
+  recordId: string,
+  ownerFilter?: BotOwnerFilter,
+): Promise<{
   buffer: Buffer;
   mimeType: string;
   format: 'mp3' | 'wav';
@@ -575,6 +618,7 @@ export async function getBotAudioBuffer(recordId: string): Promise<{
   // Fast path: check memory buffer first
   const mem = memoryItems.get(recordId);
   if (mem?.buffer && !isBotRecordExpired(mem.record.createdAtMs)) {
+    if (!matchesOwner(mem.record.ownerUid, ownerFilter)) return null;
     return {
       buffer: mem.buffer,
       mimeType: mem.record.mimeType,
@@ -590,6 +634,7 @@ export async function getBotAudioBuffer(recordId: string): Promise<{
     if (!docSnap.exists) return null;
     const rec = deserializeFirestoreRecord(docSnap.id, docSnap.data() as Record<string, unknown>);
     if (!rec || isBotRecordExpired(rec.createdAtMs)) return null;
+    if (!matchesOwner(rec.ownerUid, ownerFilter)) return null;
 
     if (!services.bucket || !rec.storagePath.startsWith('bot-audio/')) {
       return null;
@@ -611,10 +656,15 @@ export async function getBotAudioBuffer(recordId: string): Promise<{
   }
 }
 
-export async function deleteBotRecord(recordId: string): Promise<boolean> {
+export async function deleteBotRecord(recordId: string, ownerFilter?: BotOwnerFilter): Promise<boolean> {
   if (!isSafeBotRecordId(recordId)) return false;
 
-  let removed = memoryItems.delete(recordId);
+  const mem = memoryItems.get(recordId);
+  let removed = false;
+  if (mem) {
+    if (!matchesOwner(mem.record.ownerUid, ownerFilter)) return false;
+    removed = memoryItems.delete(recordId);
+  }
 
   try {
     const services = getAdminServices();
@@ -623,6 +673,8 @@ export async function deleteBotRecord(recordId: string): Promise<boolean> {
       const snap = await docRef.get();
       if (snap.exists) {
         const data = snap.data() as Record<string, unknown>;
+        const recOwner = typeof data.ownerUid === 'string' && data.ownerUid ? data.ownerUid : undefined;
+        if (!matchesOwner(recOwner, ownerFilter)) return false;
         const storagePath = typeof data.storagePath === 'string' ? data.storagePath : '';
         if (services.bucket && storagePath.startsWith('bot-audio/')) {
           try {

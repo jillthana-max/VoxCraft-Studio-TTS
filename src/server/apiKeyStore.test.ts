@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_SERVICE_DAILY_CAP_THB,
+  KeyDailyLimitError,
+  KeyInputError,
+  ServiceKeyCapError,
+  createMemoryApiKeyStore,
+  hashApiKey,
+  isManagedApiKeyFormat,
+  parseOnBehalfOf,
+  publicApiKey,
+} from './apiKeyStore.ts';
+
+test('parseOnBehalfOf accepts valid line:<userId> and rejects missing or unsafe values', () => {
+  const parsed = parseOnBehalfOf('line:U1234_abc-99');
+  assert.deepEqual(parsed, {
+    raw: 'line:U1234_abc-99',
+    provider: 'line',
+    endUserId: 'U1234_abc-99',
+    ownerUid: 'obo_line_U1234_abc-99',
+  });
+
+  for (const bad of [undefined, null, '', '   ', 'U1234', 'line:', 'other:123', 'line:../etc', 'line:a/b', 'line:a b']) {
+    assert.equal(parseOnBehalfOf(bad as string | undefined), null, `should reject ${JSON.stringify(bad)}`);
+  }
+});
+
+test('personal key: created with vxk_ prefix, stored only as hash, verified, and revoked', async () => {
+  const store = createMemoryApiKeyStore();
+  const created = await store.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'OpenBot Mac',
+    dailyCreditLimit: 5000,
+  });
+
+  assert.ok(created.secret.startsWith('vxk_'));
+  assert.equal(isManagedApiKeyFormat(created.secret), true);
+  assert.equal(created.key.name, 'OpenBot Mac');
+  assert.equal(created.key.prefix, created.secret.slice(0, 12));
+  assert.equal(created.key.dailyCreditLimit, 5000);
+  assert.equal('keyHash' in created.key, false);
+  assert.equal('secret' in created.key, false);
+
+  // Verify with valid key
+  const verified = await store.verifyKey(created.secret);
+  assert.ok(verified);
+  assert.equal(verified.id, created.key.id);
+  assert.equal(verified.ownerUid, 'uid-alice');
+  assert.equal(verified.keyHash, hashApiKey(created.secret));
+  assert.ok(verified.lastUsedAtMs && verified.lastUsedAtMs > 0);
+
+  // Wrong key returns null
+  assert.equal(await store.verifyKey('vxk_wrong_key_00000000000000000000'), null);
+
+  // Another user cannot revoke Alice's key
+  const bobRevoke = await store.revokeKey(created.key.id, { uid: 'uid-bob', isOwner: false, expectedKind: 'personal' });
+  assert.equal(bobRevoke, false);
+  assert.ok(await store.verifyKey(created.secret));
+
+  // Alice revokes her own key
+  const aliceRevoke = await store.revokeKey(created.key.id, { uid: 'uid-alice', isOwner: false, expectedKind: 'personal' });
+  assert.equal(aliceRevoke, true);
+
+  // Revoked key fails verification
+  assert.equal(await store.verifyKey(created.secret), null);
+
+  // Listing shows revoked status and no hash
+  const list = await store.listPersonalKeys('uid-alice');
+  assert.equal(list.length, 1);
+  assert.ok(list[0].revokedAtMs);
+  assert.equal('keyHash' in list[0], false);
+});
+
+test('personal key dailyCreditLimit is enforced, refundable on failure, and resets next Thai day', async () => {
+  const store = createMemoryApiKeyStore();
+  const { key } = await store.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'Capped Key',
+    dailyCreditLimit: 100,
+  });
+
+  const day1 = Date.UTC(2026, 11, 15, 5, 0, 0); // 12:00 BKK on 2026-12-15
+  const day2 = Date.UTC(2026, 11, 16, 5, 0, 0); // 12:00 BKK on 2026-12-16
+
+  const r1 = await store.reserveDailyCredits(key.id, 60, day1);
+  assert.equal(r1.dayCreditsUsed, 60);
+
+  // 60 + 50 > 100 → rejected
+  await assert.rejects(() => store.reserveDailyCredits(key.id, 50, day1), KeyDailyLimitError);
+
+  // Release 60 (failed Gemini call) → can now reserve 50
+  await store.releaseDailyCredits(key.id, 60, r1.dayKey);
+  const r2 = await store.reserveDailyCredits(key.id, 80, day1);
+  assert.equal(r2.dayCreditsUsed, 80);
+
+  // Next Thai day resets usage
+  const r3 = await store.reserveDailyCredits(key.id, 90, day2);
+  assert.equal(r3.dayCreditsUsed, 90);
+});
+
+test('service key: default 500 THB cap, editable, 80% alert once per day, blocks at 100%, tracks monthly cost', async () => {
+  const store = createMemoryApiKeyStore();
+  const { key, secret } = await store.createServiceKey({
+    ownerUid: 'uid-owner',
+    ownerEmail: 'owner@example.com',
+    name: 'LINE AutoCut Prod',
+  });
+
+  assert.ok(secret.startsWith('vxs_'));
+  assert.equal(key.kind, 'service');
+  assert.equal(key.dailyCostCapThb, DEFAULT_SERVICE_DAILY_CAP_THB);
+
+  // Update cap to 100 THB
+  const updated = await store.updateServiceKeyCap(key.id, 100);
+  assert.equal(updated.dailyCostCapThb, 100);
+
+  await assert.rejects(() => store.updateServiceKeyCap(key.id, 0), KeyInputError);
+
+  const day1 = Date.UTC(2026, 11, 15, 5, 0, 0);
+  const day2 = Date.UTC(2026, 11, 16, 5, 0, 0);
+
+  await store.checkServiceKeyCap(key.id, day1);
+
+  // 50 THB → 50%, no alert
+  const c1 = await store.recordServiceKeyCost(key.id, 50, day1);
+  assert.equal(c1.crossed80, false);
+
+  // +35 THB → 85%, crosses 80% alert for the first time today
+  const c2 = await store.recordServiceKeyCost(key.id, 35, day1);
+  assert.equal(c2.crossed80, true);
+  assert.equal(c2.dayCostThb, 85);
+
+  // +5 THB → 90%, already alerted today so crossed80 is false
+  const c3 = await store.recordServiceKeyCost(key.id, 5, day1);
+  assert.equal(c3.crossed80, false);
+
+  // +15 THB → 105 THB >= 100 cap
+  await store.recordServiceKeyCost(key.id, 15, day1);
+  await assert.rejects(() => store.checkServiceKeyCap(key.id, day1), ServiceKeyCapError);
+
+  // Check admin listing shows alert80 and daily/monthly cost
+  const listDay1 = await store.listServiceKeys(day1);
+  assert.equal(listDay1.length, 1);
+  assert.equal(listDay1[0].dayCostThb, 105);
+  assert.equal(listDay1[0].monthCostThb, 105);
+  assert.equal(listDay1[0].alert80, true);
+
+  // Next day: daily cost resets, monthly cost accumulates
+  await store.checkServiceKeyCap(key.id, day2);
+  await store.recordServiceKeyCost(key.id, 20, day2);
+  const listDay2 = await store.listServiceKeys(day2);
+  assert.equal(listDay2[0].dayCostThb, 20);
+  assert.equal(listDay2[0].monthCostThb, 125);
+  assert.equal(listDay2[0].alert80, false);
+});
+
+test('publicApiKey never exposes keyHash', () => {
+  const dto = publicApiKey(
+    {
+      id: 'key_1',
+      kind: 'personal',
+      name: 'My Key',
+      prefix: 'vxk_12345678',
+      keyHash: 'secret-sha256-hash',
+      ownerUid: 'u1',
+      ownerEmail: 'u1@example.com',
+      createdAtMs: 1000,
+      lastUsedAtMs: null,
+      revokedAtMs: null,
+      dailyCreditLimit: null,
+      dayKey: '2026-12-15',
+      dayCreditsUsed: 0,
+      dailyCostCapThb: 0,
+      dayCostThb: 0,
+      dayCalls: 0,
+      monthKey: '2026-12',
+      monthCostThb: 0,
+      monthCalls: 0,
+      alert80DayKey: null,
+    },
+    Date.UTC(2026, 11, 15, 5, 0, 0),
+  );
+  assert.equal('keyHash' in dto, false);
+});

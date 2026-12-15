@@ -11,8 +11,8 @@ function sha256(prefix: string, value: unknown): string {
 }
 
 /** Same fingerprint ⇔ the generated audio would be requested with exactly the same inputs. */
-export function buildSpeakFingerprint(input: BotSpeakInput): string {
-  return sha256('speak', [
+export function buildSpeakFingerprint(input: BotSpeakInput, scopeUid?: string): string {
+  const fields: unknown[] = [
     input.text,
     input.voice,
     input.language,
@@ -22,16 +22,23 @@ export function buildSpeakFingerprint(input: BotSpeakInput): string {
     input.model,
     input.ultraHuman,
     input.format,
-  ]);
+  ];
+  if (scopeUid) fields.push(scopeUid);
+  return sha256('speak', fields);
 }
 
-export function buildDirectFingerprint(input: {
-  text: string;
-  language: string;
-  mode: 'segments' | 'dual';
-  ultraHuman: boolean;
-}): string {
-  return sha256('direct', [input.text, input.language, input.mode, input.ultraHuman]);
+export function buildDirectFingerprint(
+  input: {
+    text: string;
+    language: string;
+    mode: 'segments' | 'dual';
+    ultraHuman: boolean;
+  },
+  scopeUid?: string,
+): string {
+  const fields: unknown[] = [input.text, input.language, input.mode, input.ultraHuman];
+  if (scopeUid) fields.push(scopeUid);
+  return sha256('direct', fields);
 }
 
 /** Identical work started while the first copy is still running shares that copy's result. */

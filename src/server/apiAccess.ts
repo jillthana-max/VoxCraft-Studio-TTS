@@ -5,14 +5,20 @@
  */
 import type { StudioRole } from './authGuard.ts';
 
+export type ApiActor = 'user' | 'bot' | 'personal_key' | 'service_key';
 export type ApiAccess = { ok: true } | { ok: false; status: 401 | 402 | 403; code: string };
 
 export function classifyApiPath(path: string, method: string) {
   const p = path.toLowerCase().replace(/\/+$/, '') || '/';
+  const botHistory = p === '/bot/history' || p.startsWith('/bot/history/');
+  const botUsage = p === '/bot/usage' || p.startsWith('/bot/usage/');
   return {
-    ownerOnly: p.startsWith('/bot/history') || p.startsWith('/bot/usage'),
+    botHistory,
+    botUsage,
+    ownerOnly: botHistory || botUsage,
     admin: p === '/admin' || p.startsWith('/admin/'),
     account: p === '/credits' || p.startsWith('/credits/'),
+    keys: p === '/keys' || p.startsWith('/keys/'),
     session: p === '/auth/me',
     botSpeak: p === '/bot/speak',
     paid:
@@ -24,12 +30,19 @@ export function classifyApiPath(path: string, method: string) {
 export function authorizeApiRequest(req: {
   path: string;
   method: string;
-  actor: 'user' | 'bot';
+  actor: ApiActor;
   role: StudioRole;
 }): ApiAccess {
   const c = classifyApiPath(req.path, req.method);
   if (req.actor === 'bot') {
-    return c.ownerOnly || c.session || c.admin || c.account ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' } : { ok: true };
+    return c.ownerOnly || c.session || c.admin || c.account || c.keys
+      ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' }
+      : { ok: true };
+  }
+  if (req.actor === 'personal_key' || req.actor === 'service_key') {
+    return c.botUsage || c.session || c.admin || c.account || c.keys
+      ? { ok: false, status: 403, code: 'SESSION_AUTH_REQUIRED' }
+      : { ok: true };
   }
   // Owner-management routes and the bot endpoint (it uses the owner's voices and caps)
   if ((c.ownerOnly || c.botSpeak || c.admin) && req.role !== 'owner') return { ok: false, status: 403, code: 'OWNER_ONLY' };

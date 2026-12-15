@@ -5,9 +5,10 @@
 ## หน่วยและใครจ่าย
 - **1 บาท = 100 เครดิต** เป็นจำนวนเต็มเสมอ ผู้ใช้ใหม่เริ่มที่ 0
 - ใครจ่าย:
-  - role `user` จ่ายเครดิต
-  - `owner` และ `trusted` ใช้ฟรี
-  - `BOT_API_KEY` ทำงานในนาม owner จึงฟรีเช่นกัน
+  - role `user` (รวมการเรียกผ่าน Personal API Key ของ role `user`) จ่ายเครดิต
+  - `owner` และ `trusted` (รวม Personal API Key ของ role นี้) ใช้ฟรี — ถ้าตั้งวงเงินเครดิตต่อวันบนคีย์ ระบบยังบังคับใช้วงเงินรายวันของคีย์นั้น
+  - `BOT_API_KEY` เดิมทำงานในนาม owner จึงฟรีเช่นกัน
+  - **Service Key (LINE AutoCut)** นับเป็นการใช้งานของ owner ไม่หักเครดิต แต่มี **เพดานต้นทุนรายวัน** (ค่าเริ่มต้น ฿500/วัน แก้ได้ในหน้าแอดมิน → Service Key) ถึงเพดาน → 429 `SERVICE_KEY_DAILY_CAP_REACHED` และแจ้งเตือนที่ 80% (log + แสดงในหน้าแอดมิน)
 - ต้นทุน Gemini บันทึกทุกครั้ง ทั้งคนที่จ่ายและคนที่ใช้ฟรี
 - เครดิตไม่พอ → `402 {"code":"INSUFFICIENT_CREDITS","required":N,"balance":M}` หน้าแอปจะขึ้นแถบเตือน "เครดิตไม่พอ" พร้อมปุ่ม "เติมเครดิต"
 
@@ -44,9 +45,7 @@
 2. เรียก Gemini
 3. ถ้าพัง (รวม Gemini ตอบ HTTP error และการลงทะเบียนเสียงที่ต้องย้อนกลับ) → คืนเครดิตด้วยรายการ `refund_failed_call`
    - คืนได้ครั้งเดียวต่อการหัก: id ของรายการคืน = `refund_<chargeId>`
-4. สำเร็จ → บันทึก `usage/{id}` และบวกยอดรายวัน `stats/{YYYY-MM-DD}` (ตัดวันตามเวลาไทย)
-
-`/api/bot/speak` และ `/mcp` ยังไม่บันทึกลง `stats` (bot ฟรีและมีบัญชีต้นทุนของตัวเองใน `botArchive`) — จะทำในเฟส 4
+4. สำเร็จ → บันทึก `usage/{id}` และบวกยอดรายวัน `stats/{YYYY-MM-DD}` (ตัดวันตามเวลาไทย) — รวมทั้งคำขอผ่าน `/api/bot/speak` และ `/mcp` ด้วย; ถ้าเป็น Personal API Key ที่มีวงเงินรายวัน จะจอง/คืนโควตารายวันพร้อมเครดิต; ถ้าเป็น Service Key จะบันทึกต้นทุนรายวัน/รายเดือนต่อคีย์และแจ้งเตือนเมื่อข้าม 80%
 
 ## ข้อมูลใน Firestore (เฉพาะเซิร์ฟเวอร์ — rules ปฏิเสธ client ทั้งหมด)
 
@@ -58,6 +57,7 @@
 | `stats/{day}` | `chargedCredits`, `costThb` (ทุกคน), `paidCostThb` (เฉพาะการเรียกที่หักเครดิต), `paidCredits` (เครดิตของการเรียกที่มีต้นทุนวัดได้), `calls`, `topupThb`, `topupCredits`, `byFeature` |
 | `config/pricing`, `config/packs`, `config/paymentInfo` | ค่าที่แอดมินแก้ (cache 60 วินาที; ไม่มี/เสีย → ใช้ค่าเริ่มต้น) |
 | `slips/{id}`, `slipRefs/{sha256}` | สลิปและตัวกันสลิปซ้ำ |
+| `apiKeys/{id}`, `apiKeyHashes/{sha256}` | ข้อมูล Personal API Key และ Service Key (เก็บเฉพาะ hash, วงเงินรายวัน, ต้นทุนรายวัน/รายเดือน) |
 | Storage `slips/{uid}/…`, `voice-previews/…` | รูปสลิป, ตัวอย่างเสียงที่ cache ไว้ |
 
 Production ไม่มี Firestore/Storage → เซิร์ฟเวอร์ **ไม่ยอม start** (กันเครดิตหายตอนรีสตาร์ต) ยกเว้นตั้ง `ALLOW_MEMORY_CREDIT_STORE=true` ซึ่งใช้ใน test เท่านั้น
@@ -86,6 +86,7 @@ Production ไม่มี Firestore/Storage → เซิร์ฟเวอร�
 | ราคา | แก้ตารางราคา, เห็นต้นทุน Google ต่อ 100 ตัวอักษร และตัวคูณที่ได้ |
 | แพ็ก & บัญชีรับเงิน | แก้แพ็ก (1–8 แพ็ก) และข้อมูลบัญชีที่แสดงให้ผู้ใช้ (ช่องละ ≤ 120 ตัว) |
 | ผู้ใช้ | ค้นด้วยอีเมล → ยอด, ledger, ปรับเครดิต (+/−, ต้องมีเหตุผล) |
+| Service Key | สร้าง/ยกเลิก service key สำหรับ LINE AutoCut, แก้เพดานต้นทุนรายวัน (ค่าเริ่มต้น ฿500), ดูต้นทุนรายวัน/รายเดือนและป้ายเตือน 80% |
 | สรุป | รายเดือน: รายได้จากการเติม, เครดิตที่ใช้, ต้นทุน Gemini, **ตัวคูณจริง** = (`paidCredits` ÷ 100) ÷ `paidCostThb` เทียบเป้า ×4 — นับเฉพาะการเรียกที่หักเครดิตและมีต้นทุนวัดได้ (ค่าโคลน/ออกแบบไม่มีต้นทุนวัดได้ จึงไม่นำมาคิด) |
 
 ## API
@@ -95,4 +96,5 @@ Production ไม่มี Firestore/Storage → เซิร์ฟเวอร�
 | GET | `/api/credits` | คนที่ล็อกอิน (bot ไม่ได้) — ยอด, ledger 50 รายการ, แพ็ก, ราคา, บัญชีรับเงิน |
 | GET / POST | `/api/credits/slips` | คนที่ล็อกอิน — สลิปของตัวเอง / ส่งสลิป `{packId, imageBase64, mimeType}` (body ≤ 12 MB) |
 | GET | `/api/voices/preview?voiceRef=&language=` | คนที่ล็อกอิน — ตัวอย่างเสียงฟรี (cache ที่เซิร์ฟเวอร์) |
-| * | `/api/admin/slips…`, `/pricing`, `/packs`, `/payment-info`, `/users…`, `/summary` | owner เท่านั้น |
+| * | `/api/keys`, `/api/keys/:id` | คนที่ล็อกอิน (Google Sign-In) — สร้าง/ดู/ยกเลิก Personal API Key ของตัวเอง |
+| * | `/api/admin/slips…`, `/pricing`, `/packs`, `/payment-info`, `/users…`, `/service-keys…`, `/summary` | owner เท่านั้น |

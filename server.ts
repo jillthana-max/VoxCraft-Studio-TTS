@@ -58,8 +58,12 @@ import {
 } from './src/server/voiceRegistry.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
-import { authorizeApiRequest, classifyApiPath, needsTokenRefresh } from './src/server/apiAccess.ts';
-import { BotLimitError, createBotService } from './src/server/botService.ts';
+import { authorizeApiRequest, classifyApiPath, needsTokenRefresh, type ApiActor } from './src/server/apiAccess.ts';
+import { authenticateApiKeyRequest, type ResolvedApiKeyIdentity } from './src/server/apiKeyAuth.ts';
+import { createApiKeyRouter } from './src/server/apiKeyRoutes.ts';
+import { createApiKeyStore } from './src/server/apiKeyStore.ts';
+import { BotLimitError, createBotService, type BotRequestContext } from './src/server/botService.ts';
+import { billableTextChars } from './src/shared/pauseTags.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -85,7 +89,7 @@ import {
 import { encodeWavBytesToMp3 } from './src/utils/mp3Encoder.ts';
 import { estimateUsageCost } from './src/shared/costUtils.ts';
 import { createCreditStore, InsufficientCreditsError } from './src/server/creditStore.ts';
-import { isFreeRole, sendInsufficientCredits, withCharge, type BillingActor, type Quote } from './src/server/billing.ts';
+import { isFreeRole, sendInsufficientCredits, sendKeyLimitError, withCharge, type BillingActor, type Quote } from './src/server/billing.ts';
 import { createConfigStore, createFirestoreConfigBackend, createMemoryConfigBackend } from './src/server/configStore.ts';
 import {
   PricingError,
@@ -628,9 +632,35 @@ async function startServer() {
       headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY || '', 'User-Agent': USER_AGENT },
     });
   }
+  type AuthLocals = {
+    uid: string;
+    email: string;
+    actor: ApiActor;
+    role: StudioRole;
+    tokenRole?: unknown;
+    voiceUid?: string;
+    voiceRole?: StudioRole;
+    onBehalfOf?: string;
+    apiKey?: {
+      id: string;
+      name: string;
+      kind: 'personal' | 'service';
+      dailyCreditLimit: number | null;
+    };
+  };
+  function roleOfEmail(email: string): StudioRole | null {
+    return resolveRole(
+      { email, email_verified: true },
+      parseEmailList(process.env.OWNER_EMAILS),
+      parseEmailList(process.env.ALLOWED_EMAILS),
+      parseEmailList(process.env.USER_EMAILS),
+      parsePublicSignup(process.env.PUBLIC_SIGNUP),
+    );
+  }
   async function actorFrom(res: express.Response): Promise<Actor> {
-    const a = res.locals.authUser as { uid: string; actor: 'user' | 'bot'; role: StudioRole };
+    const a = res.locals.authUser as AuthLocals;
     if (a.actor === 'bot') return { uid: await resolveBotOwnerUid(), role: 'owner' };
+    if (a.actor === 'service_key') return { uid: a.voiceUid || a.uid, role: a.voiceRole ?? 'user' };
     return { uid: a.uid, role: a.role };
   }
   async function assertVoicesAllowed(refs: string[], actor: Actor): Promise<void> {
@@ -644,6 +674,12 @@ async function startServer() {
   // Credits (spec §5.2–5.3): wallets and admin config are server-only Firestore data.
   const adminServices = getAdminServices();
   const creditStore = createCreditStore({
+    hasCredentials: Boolean(adminServices),
+    production: process.env.NODE_ENV === 'production',
+    db: adminServices?.db,
+    allowMemoryInProduction: process.env.ALLOW_MEMORY_CREDIT_STORE === 'true',
+  });
+  const apiKeyStore = createApiKeyStore({
     hasCredentials: Boolean(adminServices),
     production: process.env.NODE_ENV === 'production',
     db: adminServices?.db,
@@ -664,9 +700,15 @@ async function startServer() {
     getPacks: () => configStore.getPacks(),
   });
   async function billingActorFrom(res: express.Response): Promise<BillingActor> {
-    const a = res.locals.authUser as { actor: 'user' | 'bot' };
-    const actor = await actorFrom(res);
-    return { uid: actor.uid, role: actor.role, actor: a.actor };
+    const a = res.locals.authUser as AuthLocals;
+    if (a.actor === 'bot') return { uid: await resolveBotOwnerUid(), role: 'owner', actor: 'bot' };
+    if (a.actor === 'service_key') {
+      return { uid: a.uid, role: 'owner', actor: 'service_key', apiKey: a.apiKey };
+    }
+    if (a.actor === 'personal_key') {
+      return { uid: a.uid, role: a.role, actor: 'personal_key', apiKey: a.apiKey };
+    }
+    return { uid: a.uid, role: a.role, actor: 'user' };
   }
   /** Free roles skip the price table (and its per-request limits); usage is still recorded. */
   async function quoteFor(
@@ -676,7 +718,16 @@ async function startServer() {
     units: number,
     price: (t: PricingTable) => number,
   ): Promise<Quote> {
-    return { credits: isFreeRole(payer) ? 0 : price(await configStore.getPricing()), feature, model, units };
+    const free = isFreeRole(payer);
+    if (free && payer.apiKey?.dailyCreditLimit == null) {
+      return { credits: 0, feature, model, units };
+    }
+    const priced = price(await configStore.getPricing());
+    if (free) {
+      payer.dailyLimitCredits = priced;
+      return { credits: 0, feature, model, units };
+    }
+    return { credits: priced, feature, model, units };
   }
   /** Gemini answered with an HTTP error inside a charged call: throw so the charge is refunded. */
   class UpstreamHttpError extends Error {
@@ -685,6 +736,7 @@ async function startServer() {
     }
   }
   function sendBillingError(res: express.Response, err: unknown): boolean {
+    if (sendKeyLimitError(res, err)) return true;
     if (err instanceof PricingError) {
       res.status(400).json({ code: err.code, error: err.message });
       return true;
@@ -726,16 +778,16 @@ async function startServer() {
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
   const botService = createBotService({
     limits: parseBotLimits(process.env),
-    synthesize: async (input) => {
-      // prebuilt voices need no owner lookup (keeps the bot working without Google credentials)
-      if (isCustomVoiceId(input.voice)) {
+    synthesize: async (input, ctx) => {
+      // Legacy fallback when no per-request checkVoice was supplied
+      if (!ctx?.checkVoice && isCustomVoiceId(input.voice)) {
         await assertVoicesAllowed([input.voice], { uid: await resolveBotOwnerUid(), role: 'owner' });
       }
       return synthesizeForBot(input);
     },
     direct: (input) => runAutoDirect(input),
     findReusableSpeech: findReusableBotSpeech,
-    archiveSpeech: async ({ hash, input, speech, source }) => {
+    archiveSpeech: async ({ hash, input, speech, source, ownerUid, apiKeyId }) => {
       try {
         const archived = await recordBotSpeechArchive({
           text: input.text,
@@ -751,6 +803,8 @@ async function startServer() {
           source,
           usage: speech.usage,
           requestHash: hash,
+          ownerUid,
+          apiKeyId,
         });
         return archived.id;
       } catch {
@@ -768,8 +822,67 @@ async function startServer() {
     getLedger: getBotUsageLedger,
   });
 
+  async function buildBotSpeakContext(auth: AuthLocals, input: BotSpeakInput): Promise<BotRequestContext> {
+    const isManagedKey = auth.actor === 'personal_key' || auth.actor === 'service_key';
+    const voiceActor: Actor =
+      auth.actor === 'bot'
+        ? { uid: await resolveBotOwnerUid(), role: 'owner' }
+        : auth.actor === 'service_key'
+          ? { uid: auth.voiceUid || auth.uid, role: auth.voiceRole ?? 'user' }
+          : { uid: auth.uid, role: auth.role };
+    const payer: BillingActor =
+      auth.actor === 'bot'
+        ? { uid: await resolveBotOwnerUid(), role: 'owner', actor: 'bot' }
+        : auth.actor === 'service_key'
+          ? { uid: auth.uid, role: 'owner', actor: 'service_key', apiKey: auth.apiKey }
+          : auth.actor === 'personal_key'
+            ? { uid: auth.uid, role: auth.role, actor: 'personal_key', apiKey: auth.apiKey }
+            : { uid: auth.uid, role: auth.role, actor: 'user' };
+    const billedChars = billableTextChars(input.text) + input.style.length;
+
+    return {
+      scopeUid: isManagedKey ? voiceActor.uid : undefined,
+      apiKeyId: auth.apiKey?.id,
+      checkVoice: async () => {
+        if (isCustomVoiceId(input.voice)) {
+          await assertVoicesAllowed([input.voice], voiceActor);
+        }
+      },
+      chargeSpeak: async (fn) => {
+        const quote = await quoteFor(payer, 'speak', input.model, billedChars, (t) =>
+          quoteSpeak(t, input.model, billedChars),
+        );
+        const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, fn);
+        return billed.result;
+      },
+    };
+  }
+
+  async function buildBotDirectContext(auth: AuthLocals, textLength: number): Promise<BotRequestContext> {
+    const isManagedKey = auth.actor === 'personal_key' || auth.actor === 'service_key';
+    const voiceUid = auth.actor === 'service_key' ? auth.voiceUid || auth.uid : auth.uid;
+    const payer: BillingActor =
+      auth.actor === 'bot'
+        ? { uid: await resolveBotOwnerUid(), role: 'owner', actor: 'bot' }
+        : auth.actor === 'service_key'
+          ? { uid: auth.uid, role: 'owner', actor: 'service_key', apiKey: auth.apiKey }
+          : auth.actor === 'personal_key'
+            ? { uid: auth.uid, role: auth.role, actor: 'personal_key', apiKey: auth.apiKey }
+            : { uid: auth.uid, role: auth.role, actor: 'user' };
+
+    return {
+      scopeUid: isManagedKey ? voiceUid : undefined,
+      apiKeyId: auth.apiKey?.id,
+      chargeDirect: async (fn) => {
+        const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', textLength, (t) => quoteDirect(t, textLength));
+        const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, fn);
+        return billed.result;
+      },
+    };
+  }
+
   // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
-  // a verified Firebase ID token in the owner allowlist OR a valid server-side BOT_API_KEY.
+  // a verified Firebase ID token, a personal/service API key, OR the transitional BOT_API_KEY.
   app.use('/api', async (req, res, next) => {
     if (req.path === '/health') {
       next();
@@ -778,48 +891,60 @@ async function startServer() {
 
     // Case-insensitive classification (Express routing ignores case) — see apiAccess.ts
     const route = classifyApiPath(req.path, req.method);
-    const isOwnerOnlyRoute = route.ownerOnly;
-    const isSessionRoute = route.session;
     const isPaidEndpoint = route.paid;
 
-    // Path A: Trusted Bot API Key authentication (for external bots / automation)
-    const providedBotKey = extractBotApiKey(req.headers);
-    if ((isOwnerOnlyRoute || isSessionRoute || route.admin || route.account) && verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
-      res.status(403).json({
-        code: 'OWNER_AUTH_REQUIRED',
-        error: 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.',
+    // Path A: API Key authentication (legacy BOT_API_KEY, personal vxk_ key, or service vxs_ key)
+    const keyAuth = await authenticateApiKeyRequest(req.headers, {
+      apiKeys: apiKeyStore,
+      legacyBotApiKey: process.env.BOT_API_KEY,
+      roleOfEmail,
+      ip: req.ip,
+    });
+    if (keyAuth.matched) {
+      if (!keyAuth.ok) {
+        res.status(keyAuth.status).json({ code: keyAuth.code, error: keyAuth.error });
+        return;
+      }
+      const identity = keyAuth.identity;
+      const access = authorizeApiRequest({
+        path: req.path,
+        method: req.method,
+        actor: identity.actor,
+        role: identity.role,
       });
-      return;
-    }
-
-    if (!isOwnerOnlyRoute && !isSessionRoute && !route.admin && !route.account) {
-      if (verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
-        const botKey = `bot:${req.ip || 'default'}`;
-        const generalCheck = botGeneralLimiter.check(botKey);
-        if (!generalCheck.allowed) {
-          res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+      if (!access.ok) {
+        res.status(access.status).json({
+          code: access.code,
+          error:
+            access.code === 'OWNER_AUTH_REQUIRED'
+              ? 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.'
+              : 'API keys cannot access account or admin management endpoints. Sign in with Google.',
+        });
+        return;
+      }
+      const generalCheck = botGeneralLimiter.check(identity.limiterKey);
+      if (!generalCheck.allowed) {
+        res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+        res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: `Bot rate limit exceeded. Please wait ${generalCheck.retryAfterSec}s.`,
+        });
+        return;
+      }
+      if (isPaidEndpoint) {
+        const paidCheck = botPaidLimiter.check(identity.limiterKey);
+        if (!paidCheck.allowed) {
+          res.setHeader('Retry-After', String(paidCheck.retryAfterSec));
           res.status(429).json({
             code: 'RATE_LIMITED',
-            error: `Bot rate limit exceeded. Please wait ${generalCheck.retryAfterSec}s.`,
+            error: `Bot synthesis rate limit reached to protect billing. Please wait ${paidCheck.retryAfterSec}s.`,
           });
           return;
         }
-        if (isPaidEndpoint) {
-          const paidCheck = botPaidLimiter.check(botKey);
-          if (!paidCheck.allowed) {
-            res.setHeader('Retry-After', String(paidCheck.retryAfterSec));
-            res.status(429).json({
-              code: 'RATE_LIMITED',
-              error: `Bot synthesis rate limit reached to protect billing. Please wait ${paidCheck.retryAfterSec}s.`,
-            });
-            return;
-          }
-        }
-        // Transitional (spec §5.11): BOT_API_KEY acts as the owner
-        res.locals.authUser = { uid: 'bot', email: 'bot@internal', actor: 'bot', role: 'owner' };
-        next();
-        return;
       }
+      res.locals.authUser = identity;
+      next();
+      return;
     }
 
     // Path B: Verified Firebase Google Sign-In ID token (owner allowlist)
@@ -900,6 +1025,18 @@ async function startServer() {
   // Wallet + slip top-ups for the signed-in user (spec §5.5)
   app.use('/api/credits', createCreditRouter({ credits: creditStore, config: configStore, slips: slipService }));
 
+  // Personal API key management for signed-in users (spec §5.7)
+  app.use(
+    '/api/keys',
+    createApiKeyRouter({
+      keys: apiKeyStore,
+      getMcpUrl: (req) => {
+        const base = (process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`).replace(/\/+$/, '');
+        return `${base}/mcp`;
+      },
+    }),
+  );
+
   // Owner-only admin (spec §5.8) — the /api gate answers 403 OWNER_ONLY to everyone else
   app.use(
     '/api/admin',
@@ -907,6 +1044,7 @@ async function startServer() {
       credits: creditStore,
       config: configStore,
       slips: slipService,
+      apiKeys: apiKeyStore,
       readSlipImage: async (p) => {
         const bucket = getAdminServices()?.bucket;
         if (!bucket || !p.startsWith('slips/')) return null;
@@ -923,14 +1061,7 @@ async function startServer() {
           throw err;
         }
       },
-      roleOfEmail: (email) =>
-        resolveRole(
-          { email, email_verified: true },
-          parseEmailList(process.env.OWNER_EMAILS),
-          parseEmailList(process.env.ALLOWED_EMAILS),
-          parseEmailList(process.env.USER_EMAILS),
-          parsePublicSignup(process.env.PUBLIC_SIGNUP),
-        ),
+      roleOfEmail,
     }),
   );
 
@@ -975,7 +1106,9 @@ async function startServer() {
     }
 
     try {
-      const result = await botService.speak(validated.data, 'api');
+      const authUser = res.locals.authUser as AuthLocals;
+      const ctx = await buildBotSpeakContext(authUser, validated.data);
+      const result = await botService.speak(validated.data, 'api', ctx);
       const archiveId = result.archiveId;
 
       if (validated.data.responseType === 'audio') {
@@ -1002,6 +1135,7 @@ async function startServer() {
         usage: result.usage,
       });
     } catch (err) {
+      if (sendBillingError(res, err)) return;
       if (err instanceof BotLimitError) {
         res.status(429).json({ code: err.code, error: err.message });
         return;
@@ -1015,16 +1149,36 @@ async function startServer() {
     }
   }));
 
-  // 0a. Owner-Only Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
+  // 0a. Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
+  // Owner Google Sign-In sees owner + legacy records; personal/service keys see only their own records.
+  function botHistoryScope(res: express.Response): { ownerUid: string; includeLegacy: boolean } | null {
+    const authUser = res.locals.authUser as AuthLocals | undefined;
+    if (!authUser) return null;
+    if (authUser.actor === 'user' && authUser.role === 'owner') {
+      return { ownerUid: authUser.uid, includeLegacy: true };
+    }
+    if (authUser.actor === 'personal_key') {
+      return { ownerUid: authUser.uid, includeLegacy: false };
+    }
+    if (authUser.actor === 'service_key') {
+      return { ownerUid: authUser.voiceUid || authUser.uid, includeLegacy: false };
+    }
+    return null;
+  }
+
   app.get('/api/bot/history', asyncRoute(async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
-    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
-      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+    const scope = botHistoryScope(res);
+    if (!scope) {
+      res.status(403).json({ error: 'Owner Google Sign-In or API key required.' });
       return;
     }
     try {
       const forceCleanup = req.query.cleanup === '1' || req.query.cleanup === 'true';
-      const snapshot = await getBotArchiveSnapshot({ forceCleanup });
+      const snapshot = await getBotArchiveSnapshot({
+        forceCleanup,
+        ownerUid: scope.ownerUid,
+        includeLegacy: scope.includeLegacy,
+      });
       res.json(snapshot);
     } catch (err) {
       if (sendBillingError(res, err)) return;
@@ -1034,9 +1188,9 @@ async function startServer() {
   }));
 
   app.get('/api/bot/history/:id/audio', asyncRoute(async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
-    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
-      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+    const scope = botHistoryScope(res);
+    if (!scope) {
+      res.status(403).json({ error: 'Owner Google Sign-In or API key required.' });
       return;
     }
     const id = req.params.id;
@@ -1045,7 +1199,7 @@ async function startServer() {
       return;
     }
     try {
-      const audio = await getBotAudioBuffer(id);
+      const audio = await getBotAudioBuffer(id, scope);
       if (!audio) {
         res.status(404).json({ error: 'Bot audio file not found or already expired.' });
         return;
@@ -1067,9 +1221,9 @@ async function startServer() {
   }));
 
   app.delete('/api/bot/history/:id', asyncRoute(async (req, res) => {
-    const authUser = res.locals.authUser as { actor?: string; role?: string } | undefined;
-    if (authUser?.actor !== 'user' || authUser.role !== 'owner') {
-      res.status(403).json({ error: 'Owner Google Sign-In required.' });
+    const scope = botHistoryScope(res);
+    if (!scope) {
+      res.status(403).json({ error: 'Owner Google Sign-In or API key required.' });
       return;
     }
     const id = req.params.id;
@@ -1078,7 +1232,7 @@ async function startServer() {
       return;
     }
     try {
-      const deleted = await deleteBotRecord(id);
+      const deleted = await deleteBotRecord(id, scope);
       res.json({ deleted, id });
     } catch (err) {
       if (sendBillingError(res, err)) return;
@@ -1125,30 +1279,57 @@ async function startServer() {
     res.status(405).json({ error: 'Method Not Allowed. Use POST for Streamable HTTP MCP requests.' });
   });
 
-  app.delete('/mcp', (req, res) => {
-    const providedBotKey = extractBotApiKey(req.headers);
-    if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
-      res.status(401).json({ error: 'Unauthorized. Provide a valid X-Bot-Api-Key header.' });
+  app.delete('/mcp', asyncRoute(async (req, res) => {
+    const keyAuth = await authenticateApiKeyRequest(req.headers, {
+      apiKeys: apiKeyStore,
+      legacyBotApiKey: process.env.BOT_API_KEY,
+      roleOfEmail,
+      ip: req.ip,
+    });
+    if (!keyAuth.matched) {
+      res.status(401).json({ error: 'Unauthorized. Provide a valid API key.' });
+      return;
+    }
+    if (!keyAuth.ok) {
+      res.status(keyAuth.status).json({ code: keyAuth.code, error: keyAuth.error });
       return;
     }
     res.status(204).end();
-  });
+  }));
 
   app.post('/mcp', asyncRoute(async (req, res) => {
-    const providedBotKey = extractBotApiKey(req.headers);
-    if (!verifyBotApiKey(providedBotKey, process.env.BOT_API_KEY)) {
+    const keyAuth = await authenticateApiKeyRequest(req.headers, {
+      apiKeys: apiKeyStore,
+      legacyBotApiKey: process.env.BOT_API_KEY,
+      roleOfEmail,
+      ip: req.ip,
+    });
+    if (!keyAuth.matched) {
       res.status(401).json({
         jsonrpc: '2.0',
         id: null,
         error: {
           code: -32001,
-          message: 'Unauthorized. Provide a valid X-Bot-Api-Key or Authorization: Bearer <BOT_API_KEY> header.',
+          message: 'Unauthorized. Provide a valid API key via Authorization: Bearer <key> or X-Api-Key header.',
+        },
+      });
+      return;
+    }
+    if (!keyAuth.ok) {
+      res.status(keyAuth.status).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: keyAuth.status === 400 ? -32602 : -32001,
+          message: keyAuth.error,
+          data: { code: keyAuth.code },
         },
       });
       return;
     }
 
-    const botKey = `mcp:${req.ip || 'default'}`;
+    const identity: ResolvedApiKeyIdentity = keyAuth.identity;
+    const botKey = `mcp:${identity.limiterKey}`;
     const generalCheck = botGeneralLimiter.check(botKey);
     if (!generalCheck.allowed) {
       res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
@@ -1169,7 +1350,8 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const generated = await botService.speak(input, 'mcp');
+        const ctx = await buildBotSpeakContext(identity, input);
+        const generated = await botService.speak(input, 'mcp', ctx);
         return {
           audioBase64: generated.buffer.toString('base64'),
           mimeType: generated.mimeType,
@@ -1187,17 +1369,24 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const { reused: _reused, ...directed } = await botService.direct(input, 'mcp');
+        const ctx = await buildBotDirectContext(identity, input.text.length);
+        const { reused: _reused, ...directed } = await botService.direct(input, 'mcp', ctx);
         return directed;
       },
       listCustomVoices: async () => {
-        // the bot acts as the owner: its own registered voices plus legacy unregistered ones
-        const ownerUid = await resolveBotOwnerUid();
+        const voiceUid =
+          identity.actor === 'bot'
+            ? await resolveBotOwnerUid()
+            : identity.actor === 'service_key'
+              ? identity.voiceUid || identity.uid
+              : identity.uid;
+        const allowLegacy =
+          identity.actor === 'bot' || (identity.actor === 'personal_key' && identity.role === 'owner');
         const voices = await fetchProjectCustomVoices();
         const out = [];
         for (const v of voices) {
           const rec = await getVoice(v.voiceRef);
-          if (rec ? rec.ownerUid === ownerUid && !rec.deletedAtMs : true) out.push(v);
+          if (rec ? rec.ownerUid === voiceUid && !rec.deletedAtMs : allowLegacy) out.push(v);
         }
         return out;
       },
@@ -1243,7 +1432,7 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'speak', data.model, billedChars, (t) => quoteSpeak(t, data.model, billedChars));
-      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         let finalWav: Buffer;
         let durationSec: number;
         let totalInputTokens = 0;
@@ -1374,7 +1563,7 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', totalChars, (t) => quoteDirect(t, totalChars));
-      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const { ai } = getClients();
         const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
@@ -1464,7 +1653,7 @@ async function startServer() {
       const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
         wavSec !== null ? quoteTranscribe(t, wavSec, 0).credits : quoteTranscribe(t, Number(durationSec), audioBytes).credits,
       );
-      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const { ttsAi } = getClients();
         const response = await ttsAi.models.generateContent({
           model: 'gemini-3.5-transcribe',
@@ -1960,7 +2149,7 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'clone', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'clone'));
-      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
         const payload = {
           store: Boolean(store),
@@ -2053,7 +2242,7 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'design', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'design'));
-      const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
         const payload = {
           store: Boolean(store),

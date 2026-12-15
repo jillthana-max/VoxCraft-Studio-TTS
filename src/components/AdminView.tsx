@@ -1,11 +1,28 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ttsCostPer100CharsThb, type CreditPack, type PricingTable } from '../shared/pricing';
 import { authFetch } from '../utils/firebase';
 import { formatCredits } from '../utils/creditFormat';
 import type { LedgerRow, PaymentInfo } from '../utils/creditsApi';
 
-type AdminTab = 'slips' | 'pricing' | 'packs' | 'users' | 'summary';
+type AdminTab = 'slips' | 'pricing' | 'packs' | 'users' | 'serviceKeys' | 'summary';
+
+interface AdminServiceKey {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAtMs: number;
+  lastUsedAtMs: number | null;
+  revokedAtMs: number | null;
+  dailyCostCapThb: number;
+  dayCostThb: number;
+  dayCalls: number;
+  monthKey: string;
+  monthCostThb: number;
+  monthCalls: number;
+  dayCostPct: number;
+  alert80: boolean;
+}
 
 interface AdminSlip {
   id: string;
@@ -576,6 +593,253 @@ function SummaryTab({ target }: { target: number }) {
   );
 }
 
+// ---------------------------------------------------------------- service keys
+
+function ServiceKeysTab() {
+  const [keys, setKeys] = useState<AdminServiceKey[]>([]);
+  const [name, setName] = useState('');
+  const [cap, setCap] = useState('500');
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [newSecret, setNewSecret] = useState<{ secret: string; name: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<{ keys: AdminServiceKey[] }>('/service-keys');
+      setKeys(r.keys);
+      const nextEdits: Record<string, string> = {};
+      for (const k of r.keys) nextEdits[k.id] = String(k.dailyCostCapThb);
+      setEdits(nextEdits);
+    } catch (err) {
+      setMsg({ ok: false, text: String((err as Error).message) });
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setMsg({ ok: false, text: 'กรุณาตั้งชื่อ Service Key' });
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    try {
+      const created = await api<{ key: AdminServiceKey; secret: string }>('/service-keys', {
+        method: 'POST',
+        json: { name: name.trim(), dailyCostCapThb: Number(cap) },
+      });
+      setNewSecret({ secret: created.secret, name: created.key.name });
+      setName('');
+      setCap('500');
+      setMsg({ ok: true, text: 'สร้าง Service Key แล้ว กรุณาคัดลอกเก็บไว้ตอนนี้' });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: String((err as Error).message) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveCap = async (id: string) => {
+    setMsg(null);
+    try {
+      await api(`/service-keys/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        json: { dailyCostCapThb: Number(edits[id]) },
+      });
+      setMsg({ ok: true, text: 'อัปเดตเพดานต้นทุนรายวันแล้ว' });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: String((err as Error).message) });
+    }
+  };
+
+  const revoke = async (k: AdminServiceKey) => {
+    if (!window.confirm(`ยืนยันยกเลิก Service Key "${k.name}" (${k.prefix}…)?`)) return;
+    setMsg(null);
+    try {
+      await api(`/service-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+      setMsg({ ok: true, text: `ยกเลิก "${k.name}" แล้ว` });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: String((err as Error).message) });
+    }
+  };
+
+  const copySecret = async () => {
+    if (!newSecret) return;
+    await navigator.clipboard.writeText(newSecret.secret).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="text-xs text-[var(--text-secondary)]">
+        Service Key สำหรับ LINE AutoCut — นับเป็นการใช้งานของเจ้าของ (ไม่หักเครดิต) แต่จำกัดเพดานต้นทุนต่อวัน และต้องส่ง header{' '}
+        <code className="font-mono">X-On-Behalf-Of: line:&lt;userId&gt;</code> ทุกคำขอ
+      </div>
+
+      {newSecret && (
+        <div className="rounded-lg border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <span>คัดลอก Service Key "{newSecret.name}" เก็บไว้ตอนนี้ (แสดงครั้งเดียว)</span>
+            <button type="button" onClick={() => setNewSecret(null)} className={btnGhost}>
+              ปิด
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="flex-1 break-all rounded bg-[var(--bg-surface-alt)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]">
+              {newSecret.secret}
+            </code>
+            <button type="button" onClick={() => void copySecret()} className={btnPrimary}>
+              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copied ? 'คัดลอกแล้ว' : 'คัดลอกคีย์'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <form onSubmit={create} className={`${card} grid gap-3 sm:grid-cols-[1fr_180px_auto] sm:items-end`}>
+        <label className="space-y-1 text-xs text-[var(--text-secondary)]">
+          <span>ชื่อ Service Key</span>
+          <input
+            className={`${input} w-full`}
+            placeholder="เช่น LINE AutoCut Prod"
+            maxLength={80}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label className="space-y-1 text-xs text-[var(--text-secondary)]">
+          <span>เพดานต้นทุน/วัน (บาท)</span>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            className={`${input} w-full font-mono-num`}
+            value={cap}
+            onChange={(e) => setCap(e.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy} className={btnPrimary}>
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>สร้าง Service Key</span>
+        </button>
+      </form>
+
+      <div className="flex items-center justify-between">
+        <Notice msg={msg} />
+        <button type="button" onClick={() => void load()} className={btnGhost}>
+          <RefreshCw className="h-3.5 w-3.5" /> รีเฟรช
+        </button>
+      </div>
+
+      {keys.length === 0 ? (
+        <p className="text-sm text-[var(--text-muted)]">ยังไม่มี Service Key</p>
+      ) : (
+        <div className="space-y-3">
+          {keys.map((k) => {
+            const revoked = Boolean(k.revokedAtMs);
+            const atCap = k.dailyCostCapThb > 0 && k.dayCostThb >= k.dailyCostCapThb;
+            const pct = Math.min(100, k.dayCostPct);
+            return (
+              <div key={k.id} className={`${card} space-y-3`}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                      <span className={`font-semibold ${revoked ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}`}>
+                        {k.name}
+                      </span>
+                      <code className="rounded bg-[var(--bg-surface-alt)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-secondary)]">
+                        {k.prefix}…
+                      </code>
+                      {revoked && (
+                        <span className="rounded-full bg-[var(--bg-surface-alt)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+                          ยกเลิกแล้ว
+                        </span>
+                      )}
+                      {!revoked && atCap && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-danger)]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--status-danger)]">
+                          <AlertTriangle className="h-3 w-3" /> เต็มเพดานวันนี้ ({k.dayCostPct.toFixed(0)}%)
+                        </span>
+                      )}
+                      {!revoked && !atCap && k.alert80 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-500">
+                          <AlertTriangle className="h-3 w-3" /> ถึง 80% ของเพดาน ({k.dayCostPct.toFixed(0)}%)
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      สร้าง: {fmtDate(new Date(k.createdAtMs).toISOString())} · ใช้ล่าสุด:{' '}
+                      {k.lastUsedAtMs ? fmtDate(new Date(k.lastUsedAtMs).toISOString()) : 'ยังไม่เคยใช้'}
+                    </div>
+                  </div>
+                  {!revoked && (
+                    <button
+                      type="button"
+                      onClick={() => void revoke(k)}
+                      className={`${btnGhost} text-[var(--status-danger)]`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> ยกเลิกคีย์
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3 text-xs">
+                  <div className="rounded bg-[var(--bg-surface-alt)] p-2.5">
+                    <div className="text-[var(--text-muted)]">ต้นทุนวันนี้ ({k.dayCalls} ครั้ง)</div>
+                    <div className="font-mono-num text-sm font-bold text-[var(--text-primary)]">
+                      ฿{k.dayCostThb.toFixed(2)} / ฿{k.dailyCostCapThb.toFixed(0)}
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                      <div
+                        className={`h-full ${atCap ? 'bg-[var(--status-danger)]' : k.alert80 ? 'bg-amber-500' : 'bg-[var(--accent)]'}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded bg-[var(--bg-surface-alt)] p-2.5">
+                    <div className="text-[var(--text-muted)]">ต้นทุนเดือนนี้ ({k.monthKey})</div>
+                    <div className="font-mono-num text-sm font-bold text-[var(--text-primary)]">
+                      ฿{k.monthCostThb.toFixed(2)} ({k.monthCalls} ครั้ง)
+                    </div>
+                  </div>
+                  {!revoked && (
+                    <div className="flex items-end gap-2">
+                      <label className="flex-1 space-y-1 text-[var(--text-muted)]">
+                        <span>แก้เพดาน/วัน (฿)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          className={`${input} w-full font-mono-num`}
+                          value={edits[k.id] ?? String(k.dailyCostCapThb)}
+                          onChange={(e) => setEdits((prev) => ({ ...prev, [k.id]: e.target.value }))}
+                        />
+                      </label>
+                      <button type="button" onClick={() => void saveCap(k.id)} className={btnPrimary}>
+                        บันทึก
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- view
 
 export function AdminView({ pricing }: { pricing: PricingTable | null }) {
@@ -585,6 +849,7 @@ export function AdminView({ pricing }: { pricing: PricingTable | null }) {
     ['pricing', 'ราคา'],
     ['packs', 'แพ็ก & บัญชีรับเงิน'],
     ['users', 'ผู้ใช้'],
+    ['serviceKeys', 'Service Key'],
     ['summary', 'สรุป'],
   ];
   return (
@@ -605,6 +870,7 @@ export function AdminView({ pricing }: { pricing: PricingTable | null }) {
       {tab === 'pricing' && <PricingTab />}
       {tab === 'packs' && <PacksTab />}
       {tab === 'users' && <UsersTab />}
+      {tab === 'serviceKeys' && <ServiceKeysTab />}
       {tab === 'summary' && <SummaryTab target={pricing?.multiplier ?? 4} />}
     </section>
   );

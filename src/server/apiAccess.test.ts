@@ -55,3 +55,29 @@ test('needsTokenRefresh when the claim changed or the presented token lacks the 
   assert.equal(needsTokenRefresh(false, 'trusted', 'owner'), true);
   assert.equal(needsTokenRefresh(false, 'owner', 'owner'), false);
 });
+
+test('bot key is refused on /keys, while signed-in users of any role may manage their own keys', () => {
+  assert.deepEqual(authorizeApiRequest({ path: '/keys', method: 'GET', ...bot }), {
+    ok: false,
+    status: 403,
+    code: 'OWNER_AUTH_REQUIRED',
+  });
+  for (const role of ['owner', 'trusted', 'user'] as const) {
+    assert.deepEqual(authorizeApiRequest({ path: '/keys', method: 'POST', ...user(role) }), { ok: true });
+  }
+});
+
+test('personal_key and service_key may use /bot/speak, /bot/history, /voices, /tts, but not /admin, /credits, /keys, /auth/me, /bot/usage', () => {
+  for (const actor of ['personal_key', 'service_key'] as const) {
+    for (const allowed of ['/bot/speak', '/bot/history', '/bot/history/abc/audio', '/tts/speak', '/voices', '/voices/replicate']) {
+      assert.deepEqual(authorizeApiRequest({ path: allowed, method: 'POST', actor, role: 'user' }), { ok: true }, `${actor} ${allowed}`);
+    }
+    for (const denied of ['/admin/service-keys', '/credits', '/keys', '/auth/me', '/bot/usage/reset']) {
+      assert.deepEqual(
+        authorizeApiRequest({ path: denied, method: 'GET', actor, role: 'owner' }),
+        { ok: false, status: 403, code: 'SESSION_AUTH_REQUIRED' },
+        `${actor} ${denied}`,
+      );
+    }
+  }
+});
