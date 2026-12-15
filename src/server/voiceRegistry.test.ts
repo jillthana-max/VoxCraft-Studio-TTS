@@ -21,9 +21,20 @@ test('voice registry stores, lists per owner and soft-deletes (memory mode)', as
   assert.equal(await reg.getVoice('voice_missing'), null);
   assert.deepEqual((await reg.listVoicesOwnedBy('u1')).map((v) => v.voiceRef).sort(), ['voice_r1', 'voice_r2']);
 
-  await reg.markVoiceDeleted('voice_r1');
+  await reg.markVoiceDeleted('voice_r1', 1_700_000_000_000);
   assert.deepEqual((await reg.listVoicesOwnedBy('u1')).map((v) => v.voiceRef), ['voice_r2']);
-  assert.ok((await reg.getVoice('voice_r1'))?.deletedAtMs);
+  const deletedRec = await reg.getVoice('voice_r1');
+  assert.equal(deletedRec?.deletedAtMs, 1_700_000_000_000);
+  assert.equal(deletedRec?.purgeAfterMs, 1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000);
+
+  // Not expired before 1 year; expired at 1 year
+  const before = await reg.listExpiredDeletedVoices(1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000 - 1);
+  assert.equal(before.some((v) => v.voiceRef === 'voice_r1'), false);
+  const after = await reg.listExpiredDeletedVoices(1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000);
+  assert.equal(after.some((v) => v.voiceRef === 'voice_r1'), true);
+
+  await reg.hardDeleteVoice('voice_r1');
+  assert.equal(await reg.getVoice('voice_r1'), null);
 });
 
 test('claimVoiceIfUnregistered never overwrites an existing registration (memory mode)', async () => {

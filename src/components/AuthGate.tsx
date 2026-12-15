@@ -12,6 +12,7 @@ interface AuthGateProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onSetLocale: (locale: AppLocale) => void;
+  onOpenLegal?: (docId: 'terms' | 'privacy') => void;
 }
 
 export function AuthGate({
@@ -23,6 +24,7 @@ export function AuthGate({
   onSignIn,
   onSignOut,
   onSetLocale,
+  onOpenLegal,
 }: AuthGateProps) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
@@ -163,6 +165,26 @@ export function AuthGate({
           </div>
         )}
       </div>
+
+      {onOpenLegal && (
+        <footer className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+          <button
+            type="button"
+            onClick={() => onOpenLegal('terms')}
+            className="underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+          >
+            เงื่อนไขการใช้งาน
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onOpenLegal('privacy')}
+            className="underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+          >
+            นโยบายความเป็นส่วนตัว
+          </button>
+        </footer>
+      )}
     </div>
   );
 }

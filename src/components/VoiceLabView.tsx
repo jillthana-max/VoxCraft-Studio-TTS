@@ -37,6 +37,8 @@ import type {
 import { convertBlobToWavBase64, formatDuration } from '../utils/audioClient';
 import { formatCredits } from '../utils/creditFormat';
 import { quoteVoiceCreation, type PricingTable } from '../shared/pricing';
+import { VOICE_CLONE_CONSENT_SUMMARY_TH } from '../shared/legal/privacy';
+import { VOICE_CLONE_CONSENT_VERSION, type LegalStatusPayload } from '../shared/legal/versions';
 import { authFetch } from '../utils/firebase';
 import { t } from '../utils/i18n';
 
@@ -66,6 +68,9 @@ interface VoiceLabViewProps {
   onDeleteCustomVoice: (id: string) => void;
   /** Price table for credit labels; null for free roles (owner/trusted). */
   pricing?: PricingTable | null;
+  legalStatus?: LegalStatusPayload | null;
+  onLegalStatusChange?: (status: LegalStatusPayload) => void;
+  onOpenLegal?: (docId: 'terms' | 'privacy') => void;
 }
 
 interface AudioCaptureSlotProps {
@@ -266,6 +271,9 @@ export function VoiceLabView({
   onAddCustomVoice,
   onDeleteCustomVoice,
   pricing = null,
+  legalStatus = null,
+  onLegalStatusChange,
+  onOpenLegal,
 }: VoiceLabViewProps) {
   const [subTab, setSubTab] = useState<VoiceLabSubTab>('library');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -297,6 +305,7 @@ export function VoiceLabView({
   const [sourceBlob, setSourceBlob] = useState<Blob | null>(null);
   const [consentBlob, setConsentBlob] = useState<Blob | null>(null);
   const [cloneStore, setCloneStore] = useState(true);
+  const [cloneConsentAccepted, setCloneConsentAccepted] = useState(false);
   const [cloning, setCloning] = useState(false);
   const [cloneFeedback, setCloneFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
@@ -451,6 +460,16 @@ export function VoiceLabView({
       });
       return;
     }
+    if (!cloneConsentAccepted) {
+      setCloneFeedback({
+        type: 'err',
+        text:
+          locale === 'th'
+            ? 'กรุณาติ๊กยอมรับเงื่อนไขการโคลนเสียงและสิทธิ์ในเสียง (PDPA) ก่อนดำเนินการ'
+            : 'Please accept the voice-cloning consent terms before proceeding.',
+      });
+      return;
+    }
 
     setCloning(true);
     try {
@@ -469,6 +488,7 @@ export function VoiceLabView({
           consentAudioBase64: consent.base64,
           consentMimeType: consent.mimeType,
           store: cloneStore,
+          acceptedVoiceCloneVersion: VOICE_CLONE_CONSENT_VERSION,
         }),
       });
 
@@ -476,6 +496,17 @@ export function VoiceLabView({
       if (!resp.ok) {
         setCloneFeedback({ type: 'err', text: data.error || 'Voice cloning request failed.' });
         return;
+      }
+      if (legalStatus?.needsVoiceCloneAcceptance && onLegalStatusChange) {
+        onLegalStatusChange({
+          ...legalStatus,
+          needsVoiceCloneAcceptance: false,
+          accepted: {
+            ...legalStatus.accepted,
+            voiceCloneVersion: VOICE_CLONE_CONSENT_VERSION,
+            voiceCloneAcceptedAtMs: Date.now(),
+          },
+        });
       }
 
       const voiceRef = data.voiceRef;
@@ -1271,6 +1302,47 @@ export function VoiceLabView({
                   </div>
                 </div>
 
+                {/* BL-040: Explicit voice-cloning consent checkbox */}
+                <div className="space-y-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      คำยินยอมการโคลนเสียง (PDPA)
+                    </span>
+                    <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                      เวอร์ชัน {VOICE_CLONE_CONSENT_VERSION}
+                      {legalStatus && !legalStatus.needsVoiceCloneAcceptance ? ' · ยอมรับแล้ว' : ' · ต้องยอมรับใหม่'}
+                    </span>
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2.5 leading-relaxed text-[var(--text-secondary)]">
+                    <input
+                      id="checkbox-voice-clone-consent"
+                      type="checkbox"
+                      checked={cloneConsentAccepted}
+                      onChange={(e) => setCloneConsentAccepted(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                    />
+                    <span>{VOICE_CLONE_CONSENT_SUMMARY_TH}</span>
+                  </label>
+                  {onOpenLegal && (
+                    <div className="flex flex-wrap items-center gap-3 pl-6 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => onOpenLegal('terms')}
+                        className="text-[var(--accent)] underline-offset-4 hover:underline"
+                      >
+                        อ่านเงื่อนไขการใช้งาน
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLegal('privacy')}
+                        className="text-[var(--accent)] underline-offset-4 hover:underline"
+                      >
+                        อ่านนโยบายความเป็นส่วนตัว
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {cloneFeedback && (
                   <p
                     role="status"
@@ -1286,7 +1358,7 @@ export function VoiceLabView({
 
                 <button
                   type="submit"
-                  disabled={cloning}
+                  disabled={cloning || !cloneConsentAccepted}
                   className="inline-flex h-10 items-center gap-2 rounded-md bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   {cloning ? (

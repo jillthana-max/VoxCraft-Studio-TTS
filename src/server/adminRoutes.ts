@@ -8,6 +8,7 @@ import { ConfigValidationError, type ConfigStore } from './configStore.ts';
 import { CreditInputError, InsufficientCreditsError, type CreditStore, type DayStats } from './creditStore.ts';
 import { publicSlip, sendSlipError } from './creditRoutes.ts';
 import { asyncRoute } from './processGuards.ts';
+import type { RetentionCleanupResult } from './consentRetention.ts';
 import type { SlipService, SlipStatus } from './slipStore.ts';
 
 export interface AdminDeps {
@@ -17,6 +18,7 @@ export interface AdminDeps {
   readSlipImage(path: string): Promise<Buffer | null>;
   findUserByEmail(email: string): Promise<{ uid: string; email: string } | null>;
   roleOfEmail(email: string): StudioRole | null;
+  runRetentionCleanup?: () => Promise<RetentionCleanupResult>;
 }
 
 export function summarize(days: DayStats[]) {
@@ -175,6 +177,16 @@ export function createAdminRouter(deps: AdminDeps) {
     }
     const days = await deps.credits.getStats(from, to);
     res.json({ days, totals: summarize(days) });
+  }));
+
+  // ---- retention cleanup (BL-041): purges expired 1-year voice consent & deleted legal records
+  router.post('/retention/cleanup', route(async (_req, res) => {
+    if (!deps.runRetentionCleanup) {
+      res.status(501).json({ error: 'Retention cleanup is not configured.' });
+      return;
+    }
+    const result = await deps.runRetentionCleanup();
+    res.json(result);
   }));
 
   return router;

@@ -12,13 +12,33 @@ export function classifyApiPath(path: string, method: string) {
   return {
     ownerOnly: p.startsWith('/bot/history') || p.startsWith('/bot/usage'),
     admin: p === '/admin' || p.startsWith('/admin/'),
-    account: p === '/credits' || p.startsWith('/credits/'),
+    account:
+      p === '/credits' ||
+      p.startsWith('/credits/') ||
+      p === '/account' ||
+      p.startsWith('/account/') ||
+      p === '/legal' ||
+      p.startsWith('/legal/'),
     session: p === '/auth/me',
+    legal: p === '/legal' || p.startsWith('/legal/'),
+    accountDelete: p === '/account' && method.toUpperCase() === 'DELETE',
     botSpeak: p === '/bot/speak',
     paid:
       method.toUpperCase() === 'POST' &&
       (p.startsWith('/tts/') || p === '/bot/speak' || p === '/voices/replicate' || p === '/voices/design'),
   };
+}
+
+/**
+ * Signed-in human users must accept the current Terms & Privacy version before using
+ * studio/API routes. Auth status, legal acceptance endpoints, and account deletion remain
+ * reachable so users can accept or leave without being trapped.
+ */
+export function requiresAppLegalAcceptance(path: string, method: string): boolean {
+  const p = path.toLowerCase().replace(/\/+$/, '') || '/';
+  if (p === '/health' || p === '/auth/me' || p === '/legal' || p.startsWith('/legal/')) return false;
+  if (p === '/account' && method.toUpperCase() === 'DELETE') return false;
+  return true;
 }
 
 export function authorizeApiRequest(req: {

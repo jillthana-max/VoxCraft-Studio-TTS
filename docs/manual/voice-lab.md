@@ -30,5 +30,6 @@
 - โคลน/ออกแบบเสร็จแต่บันทึกเจ้าของไม่สำเร็จ (ลองซ้ำแล้ว) → ระบบลบเสียงที่ Gemini ทิ้ง และตอบ error ให้ลองใหม่
 - `/api/voices` แสดงเฉพาะเสียงของตัวเอง
 - เพดาน `VOICE_LIMIT_PER_USER` (ค่าเริ่มต้น 5) ต่อบัญชี — owner ไม่จำกัด — เกิน = 409 `VOICE_LIMIT`
-- โคลนเสียง: เซิร์ฟเวอร์เก็บสำเนาเสียงยินยอมที่ Storage `consent/{uid}/{voiceRef}.audio`
-- ลบเสียงในเว็บ = `DELETE /api/voices/:voiceRef` → ลบที่ Gemini + ทำเครื่องหมายลบในทะเบียน (เก็บหลักฐานยินยอมไว้)
+- โคลนเสียง: ผู้ใช้ต้องติ๊กยอมรับเงื่อนไขการโคลนเสียง (PDPA, `VOICE_CLONE_CONSENT_VERSION`) ทุกครั้งที่เวอร์ชันเปลี่ยน (เซิร์ฟเวอร์ตรวจและบันทึกเวอร์ชัน + เวลาใน `legalAcceptances/{uid}`; หากยังไม่ยอมรับจะได้ 403 `VOICE_CLONE_CONSENT_REQUIRED` ก่อนหักเครดิต) และเซิร์ฟเวอร์เก็บสำเนาเสียงยินยอมที่ Storage `consent/{uid}/{voiceRef}.audio`
+- ลบเสียงในเว็บ = `DELETE /api/voices/:voiceRef` → ลบที่ Gemini + ลบตัวอย่างเสียง + ทำเครื่องหมายลบ (`deletedAtMs`, `purgeAfterMs = +365 วัน`) ในทะเบียน `voices/{voiceRef}` โดย **เก็บไฟล์เสียงยินยอมและเอกสารเสียงไว้ 1 ปี** แล้วลบอัตโนมัติ
+- **การลบหลักฐานเมื่อครบ 1 ปี (`src/server/consentRetention.ts`):** ระบบรันตัวทำความสะอาดอัตโนมัติตอนเซิร์ฟเวอร์เริ่มทำงานและทุก 12 ชั่วโมง (`startRetentionCleanupScheduler`) และเปิด endpoint เฉพาะเจ้าของ `POST /api/admin/retention/cleanup` (รองรับให้เจ้าของกดเรียกหรือตั้ง Cloud Scheduler บน Cloud Run ที่ scale to 0) เพื่อลบทั้งไฟล์ `consent/` ใน Storage และเอกสาร `voices/{voiceRef}` ที่ครบกำหนด 1 ปีแล้ว (หากลบไฟล์ใน Storage ไม่สำเร็จ จะยังไม่ลบเอกสารเพื่อลองใหม่ในรอบถัดไป)
