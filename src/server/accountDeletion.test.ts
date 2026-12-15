@@ -274,6 +274,95 @@ test('purgeUserSlips deletes Firestore slipCounters/{uid} for the deleted user o
   assert.deepEqual(deletedDocs, ['slips/s_pending', 'slipCounters/u1']);
 });
 
+test('SEC-007: purgeUserSlips loops across multiple batches (>200 slips) without skipping or touching other users', async () => {
+  const slipRepo = createMemorySlipRepo();
+  const credits = createMemoryCreditStore();
+  const slips = createSlipService({
+    repo: slipRepo,
+    credits,
+    getPacks: async () => [],
+  });
+
+  const t0 = Date.parse('2026-12-15T10:00:00Z');
+  // Seed 235 slips for u1 (mix of approved, pending, rejected) + 2 slips for u2
+  for (let i = 0; i < 235; i += 1) {
+    const id = `s_${String(i).padStart(4, '0')}`;
+    const status = i % 3 === 0 ? 'approved' : i % 3 === 1 ? 'pending' : 'rejected';
+    const imagePath = `slips/u1/${id}.png`;
+    await slipRepo.saveImage(imagePath, Buffer.from(`img_${i}`), 'image/png');
+    await slipRepo.create({
+      id,
+      uid: 'u1',
+      email: 'u1@example.com',
+      packId: 'p100',
+      packThb: 100,
+      packCredits: 10_000,
+      status,
+      qrReadable: false,
+      qrKey: null,
+      imagePath,
+      mime: 'image/png',
+      createdAt: new Date(t0 + i),
+    });
+  }
+  await slipRepo.saveImage('slips/u2/other.png', Buffer.from('u2'), 'image/png');
+  await slipRepo.create({
+    id: 's_other',
+    uid: 'u2',
+    email: 'u2@example.com',
+    packId: 'p100',
+    packThb: 100,
+    packCredits: 10_000,
+    status: 'pending',
+    qrReadable: false,
+    qrKey: null,
+    imagePath: 'slips/u2/other.png',
+    mime: 'image/png',
+    createdAt: new Date(t0),
+  });
+
+  const expectedApproved = Math.ceil(235 / 3); // 0, 3, ..., 234 => 79
+  const expectedDeleted = 235 - expectedApproved; // 156
+
+  const res = await slips.purgeUserSlips('u1', 50);
+  assert.equal(res.anonymizedSlips, expectedApproved);
+  assert.equal(res.deletedSlips, expectedDeleted);
+  assert.equal(res.deletedImages, 235);
+
+  const remainingU1 = await slipRepo.listByUid('u1');
+  assert.equal(remainingU1.length, expectedApproved);
+  assert.ok(remainingU1.every((s) => s.status === 'approved' && s.email === '[deleted]' && s.imagePath === ''));
+
+  // u2 untouched
+  const remainingU2 = await slipRepo.listByUid('u2');
+  assert.equal(remainingU2.length, 1);
+  assert.ok(slipRepo.images.has('slips/u2/other.png'));
+});
+
+test('SEC-007: deleteUserAccount invokes deleteUserBotArchive and reports counts', async () => {
+  let calledUid = '';
+  const result = await deleteUserAccount('u_bot', {
+    deleteUserHistoryAndProfile: async () => ({ deletedDocs: 1, deletedAudioFiles: 0 }),
+    deleteUserBotArchive: async (uid) => {
+      calledUid = uid;
+      return { deletedRecords: 3, deletedAudioFiles: 3, deletedDirectCache: 2 };
+    },
+    listVoicesOwnedBy: async () => [],
+    deleteGeminiVoice: async () => {},
+    deleteVoicePreviews: async () => {},
+    markVoiceDeleted: async () => {},
+    purgeUserSlips: async () => ({ deletedSlips: 0, anonymizedSlips: 0, deletedImages: 0 }),
+    closeWallet: async () => ({ forfeitedCredits: 0 }),
+    markLegalDeleted: async () => {},
+    deleteAuthUser: async () => {},
+  });
+
+  assert.equal(calledUid, 'u_bot');
+  assert.equal(result.deletedBotRecords, 3);
+  assert.equal(result.deletedBotAudioFiles, 3);
+  assert.equal(result.deletedBotDirectCache, 2);
+});
+
 test('deleteUserAccount rejects invalid uid', async () => {
   await assert.rejects(
     () =>

@@ -7,7 +7,10 @@ import {
   LEGAL_PRIVACY_VERSION,
   LEGAL_TERMS_VERSION,
   VOICE_CLONE_CONSENT_VERSION,
+  buildLegalStatus,
+  isAppLegalAccepted,
 } from '../shared/legal/versions.ts';
+import { requiresAppLegalAcceptance, type ApiActor } from './apiAccess.ts';
 import { CONSENT_RETENTION_MS } from './consentRetention.ts';
 
 const COLLECTION = 'legalAcceptances';
@@ -212,4 +215,97 @@ export function createFirestoreLegalStore(db: Firestore): LegalStore {
 
 export function createLegalStore(db?: Firestore | null): LegalStore {
   return db ? createFirestoreLegalStore(db) : createMemoryLegalStore();
+}
+
+/**
+ * Bounded in-memory TTL cache around `LegalStore` (SEC-008) so personal API key
+ * and web requests do not incur a Firestore read on every call while still picking
+ * up acceptances/deletions immediately on this instance and expiring within `ttlMs`.
+ */
+export function createCachedLegalStore(
+  inner: LegalStore,
+  options?: { ttlMs?: number; maxEntries?: number; now?: () => number },
+): LegalStore {
+  const ttlMs = options?.ttlMs ?? 60_000;
+  const maxEntries = options?.maxEntries ?? 1000;
+  const now = options?.now ?? (() => Date.now());
+  const cache = new Map<string, { record: LegalAcceptanceRecord | null; expiresAtMs: number }>();
+
+  const setCached = (uid: string, record: LegalAcceptanceRecord | null) => {
+    if (!cache.has(uid) && cache.size >= maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(uid, { record: record ? { ...record } : null, expiresAtMs: now() + ttlMs });
+  };
+
+  return {
+    async get(uid) {
+      if (!SAFE_UID.test(uid)) return null;
+      const entry = cache.get(uid);
+      if (entry && entry.expiresAtMs > now()) {
+        return entry.record ? { ...entry.record } : null;
+      }
+      if (entry) cache.delete(uid);
+      const fresh = await inner.get(uid);
+      setCached(uid, fresh);
+      return fresh ? { ...fresh } : null;
+    },
+    async acceptApp(uid, termsVersion, privacyVersion, nowMs) {
+      const updated = await inner.acceptApp(uid, termsVersion, privacyVersion, nowMs);
+      setCached(uid, updated);
+      return { ...updated };
+    },
+    async acceptVoiceClone(uid, voiceCloneVersion, nowMs) {
+      const updated = await inner.acceptVoiceClone(uid, voiceCloneVersion, nowMs);
+      setCached(uid, updated);
+      return { ...updated };
+    },
+    async markAccountDeleted(uid, nowMs, retentionMs) {
+      await inner.markAccountDeleted(uid, nowMs, retentionMs);
+      cache.delete(uid);
+    },
+    listExpiredDeleted(nowMs) {
+      return inner.listExpiredDeleted(nowMs);
+    },
+    async hardDelete(uid) {
+      await inner.hardDelete(uid);
+      cache.delete(uid);
+    },
+  };
+}
+
+export type ApiKeyLegalCheck =
+  | { allowed: true }
+  | {
+      allowed: false;
+      status: 403;
+      code: 'LEGAL_ACCEPTANCE_REQUIRED';
+      error: string;
+      legal: ReturnType<typeof buildLegalStatus>;
+    };
+
+/**
+ * Enforces the current Terms/Privacy acceptance gate for Personal API keys (`vxk_`)
+ * on `/api/bot/*` and `/mcp` (SEC-008). Service keys (owner-run LINE AutoCut) are exempt.
+ */
+export async function checkApiKeyLegalAcceptance(
+  identity: { actor: ApiActor; uid: string },
+  legalStore: Pick<LegalStore, 'get'>,
+  opts?: { path?: string; method?: string },
+): Promise<ApiKeyLegalCheck> {
+  if (identity.actor !== 'personal_key') return { allowed: true };
+  if (opts?.path !== undefined && !requiresAppLegalAcceptance(opts.path, opts.method ?? 'POST')) {
+    return { allowed: true };
+  }
+  const accepted = await legalStore.get(identity.uid);
+  if (isAppLegalAccepted(accepted)) return { allowed: true };
+  return {
+    allowed: false,
+    status: 403,
+    code: 'LEGAL_ACCEPTANCE_REQUIRED',
+    error:
+      'Please sign in to the VoxCraft web app and accept the current Terms of Service and Privacy Policy before using your API key.',
+    legal: buildLegalStatus(accepted),
+  };
 }

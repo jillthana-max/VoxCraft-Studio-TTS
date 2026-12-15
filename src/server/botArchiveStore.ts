@@ -411,8 +411,9 @@ export async function recordBotDirectUsage(params: {
 }
 
 const DIRECT_CACHE_COLLECTION_PATH = 'botArchive/summary/directCache';
-const memoryDirectCache = new Map<string, { result: unknown; expiresAtMs: number }>();
+const memoryDirectCache = new Map<string, { result: unknown; expiresAtMs: number; ownerUid?: string }>();
 const SAFE_HASH_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
+const SAFE_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 /** Current usage ledger (normalized to today / this month). */
 export async function getBotUsageLedger(): Promise<BotUsageLedger> {
@@ -518,11 +519,16 @@ export async function saveBotDirect(params: {
   hash: string;
   result: { usage: UsageCostSummary };
   source: 'mcp' | 'api';
+  ownerUid?: string;
   countInGlobalLedger?: boolean;
 }): Promise<void> {
   const expiresAtMs = Date.now() + BOT_RETENTION_MS;
   if (SAFE_HASH_REGEX.test(params.hash)) {
-    memoryDirectCache.set(params.hash, { result: params.result, expiresAtMs });
+    memoryDirectCache.set(params.hash, {
+      result: params.result,
+      expiresAtMs,
+      ...(params.ownerUid ? { ownerUid: params.ownerUid } : {}),
+    });
     if (memoryDirectCache.size > 500) {
       const oldest = memoryDirectCache.keys().next().value;
       if (oldest) memoryDirectCache.delete(oldest);
@@ -532,7 +538,12 @@ export async function saveBotDirect(params: {
       if (services) {
         await services.db
           .doc(`${DIRECT_CACHE_COLLECTION_PATH}/${params.hash}`)
-          .set({ result: params.result, expiresAtMs, createdAtMs: Date.now() });
+          .set({
+            result: params.result,
+            expiresAtMs,
+            createdAtMs: Date.now(),
+            ...(params.ownerUid ? { ownerUid: params.ownerUid } : {}),
+          });
       }
     } catch {
       // caching is best effort
@@ -732,6 +743,94 @@ export async function deleteBotRecord(recordId: string, ownerFilter?: BotOwnerFi
   }
 
   return removed;
+}
+
+/**
+ * Deletes all bot archive records, their `bot-audio/*` storage objects, and any
+ * owner-scoped director cache entries belonging to `uid` (SEC-007 / PDPA).
+ * Loops in batches until no matching documents remain.
+ */
+export async function deleteUserBotArchive(uid: string): Promise<{
+  deletedRecords: number;
+  deletedAudioFiles: number;
+  deletedDirectCache: number;
+}> {
+  if (!SAFE_UID_REGEX.test(uid)) {
+    return { deletedRecords: 0, deletedAudioFiles: 0, deletedDirectCache: 0 };
+  }
+
+  const deletedRecordIds = new Set<string>();
+  const deletedDirectKeys = new Set<string>();
+  let deletedAudioFiles = 0;
+
+  // 1. In-memory archive records & direct cache
+  for (const [id, item] of memoryItems.entries()) {
+    if (item.record.ownerUid === uid) {
+      memoryItems.delete(id);
+      deletedRecordIds.add(id);
+      if (item.buffer) deletedAudioFiles += 1;
+    }
+  }
+  for (const [key, entry] of memoryDirectCache.entries()) {
+    if (entry.ownerUid === uid) {
+      memoryDirectCache.delete(key);
+      deletedDirectKeys.add(key);
+    }
+  }
+
+  // 2. Cloud Firestore + Firebase Storage (loop until empty)
+  const services = getAdminServices();
+  if (services) {
+    let cloudAudioDeleted = 0;
+    for (let page = 0; page < 10_000; page += 1) {
+      const snap = await services.db
+        .collection(BOT_RECORDS_COLLECTION_PATH)
+        .where('ownerUid', '==', uid)
+        .limit(200)
+        .get();
+      if (snap.empty) break;
+
+      for (const docSnap of snap.docs) {
+        const data = docSnap.data() as Record<string, unknown>;
+        const storagePath = typeof data.storagePath === 'string' ? data.storagePath : '';
+        if (services.bucket && storagePath.startsWith('bot-audio/')) {
+          try {
+            await services.bucket.file(storagePath).delete({ ignoreNotFound: true });
+            cloudAudioDeleted += 1;
+          } catch {
+            // Continue deleting metadata even if object was already removed
+          }
+        }
+        await docSnap.ref.delete();
+        deletedRecordIds.add(docSnap.id);
+      }
+      if (snap.docs.length < 200) break;
+    }
+    if (cloudAudioDeleted > deletedAudioFiles) {
+      deletedAudioFiles = cloudAudioDeleted;
+    }
+
+    for (let page = 0; page < 10_000; page += 1) {
+      const snap = await services.db
+        .collection(DIRECT_CACHE_COLLECTION_PATH)
+        .where('ownerUid', '==', uid)
+        .limit(200)
+        .get();
+      if (snap.empty) break;
+
+      for (const docSnap of snap.docs) {
+        await docSnap.ref.delete();
+        deletedDirectKeys.add(docSnap.id);
+      }
+      if (snap.docs.length < 200) break;
+    }
+  }
+
+  return {
+    deletedRecords: deletedRecordIds.size,
+    deletedAudioFiles,
+    deletedDirectCache: deletedDirectKeys.size,
+  };
 }
 
 export async function clearAllBotRecords(): Promise<number> {

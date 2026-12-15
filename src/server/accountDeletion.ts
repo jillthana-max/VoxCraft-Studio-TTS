@@ -20,6 +20,12 @@ const SAFE_UID = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export interface AccountDeletionDeps {
   deleteUserHistoryAndProfile(uid: string): Promise<{ deletedDocs: number; deletedAudioFiles: number }>;
+  /** Deletes all bot archive records, `bot-audio/*` files, and owner-scoped direct cache entries (SEC-007). */
+  deleteUserBotArchive?(uid: string): Promise<{
+    deletedRecords: number;
+    deletedAudioFiles: number;
+    deletedDirectCache: number;
+  }>;
   listVoicesOwnedBy(uid: string): Promise<VoiceRecord[]>;
   deleteGeminiVoice(voiceRef: string): Promise<void>;
   deleteVoicePreviews(uid: string): Promise<void>;
@@ -39,6 +45,9 @@ export interface AccountDeletionResult {
   deletedAtMs: number;
   deletedProfileDocs: number;
   deletedAudioFiles: number;
+  deletedBotRecords: number;
+  deletedBotAudioFiles: number;
+  deletedBotDirectCache: number;
   deletedVoices: number;
   retainedConsentVoices: number;
   deletedSlips: number;
@@ -60,6 +69,11 @@ export async function deleteUserAccount(
 
   // 1 & 2. History, generated audio, profile & subcollections strictly under users/{uid}
   const profile = await deps.deleteUserHistoryAndProfile(uid);
+
+  // 2b. Bot archive records, bot-audio/* files, and owner-scoped director cache (SEC-007)
+  const botArchive = deps.deleteUserBotArchive
+    ? await deps.deleteUserBotArchive(uid)
+    : { deletedRecords: 0, deletedAudioFiles: 0, deletedDirectCache: 0 };
 
   // 3. Voices owned by uid: remove at Gemini & previews, keep consent evidence for 1 year (BL-041)
   const voices = await deps.listVoicesOwnedBy(uid);
@@ -100,6 +114,9 @@ export async function deleteUserAccount(
     deletedAtMs: nowMs,
     deletedProfileDocs: profile.deletedDocs,
     deletedAudioFiles: profile.deletedAudioFiles,
+    deletedBotRecords: botArchive.deletedRecords,
+    deletedBotAudioFiles: botArchive.deletedAudioFiles,
+    deletedBotDirectCache: botArchive.deletedDirectCache,
     deletedVoices,
     retainedConsentVoices,
     deletedSlips: slips.deletedSlips,

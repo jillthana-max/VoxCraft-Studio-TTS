@@ -102,6 +102,7 @@ export interface BotServiceDeps {
     hash: string;
     result: DirectResult;
     source: 'mcp' | 'api';
+    ownerUid?: string;
     countInGlobalLedger?: boolean;
   }) => Promise<void>;
   /** Ledger normalized to the current day / month. */
@@ -232,7 +233,7 @@ export function createBotService(deps: BotServiceDeps) {
           localRollback = rb;
         },
       });
-      await deps.saveDirect({ hash, result, source, countInGlobalLedger });
+      await deps.saveDirect({ hash, result, source, ownerUid: ctx?.scopeUid, countInGlobalLedger });
       return result;
     });
     if (!shared && localRollback) {

@@ -51,3 +51,81 @@ test('direct results are cached by fingerprint and charged once (memory mode)', 
   const after = await store.getBotUsageLedger();
   assert.equal(after.dayDirectCalls, before.dayDirectCalls + 1);
 });
+
+test('SEC-007: deleteUserBotArchive removes only the target user records and direct cache (memory mode)', async () => {
+  const store = await import('./botArchiveStore.ts');
+  const usage = {
+    model: 'gemini-3.8-flash-tts',
+    action: 'generate' as const,
+    inputTokens: 1,
+    outputTokens: 1,
+    estimatedCostUsd: 0.001,
+    estimatedCostThb: 0.03,
+    timestamp: Date.now(),
+  };
+
+  const u1Rec1 = await store.recordBotSpeechArchive({
+    text: 'u1 first',
+    voiceUsed: 'Kore',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 1,
+    buffer: Buffer.from('u1-audio-1'),
+    source: 'mcp',
+    usage,
+    requestHash: 'u1_hash_1',
+    ownerUid: 'u_del_1',
+  });
+  await store.recordBotSpeechArchive({
+    text: 'u1 second',
+    voiceUsed: 'Kore',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 1,
+    buffer: Buffer.from('u1-audio-2'),
+    source: 'api',
+    usage,
+    requestHash: 'u1_hash_2',
+    ownerUid: 'u_del_1',
+  });
+  const u2Rec = await store.recordBotSpeechArchive({
+    text: 'u2 stays',
+    voiceUsed: 'Kore',
+    modelUsed: 'gemini-3.8-flash-tts',
+    language: 'th',
+    emotion: 'natural',
+    style: '',
+    format: 'mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: 1,
+    buffer: Buffer.from('u2-audio'),
+    source: 'mcp',
+    usage,
+    requestHash: 'u2_hash_1',
+    ownerUid: 'u_keep_2',
+  });
+
+  await store.saveBotDirect({ hash: 'direct_u1', result: { usage }, source: 'mcp', ownerUid: 'u_del_1' });
+  await store.saveBotDirect({ hash: 'direct_u2', result: { usage }, source: 'mcp', ownerUid: 'u_keep_2' });
+
+  const deleted = await store.deleteUserBotArchive('u_del_1');
+  assert.equal(deleted.deletedRecords, 2);
+  assert.equal(deleted.deletedAudioFiles, 2);
+  assert.equal(deleted.deletedDirectCache, 1);
+
+  assert.equal(await store.getBotAudioBuffer(u1Rec1.id, { ownerUid: 'u_del_1' }), null);
+  assert.equal(await store.findReusableBotSpeech('u1_hash_1', 'u_del_1'), null);
+  assert.equal(await store.findCachedBotDirect('direct_u1'), null);
+
+  // Other user's records & direct cache remain intact
+  assert.ok(await store.getBotAudioBuffer(u2Rec.id, { ownerUid: 'u_keep_2' }));
+  assert.ok(await store.findCachedBotDirect('direct_u2'));
+});
