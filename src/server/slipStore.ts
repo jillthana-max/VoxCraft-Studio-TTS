@@ -138,10 +138,13 @@ export function createSlipService(deps: {
         mime: input.mime,
         createdAt: new Date(),
       };
+      let imageSaved = false;
       try {
         await repo.saveImage(slip.imagePath, input.image, input.mime);
+        imageSaved = true;
         await repo.create(slip, MAX_PENDING_SLIPS);
       } catch (err) {
+        if (imageSaved) await repo.deleteImage(slip.imagePath).catch(() => undefined);
         if (qrKey) await repo.releaseRef(qrKey).catch(() => undefined);
         throw err;
       }

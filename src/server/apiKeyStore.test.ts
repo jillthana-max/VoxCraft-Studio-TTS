@@ -4,6 +4,7 @@ import {
   DEFAULT_SERVICE_DAILY_CAP_THB,
   KeyDailyLimitError,
   KeyInputError,
+  MAX_ACTIVE_PERSONAL_KEYS,
   ServiceKeyCapError,
   createFirestoreApiKeyStore,
   createMemoryApiKeyStore,
@@ -334,4 +335,155 @@ test('SEC-003: createFirestoreApiKeyStore caches negative lookups with TTL and b
   // A was evicted so looking it up again queries Firestore
   assert.equal(await store.verifyKey(bogusA, 6_300), null);
   assert.equal(hashGetCalls, 5);
+});
+
+test('SEC-014: createFirestoreApiKeyStore enforces max active keys atomically inside transaction', async () => {
+  const collections = new Map<string, Map<string, Record<string, unknown>>>();
+  const getCol = (name: string) => {
+    let col = collections.get(name);
+    if (!col) {
+      col = new Map();
+      collections.set(name, col);
+    }
+    return col;
+  };
+
+  let txLock: Promise<unknown> = Promise.resolve();
+  const mockDb = {
+    collection(name: string) {
+      return {
+        doc(id: string) {
+          return {
+            _col: name,
+            _id: id,
+            async get() {
+              const data = getCol(name).get(id);
+              return {
+                exists: data !== undefined,
+                data: () => (data ? { ...data } : undefined),
+                get: (field: string) => (data ? data[field] : undefined),
+              };
+            },
+            async delete() {
+              getCol(name).delete(id);
+            },
+          };
+        },
+        where(field: string, _op: string, value: unknown) {
+          return {
+            _col: name,
+            _field: field,
+            _value: value,
+            async get() {
+              const docs = [...getCol(name).entries()]
+                .filter(([, d]) => d[field] === value)
+                .map(([id, d]) => ({
+                  id,
+                  ref: { _col: name, _id: id },
+                  data: () => ({ ...d }),
+                  get: (f: string) => d[f],
+                }));
+              return { docs };
+            },
+          };
+        },
+      };
+    },
+    async runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      const prev = txLock;
+      let release!: () => void;
+      txLock = new Promise<void>((r) => {
+        release = r;
+      });
+      await prev;
+      try {
+        const tx = {
+          async get(refOrQuery: { _col: string; _id?: string; _field?: string; _value?: unknown }) {
+            if (refOrQuery._id !== undefined) {
+              const data = getCol(refOrQuery._col).get(refOrQuery._id);
+              return {
+                exists: data !== undefined,
+                data: () => (data ? { ...data } : undefined),
+                get: (field: string) => (data ? data[field] : undefined),
+              };
+            }
+            const docs = [...getCol(refOrQuery._col).entries()]
+              .filter(([, d]) => d[refOrQuery._field!] === refOrQuery._value)
+              .map(([id, d]) => ({
+                id,
+                data: () => ({ ...d }),
+                get: (f: string) => d[f],
+              }));
+            return { docs };
+          },
+          create(ref: { _col: string; _id: string }, data: Record<string, unknown>) {
+            const col = getCol(ref._col);
+            if (col.has(ref._id)) throw new Error('ALREADY_EXISTS');
+            col.set(ref._id, { ...data });
+          },
+          set(ref: { _col: string; _id: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+            const col = getCol(ref._col);
+            const cur = opts?.merge ? col.get(ref._id) ?? {} : {};
+            col.set(ref._id, { ...cur, ...data });
+          },
+          update(ref: { _col: string; _id: string }, patch: Record<string, unknown>) {
+            const col = getCol(ref._col);
+            const cur = col.get(ref._id);
+            if (!cur) throw new Error('NOT_FOUND');
+            col.set(ref._id, { ...cur, ...patch });
+          },
+          delete(ref: { _col: string; _id: string }) {
+            getCol(ref._col).delete(ref._id);
+          },
+        };
+        return await fn(tx);
+      } finally {
+        release();
+      }
+    },
+  };
+
+  const store = createFirestoreApiKeyStore(mockDb as never);
+
+  // Concurrent personal key creations: 24 parallel calls -> exactly 20 succeed, 4 fail
+  const personalResults = await Promise.allSettled(
+    Array.from({ length: MAX_ACTIVE_PERSONAL_KEYS + 4 }, (_, i) =>
+      store.createPersonalKey({
+        ownerUid: 'u_atomic',
+        ownerEmail: 'atomic@example.com',
+        name: `Key ${i}`,
+      }),
+    ),
+  );
+  const personalOk = personalResults.filter((r) => r.status === 'fulfilled');
+  const personalFail = personalResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(personalOk.length, MAX_ACTIVE_PERSONAL_KEYS);
+  assert.equal(personalFail.length, 4);
+  assert.ok(personalFail.every((r) => r.reason instanceof KeyInputError));
+
+  // Revoking one personal key decrements the counter and allows creating 1 more
+  const firstId = (personalOk[0] as PromiseFulfilledResult<{ key: { id: string } }>).value.key.id;
+  assert.equal(await store.revokeKey(firstId, { uid: 'u_atomic', isOwner: false, expectedKind: 'personal' }), true);
+  const replacement = await store.createPersonalKey({
+    ownerUid: 'u_atomic',
+    ownerEmail: 'atomic@example.com',
+    name: 'Replacement',
+  });
+  assert.ok(replacement.key.id);
+
+  // Concurrent service key creations: 23 parallel calls -> exactly 20 succeed, 3 fail
+  const svcResults = await Promise.allSettled(
+    Array.from({ length: 23 }, (_, i) =>
+      store.createServiceKey({
+        ownerUid: 'u_owner',
+        ownerEmail: 'owner@example.com',
+        name: `Service ${i}`,
+      }),
+    ),
+  );
+  const svcOk = svcResults.filter((r) => r.status === 'fulfilled');
+  const svcFail = svcResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(svcOk.length, 20);
+  assert.equal(svcFail.length, 3);
+  assert.ok(svcFail.every((r) => r.reason instanceof KeyInputError));
 });

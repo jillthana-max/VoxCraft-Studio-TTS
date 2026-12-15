@@ -15,11 +15,12 @@ export function isLargeBodyPath(path: string): boolean {
   return bodyLimitFor(path) !== '1mb';
 }
 
-// Report-only for now (backlog: enforce once no violations are reported), so the
-// Firebase sign-in popup and Google services cannot break.
+// Report-only for now (BL-062: enforce after verifying Firebase sign-in popup and Google services
+// produce zero violations in production). Built dist/index.html uses only external module/SW scripts,
+// so 'unsafe-inline' is removed from script-src (SEC-012).
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
+  "script-src 'self' https://apis.google.com https://www.gstatic.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",

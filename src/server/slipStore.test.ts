@@ -155,3 +155,44 @@ test('concurrent submitSlip calls never exceed the max 3 pending cap (BL-069)', 
   assert.equal(fourth.status, 'pending');
   assert.equal((await slips.listSlips({ uid: 'u_race', status: 'pending' })).length, 3);
 });
+
+test('SEC-014: submitSlip deletes uploaded image and releases ref when repo.create fails', async () => {
+  const baseRepo = createMemorySlipRepo();
+  const savedPaths: string[] = [];
+  const deletedPaths: string[] = [];
+  let releasedRef: string | null = null;
+
+  const failingRepo = {
+    ...baseRepo,
+    async saveImage(imagePath: string, image: Buffer, mime: string) {
+      savedPaths.push(imagePath);
+      return baseRepo.saveImage(imagePath, image, mime);
+    },
+    async create() {
+      throw new SlipError('TOO_MANY_PENDING', 'Simulated concurrent cap race');
+    },
+    async deleteImage(imagePath: string) {
+      deletedPaths.push(imagePath);
+      return baseRepo.deleteImage(imagePath);
+    },
+    async releaseRef(qrKey: string) {
+      releasedRef = qrKey;
+      return baseRepo.releaseRef(qrKey);
+    },
+  };
+
+  const slips = createSlipService({
+    repo: failingRepo,
+    credits: createMemoryCreditStore(),
+    getPacks: async () => DEFAULT_PACKS,
+  });
+
+  await assert.rejects(
+    () => submit(slips, 'u_orphan', qrPng),
+    (e: unknown) => e instanceof SlipError && e.code === 'TOO_MANY_PENDING',
+  );
+
+  assert.equal(savedPaths.length, 1);
+  assert.deepEqual(deletedPaths, savedPaths, 'uploaded slip image must be deleted when create fails');
+  assert.ok(releasedRef, 'claimed QR ref must be released when create fails');
+});

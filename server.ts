@@ -126,14 +126,23 @@ import {
 } from './src/server/naturalVoice.ts';
 import { billableTextChars } from './src/shared/pauseTags.ts';
 import {
-  formatRateLimitMessage,
   withRateLimitRetry,
 } from './src/server/retryUtils.ts';
+import {
+  mapUpstreamError,
+  mapUpstreamHttpStatus,
+} from './src/server/upstreamErrors.ts';
 import { encodeWavBytesToMp3 } from './src/utils/mp3Encoder.ts';
 import { estimateUsageCost } from './src/shared/costUtils.ts';
 import { createCreditStore, InsufficientCreditsError } from './src/server/creditStore.ts';
 import { isFreeRole, sendInsufficientCredits, sendKeyLimitError, withCharge, type BillingActor, type Quote } from './src/server/billing.ts';
 import { createConfigStore, createFirestoreConfigBackend, createMemoryConfigBackend } from './src/server/configStore.ts';
+import {
+  ConsentAudioStorageError,
+  saveConsentAudioStrict,
+  validateVoiceDesignPayload,
+  validateVoiceReplicatePayload,
+} from './src/server/voiceValidation.ts';
 import {
   PricingError,
   quoteDirect,
@@ -216,27 +225,8 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
   return { ai, ttsAi };
 }
 
-function extractApiErrorMessage(err: unknown): { status: number; message: string } {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
-    return {
-      status: 403,
-      message: 'Gemini API key is missing or lacks permission. Please verify your key in Settings > Secrets.',
-    };
-  }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    return {
-      status: 429,
-      message: formatRateLimitMessage(raw),
-    };
-  }
-  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
-    return {
-      status: 404,
-      message: `Requested Gemini model or voice was not found: ${raw}`,
-    };
-  }
-  return { status: 500, message: raw || 'Unexpected server error while calling Gemini API.' };
+function extractApiErrorMessage(err: unknown): { status: number; code: string; message: string } {
+  return mapUpstreamError(err);
 }
 
 interface SynthesizedClipResult {
@@ -750,8 +740,13 @@ async function startServer() {
   }
   /** Gemini answered with an HTTP error inside a charged call: throw so the charge is refunded. */
   class UpstreamHttpError extends Error {
-    constructor(public status: number, message: string) {
-      super(message);
+    public status: number;
+    public code: string;
+    constructor(status: number, rawMessage: string, context = 'gemini') {
+      const mapped = mapUpstreamHttpStatus(status, rawMessage, context);
+      super(mapped.message);
+      this.status = mapped.status;
+      this.code = mapped.code;
     }
   }
   function sendBillingError(res: express.Response, err: unknown): boolean {
@@ -768,8 +763,12 @@ async function startServer() {
       res.status(409).json({ code: 'VOICE_LIMIT', limit: err.limit, error: err.message });
       return true;
     }
+    if (err instanceof ConsentAudioStorageError) {
+      res.status(err.status).json({ code: err.code, error: err.message });
+      return true;
+    }
     if (err instanceof UpstreamHttpError) {
-      res.status(err.status).json({ error: err.message });
+      res.status(err.status).json({ code: err.code, error: err.message });
       return true;
     }
     return false;
@@ -781,21 +780,15 @@ async function startServer() {
     res.status(409).json({ code: 'VOICE_LIMIT', limit, error: `Voice limit reached (${limit}). Delete a voice first.` });
     return false;
   }
-  /** Keeps a server-side copy of the spoken consent as evidence (spec §5.6). Best effort. */
+  /** Keeps a server-side copy of the spoken consent as mandatory evidence (spec §5.6, SEC-011). */
   async function storeConsentAudio(uid: string, voiceRef: string, base64: string, mimeType?: string): Promise<string> {
-    const bucket = getAdminServices()?.bucket;
-    if (!bucket || !/^[a-zA-Z0-9_-]{1,160}$/.test(voiceRef) || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return '';
-    const path = `consent/${uid}/${voiceRef}.audio`;
-    try {
-      await bucket.file(path).save(Buffer.from(base64, 'base64'), {
-        resumable: false,
-        contentType: typeof mimeType === 'string' && mimeType.startsWith('audio/') ? mimeType : 'audio/wav',
-      });
-      return path;
-    } catch (err) {
-      console.error('[voices] Could not store consent audio:', err instanceof Error ? err.message : err);
-      return '';
-    }
+    return saveConsentAudioStrict({
+      bucket: getAdminServices()?.bucket,
+      uid,
+      voiceRef,
+      base64,
+      mimeType,
+    });
   }
 
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
@@ -1725,6 +1718,7 @@ async function startServer() {
         const snapshot = await getBotArchiveSnapshot({
           ownerUid: historyScope.ownerUid,
           includeLegacy: historyScope.includeLegacy,
+          limit: Math.min(200, Math.max(limit * 2, 40)),
           scopedView: true,
         });
         return snapshot.records.slice(0, limit).map((rec) => ({
@@ -2343,13 +2337,18 @@ async function startServer() {
       }
 
       if (!result.ok) {
-        const errMsg = result.data?.error?.message || `Voices catalog API returned HTTP ${result.status}`;
+        const mapped = mapUpstreamHttpStatus(
+          result.status,
+          String(result.data?.error?.message || `Voices catalog API returned HTTP ${result.status}`),
+          'voices/catalog',
+        );
         res.json({
           voices: [],
           nextPageToken: null,
           source: 'classic',
           fallback: true,
-          error: errMsg,
+          code: mapped.code,
+          error: mapped.message,
         });
         return;
       }
@@ -2475,26 +2474,20 @@ async function startServer() {
       return;
     }
 
+    const parsed = validateVoiceReplicatePayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
     const {
       displayName,
       sourceAudioBase64,
       sourceMimeType,
       consentAudioBase64,
       consentMimeType,
-      store = true,
+      store,
       acceptedVoiceCloneVersion,
-    } = req.body ?? {};
-
-    if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
-      res.status(400).json({ error: 'Voice display name is required.' });
-      return;
-    }
-    if (!sourceAudioBase64 || !consentAudioBase64) {
-      res.status(400).json({
-        error: 'Both reference voice sample audio and spoken consent verification audio are required.',
-      });
-      return;
-    }
+    } = parsed.data;
 
     const actor = await actorFrom(res);
     // BL-040: Human users must accept the current voice-cloning consent version before cloning
@@ -2555,7 +2548,7 @@ async function startServer() {
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const errMsg = data?.error?.message || `Voice replication failed (HTTP ${resp.status})`;
-          throw new UpstreamHttpError(resp.status, errMsg);
+          throw new UpstreamHttpError(resp.status, String(errMsg), 'voices/replicate');
         }
 
         const voiceRef = String(
@@ -2567,8 +2560,16 @@ async function startServer() {
             data.name ??
             '',
         ).replace(/^voices\//, '');
-        const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
-        const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+        const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName);
+        let consentStoragePath: string;
+        try {
+          consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+        } catch (consentErr) {
+          await deleteGeminiVoice(voiceRef).catch((rbErr) =>
+            console.error('[voices] rollback after consent storage failure failed:', rbErr),
+          );
+          throw consentErr;
+        }
         const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(
           () =>
@@ -2579,12 +2580,16 @@ async function startServer() {
                 kind: 'replicated',
                 displayName: finalName.slice(0, 160),
                 createdAtMs: Date.now(),
-                ...(consentStoragePath ? { consentStoragePath } : {}),
+                consentStoragePath,
               },
               voiceLimit,
             ),
           async () => {
             await deleteGeminiVoice(voiceRef);
+            const bucket = getAdminServices()?.bucket;
+            if (bucket && consentStoragePath) {
+              await bucket.file(consentStoragePath).delete({ ignoreNotFound: true }).catch(() => undefined);
+            }
           },
         );
         return { voiceRef, displayName: finalName, kind: 'replicated' as const };
@@ -2604,11 +2609,12 @@ async function startServer() {
       return;
     }
 
-    const { displayName, prompt, sampleText, store = true } = req.body ?? {};
-    if (!displayName?.trim() || !prompt?.trim()) {
-      res.status(400).json({ error: 'Both voice name and voice description prompt are required.' });
+    const parsed = validateVoiceDesignPayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
       return;
     }
+    const { displayName, prompt, sampleText, store } = parsed.data;
 
     const actor = await actorFrom(res);
     if (!(await hasVoiceSlot(res, actor))) return;
@@ -2642,7 +2648,7 @@ async function startServer() {
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           const errMsg = data?.error?.message || `Voice design failed (HTTP ${resp.status})`;
-          throw new UpstreamHttpError(resp.status, errMsg);
+          throw new UpstreamHttpError(resp.status, String(errMsg), 'voices/design');
         }
 
         const voiceRef = String(

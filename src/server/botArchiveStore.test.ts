@@ -129,3 +129,112 @@ test('SEC-007: deleteUserBotArchive removes only the target user records and dir
   assert.ok(await store.getBotAudioBuffer(u2Rec.id, { ownerUid: 'u_keep_2' }));
   assert.ok(await store.findCachedBotDirect('direct_u2'));
 });
+
+test('Recent-speech scaling: queryBotArchiveRecords uses ownerUid composite query when includeLegacy is false', async () => {
+  const { queryBotArchiveRecords } = await import('./botArchiveStore.ts');
+  const calls: string[] = [];
+  const fakeDocs = [{ id: 'rec_owner_1', data: () => ({ ownerUid: 'u_target', createdAtMs: 2000 }) }];
+
+  const mockDb = {
+    collection(path: string) {
+      return {
+        where(field: string, op: string, value: string) {
+          calls.push(`where:${path}:${field}${op}${value}`);
+          return {
+            orderBy(orderField: string, dir: string) {
+              calls.push(`orderBy:${orderField}:${dir}`);
+              return {
+                limit(n: number) {
+                  calls.push(`limit:${n}`);
+                  return {
+                    async get() {
+                      return { docs: fakeDocs };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+        orderBy(orderField: string, dir: string) {
+          calls.push(`globalOrderBy:${orderField}:${dir}`);
+          return {
+            limit(n: number) {
+              calls.push(`globalLimit:${n}`);
+              return {
+                async get() {
+                  return { docs: [] };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const snap = await queryBotArchiveRecords(
+    mockDb as never,
+    { ownerUid: 'u_target', includeLegacy: false },
+    50,
+  );
+  assert.equal(snap.docs.length, 1);
+  assert.deepEqual(calls, [
+    'where:botArchive/summary/records:ownerUid==u_target',
+    'orderBy:createdAtMs:desc',
+    'limit:50',
+  ]);
+});
+
+test('Recent-speech scaling: queryBotArchiveRecords falls back with warning on FAILED_PRECONDITION', async () => {
+  const { queryBotArchiveRecords } = await import('./botArchiveStore.ts');
+  const warnings: string[] = [];
+  let usedFallback = false;
+
+  const mockDb = {
+    collection() {
+      return {
+        where() {
+          return {
+            orderBy() {
+              return {
+                limit() {
+                  return {
+                    async get() {
+                      const err = new Error('9 FAILED_PRECONDITION: The query requires an index.');
+                      (err as { code?: number }).code = 9;
+                      throw err;
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+        orderBy() {
+          return {
+            limit(n: number) {
+              return {
+                async get() {
+                  usedFallback = n === 200;
+                  return { docs: [{ id: 'rec_fallback', data: () => ({ ownerUid: 'u_target' }) }] };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const snap = await queryBotArchiveRecords(
+    mockDb as never,
+    { ownerUid: 'u_target', includeLegacy: false },
+    20,
+    (msg) => warnings.push(msg),
+  );
+  assert.equal(usedFallback, true);
+  assert.equal(snap.docs.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes('firestore.indexes.json'));
+});
