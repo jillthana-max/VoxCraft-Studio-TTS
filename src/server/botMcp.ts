@@ -225,21 +225,9 @@ export const MCP_TOOLS = [
         },
         segments: {
           type: 'array',
-          items: {
-            oneOf: [
-              { type: 'string' },
-              {
-                type: 'object',
-                properties: {
-                  text: { type: 'string' },
-                  pauseAfterMs: { type: 'number' },
-                },
-                required: ['text'],
-              },
-            ],
-          },
+          items: { type: 'string' },
           description:
-            'Optional array of script segments (e.g. the "segments" output from auto_direct_script). Joined cleanly into one consistent-tone read.',
+            'Optional array of script segment strings (e.g. the "segments" output from auto_direct_script). Joined cleanly into one consistent-tone read.',
         },
         voice: {
           type: 'string',

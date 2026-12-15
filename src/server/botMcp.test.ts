@@ -354,3 +354,10 @@ test('botSpeakBillableChars bills pauses at 10 chars/sec (max 3s per tag) plus s
   // Matches web quoteSpeak: 160 * 40 / 100 = 64 credits on gemini-3.8-flash-tts
   assert.equal(quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', chars), 64);
 });
+
+test('MCP tool schemas avoid oneOf/anyOf/allOf/$ref (some LLM providers reject them as "recursive schemas")', () => {
+  const text = JSON.stringify(MCP_TOOLS);
+  for (const keyword of ['oneOf', 'anyOf', 'allOf', '$ref']) {
+    assert.equal(text.includes(`"${keyword}"`), false, `${keyword} must not appear in MCP tool schemas`);
+  }
+});
