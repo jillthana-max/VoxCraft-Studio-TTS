@@ -13,7 +13,6 @@
 | `ALLOW_MEMORY_CREDIT_STORE` | | — | **ห้ามตั้ง** | `true` = ให้ production start ได้โดยไม่มี Firestore (เครดิตอยู่ในหน่วยความจำ) — ใช้ใน test เท่านั้น |
 | `PUBLIC_SIGNUP` | | `.env` | env ของ Cloud Run | `true` = ใครก็สมัครได้เป็น role `user` (ค่าเริ่มต้นปิด — เปิดหลังมีหน้าเงื่อนไข/PDPA เฟส 5) |
 | `VOICE_LIMIT_PER_USER` | | `.env` | env ของ Cloud Run | จำนวนเสียงโคลน/ออกแบบต่อบัญชี (ค่าเริ่มต้น 5; owner ไม่จำกัด) |
-| `BOT_API_KEY` | | `.env` | Secret `bot-api-key` | key ของ bot ≥ 16 ตัว; ว่าง = ปิด bot |
 | `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของ bot (ค่าเริ่มต้น 300 / 300) |
 | `BOT_LIMIT_DAILY_THB` / `BOT_LIMIT_MONTHLY_THB` | | `.env` | env ของ Cloud Run | เพดานค่าใช้จ่าย bot ต่อวัน/เดือน (ค่าเริ่มต้น ฿100 / ฿1,500) |
 | `PORT` | | `.env` (ตอนนี้ 6060) | Cloud Run ตั้งให้ (8080) | พอร์ตเซิร์ฟเวอร์ |

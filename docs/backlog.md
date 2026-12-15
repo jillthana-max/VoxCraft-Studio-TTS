@@ -34,7 +34,6 @@
 
 | ID | งาน | P |
 |---|---|---|
-| BL-032 | ย้าย OpenBot ของเจ้าของไปใช้ key ส่วนตัว แล้วลบ `BOT_API_KEY` | P2 |
 
 ## ⚖️ เฟส 5 — กฎหมายและตรวจความปลอดภัย (spec §5.9 #11, 5.12)
 
@@ -59,6 +58,7 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| BL-032 | ย้าย OpenBot ไปใช้ key ส่วนตัว + เลิกใช้ `BOT_API_KEY` (ลบโค้ด, `--set-secrets`, bootstrap; ลบ secret `bot-api-key` หลัง deploy) | branch `chore/remove-bot-api-key` |
 | BL-030, BL-031 | เฟส 4: Personal API Key (hash, แสดงครั้งเดียว, วงเงินรายวัน, ใช้กับ `/mcp` + `/api/bot/*`) + Service Key สำหรับ LINE AutoCut (`X-On-Behalf-Of`, เพดาน ฿500/วัน, เตือน 80%, แยกเสียง/ประวัติ) | branch `jillthana-max/api-keys-ag` |
 | BL-040, BL-041, BL-044 | เฟส 5: หน้าเงื่อนไข/นโยบายความเป็นส่วนตัวฉบับร่าง + บังคับยอมรับตอนเข้าแอปและก่อนโคลนเสียง, ปุ่มลบบัญชีและข้อมูลทั้งหมด + ขั้นตอนรับคำขอ PDPA, เก็บหลักฐานยินยอม 1 ปีแล้วลบอัตโนมัติ | branch `jillthana-max/legal-privacy-ag` |
 | BL-066, 068, 069 | ความถูกต้องด้านเงินและเพดาน: ตรวจ WAV header + ไบต์จริงหลัง `data` (400 เมื่อผิดรูป), ทำ atomic cap สลิปรอตรวจ 3 ใบและเสียง 5 เสียง, บันทึกต้นทุน bot (`/api/bot/speak` + `/mcp`) ลง `stats` และแสดงในหน้าสรุปแอดมิน | branch `fix/money-guards` |

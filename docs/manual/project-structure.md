@@ -47,7 +47,7 @@ VoxCraft-Studio-TTS/
     │   ├── costUtils.ts           คำนวณค่าใช้จ่าย
     │   └── cloudHelpers.ts        แปลงข้อมูลไป/กลับ Firestore
     └── server/                (ฝั่ง server เท่านั้น)
-        ├── authGuard.ts           allowlist อีเมล, ตรวจ BOT_API_KEY, rate limiter
+        ├── authGuard.ts           allowlist อีเมล, rate limiter
         ├── botMcp.ts              โปรโตคอล MCP (tools: generate_speech, auto_direct_script, list_voices)
         ├── botArchiveStore.ts     คลังประวัติ bot (Firestore/Storage หรือหน่วยความจำ)
         ├── botArchiveUtils.ts     ตัวช่วยคลัง bot (อายุ 30 วัน, ชื่อไฟล์)

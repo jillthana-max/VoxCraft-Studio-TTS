@@ -15,7 +15,7 @@
    │  เรียก API พร้อม ID token
    ▼
  เซิร์ฟเวอร์ Express (server.ts) ── บน Cloud Run (production) / npm run dev (ในเครื่อง)
-   │  ตรวจ token/BOT_API_KEY, rate limit
+   │  ตรวจ token/API key, rate limit
    ├──► Gemini API (TTS, ข้อความ, ถอดเสียง, Voices API)  ← GEMINI_API_KEY
    └──► firebase-admin: ตรวจ token, คลังประวัติ bot ใน Firestore/Storage
           (ไม่มี Google credentials → ใช้หน่วยความจำแทน)
@@ -26,7 +26,7 @@
 ## เส้นทางข้อมูลหลัก
 
 1. **สร้างเสียงในเว็บ:** ผู้ใช้พิมพ์ข้อความ → client ส่ง `/api/tts/speak` พร้อม Firebase ID token → เซิร์ฟเวอร์ตรวจสิทธิ์ → เรียก Gemini TTS → ได้ WAV กลับ → client เก็บลงประวัติในเครื่อง (IndexedDB) และอัปโหลดขึ้น Storage + บันทึก Firestore ผ่าน `cloudSync.ts`
-2. **Bot สร้างเสียง:** bot ส่ง `/api/bot/speak` หรือเรียก tool `generate_speech` ผ่าน `/mcp` พร้อม `BOT_API_KEY` → เซิร์ฟเวอร์สร้างเสียง → บันทึกคลังประวัติ bot (Firestore/Storage หรือหน่วยความจำ) เก็บ 30 วัน
+2. **Bot สร้างเสียง:** bot ส่ง `/api/bot/speak` หรือเรียก tool `generate_speech` ผ่าน `/mcp` พร้อม API key ส่วนตัว → เซิร์ฟเวอร์สร้างเสียง → บันทึกคลังประวัติ bot (Firestore/Storage หรือหน่วยความจำ) เก็บ 30 วัน
 3. **โคลนเสียง:** ผู้ใช้อัดเสียงตัวอย่าง + เสียงยินยอม → `/api/voices/replicate` → Gemini Voices API คืน `voiceRef` → client เก็บเป็น custom voice (ในเครื่อง + Firestore)
 
 ## ข้อมูลอยู่ที่ไหน

@@ -25,7 +25,7 @@
 
 ### สิทธิ์และความปลอดภัย
 9. **ห้ามเปิด `firestore.rules` / Storage rules แบบกว้าง** (เช่น `allow read, write: if true`) แม้แค่ชั่วคราว
-10. **ห้ามให้ `BOT_API_KEY` เข้า route ของเจ้าของ** (`/auth/me`, `/bot/history*`, `/bot/usage*`)
+10. **ห้ามให้ API key (ส่วนตัว/Service) เข้า route นอก `/mcp`, `POST /api/bot/speak`, `/api/bot/history*`** — โดยเฉพาะ `/auth/me`, `/admin/*`, `/credits/*`, `/keys/*`, `/bot/usage*` (`BOT_API_KEY` เดิมเลิกใช้แล้ว)
 11. **ห้ามเพิ่มสิทธิ์ IAM แบบทั้ง project** ให้ service account ถ้าจำกัดเฉพาะทรัพยากรได้ (เช่น bucket เดียว)
 12. **ห้ามแก้ Workload Identity ให้ branch อื่นนอกจาก `main` deploy ได้** โดยไม่ได้ตกลงกับเจ้าของ
 13. **ห้ามข้ามขั้นเสียงยินยอม** ตอนโคลนเสียง ไม่ว่าจะผ่านเว็บ, bot หรือ LINE

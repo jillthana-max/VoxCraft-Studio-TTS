@@ -6,7 +6,7 @@
  * - service key missing/invalid X-On-Behalf-Of → 400
  * - service key voice isolation per end user + no access to legacy owner voices
  * - service key daily THB cost cap enforced (429) + 80% alert
- * - legacy BOT_API_KEY still works during transition
+ * - the retired BOT_API_KEY no longer authenticates (BL-032)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,7 +72,7 @@ test('wrong key and revoked key are rejected with 401', async () => {
   // Wrong managed-format key
   const wrongManaged = await authenticateApiKeyRequest(
     { authorization: 'Bearer vxk_not_a_real_key_12345678901234567890' },
-    { apiKeys, legacyBotApiKey: 'legacy_bot_key_0123456789', roleOfEmail },
+    { apiKeys, roleOfEmail },
   );
   assert.equal(wrongManaged.matched, true);
   assert.equal(wrongManaged.ok, false);
@@ -81,7 +81,7 @@ test('wrong key and revoked key are rejected with 401', async () => {
   // Wrong explicit X-Api-Key header
   const wrongHeader = await authenticateApiKeyRequest(
     { 'x-api-key': 'completely-invalid-key' },
-    { apiKeys, legacyBotApiKey: 'legacy_bot_key_0123456789', roleOfEmail },
+    { apiKeys, roleOfEmail },
   );
   assert.equal(wrongHeader.matched, true);
   assert.equal(wrongHeader.ok, false);
@@ -90,7 +90,7 @@ test('wrong key and revoked key are rejected with 401', async () => {
   // Valid key works before revoke
   const valid = await authenticateApiKeyRequest(
     { 'x-api-key': secret },
-    { apiKeys, legacyBotApiKey: 'legacy_bot_key_0123456789', roleOfEmail },
+    { apiKeys, roleOfEmail },
   );
   assert.equal(valid.matched, true);
   assert.equal(valid.ok, true);
@@ -99,7 +99,7 @@ test('wrong key and revoked key are rejected with 401', async () => {
   await apiKeys.revokeKey(key.id, { uid: 'uid-alice', isOwner: false, expectedKind: 'personal' });
   const afterRevoke = await authenticateApiKeyRequest(
     { authorization: `Bearer ${secret}` },
-    { apiKeys, legacyBotApiKey: 'legacy_bot_key_0123456789', roleOfEmail },
+    { apiKeys, roleOfEmail },
   );
   assert.equal(afterRevoke.matched, true);
   assert.equal(afterRevoke.ok, false);
@@ -371,18 +371,13 @@ test('account deletion deletes all personal keys of the uid and leaves other use
   assert.ok(await apiKeys.verifyKey(svcKey.secret));
 });
 
-test('transitional BOT_API_KEY continues to authenticate and stays blocked from owner/account/keys routes', async () => {
+test('retired BOT_API_KEY no longer authenticates (BL-032)', async () => {
   const apiKeys = createMemoryApiKeyStore();
-  const res = await authenticateApiKeyRequest(
-    { 'x-bot-api-key': 'legacy_bot_key_0123456789' },
-    { apiKeys, legacyBotApiKey: 'legacy_bot_key_0123456789', roleOfEmail },
-  );
-  assert.equal(res.matched, true);
-  assert.equal(res.ok, true);
-  if (res.matched && res.ok) {
-    assert.equal(res.identity.actor, 'bot');
-    assert.equal(authorizeApiRequest({ path: '/bot/speak', method: 'POST', actor: 'bot', role: 'owner' }).ok, true);
-    assert.equal(authorizeApiRequest({ path: '/bot/history', method: 'GET', actor: 'bot', role: 'owner' }).ok, false);
-    assert.equal(authorizeApiRequest({ path: '/keys', method: 'GET', actor: 'bot', role: 'owner' }).ok, false);
+  const retired = 'legacy_bot_key_0123456789';
+  for (const headers of [{ 'x-bot-api-key': retired }, { 'x-api-key': retired }]) {
+    const res = await authenticateApiKeyRequest(headers, { apiKeys, roleOfEmail });
+    assert.equal(res.matched, true);
+    assert.equal(res.ok, false);
+    if (res.matched && !res.ok) assert.equal(res.status, 401);
   }
 });

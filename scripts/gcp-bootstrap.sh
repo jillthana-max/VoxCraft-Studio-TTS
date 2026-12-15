@@ -140,7 +140,6 @@ ensure_secret() {
   printf '%s' "$value" | gcloud secrets versions add "$name" --data-file=- >/dev/null
 }
 ensure_secret gemini-api-key "Gemini API key"
-ensure_secret bot-api-key "BOT_API_KEY (16+ characters)"
 ensure_secret owner-emails "Owner Google email(s), comma-separated"
 ensure_secret user-emails "Beta tester email(s) who pay with credits, comma-separated (Enter for none)" allow-empty
 

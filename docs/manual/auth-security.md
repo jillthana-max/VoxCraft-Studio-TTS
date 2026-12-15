@@ -23,7 +23,7 @@
 
 ## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
 1. **API Key (`src/server/apiKeyAuth.ts`):** ตรวจ header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer`
-   - `BOT_API_KEY` เดิม (ช่วงเปลี่ยนผ่าน) → ทำงานในนาม owner — ห้ามเข้า `/auth/me`, `/bot/history*`, `/bot/usage*`, `/admin/*`, `/credits/*`, `/keys/*`, `/legal/*`, `/account` (403 `OWNER_AUTH_REQUIRED`)
+   - `BOT_API_KEY` เดิม — เลิกใช้แล้ว (BL-032) ส่งมาจะได้ 401
    - **Personal API Key (`vxk_...`):** เก็บเฉพาะ SHA-256 hash ใน Firestore server-only (`apiKeys`, `apiKeyHashes`) → ทำงานในนามเจ้าของคีย์ (role ปัจจุบันจาก `resolveRole()`), ใช้ได้เฉพาะเสียง/ประวัติของเจ้าของ, หักเครดิตตาม role และวงเงินต่อวัน — **อนุญาตเฉพาะ allow-list:** `/mcp`, `POST /api/bot/speak`, `GET /api/bot/history[/:id/audio]`, `DELETE /api/bot/history/:id` (route `/api/*` อื่นทั้งหมด รวม `/api/tts/*`, `/api/voices/*`, `/api/admin/*`, `/api/credits/*`, `/api/keys/*`, `/api/legal/*`, `/api/account`, `/api/auth/me` คืน 403 `KEY_NOT_ALLOWED_HERE`)
    - **Service Key (`vxs_...`):** ต้องส่ง `X-On-Behalf-Of: line:<userId>` (ไม่มี/ผิดรูป → 400 `ON_BEHALF_OF_REQUIRED`); เสียงและประวัติแยกตาม `obo_line_<userId>` ด้วยสิทธิ์เสียงระดับ `user` (ไม่เห็นเสียง legacy ของ owner) และใช้ allow-list เดียวกับ Personal Key
    - คีย์ผิดหรือถูกยกเลิก → 401 `INVALID_API_KEY`
@@ -59,4 +59,4 @@
 - `trust proxy` เปิด → `req.ip` เป็น IP จริงของผู้ใช้บน Cloud Run (rate limit แยกคนได้ถูก)
 
 ## ความลับ
-`GEMINI_API_KEY`, `BOT_API_KEY`, `OWNER_EMAILS` อยู่ใน `.env` (ในเครื่อง, ไม่อยู่ใน git) และ Secret Manager (production) — ดู [configuration.md](configuration.md)
+`GEMINI_API_KEY`, `OWNER_EMAILS` อยู่ใน `.env` (ในเครื่อง, ไม่อยู่ใน git) และ Secret Manager (production) — ดู [configuration.md](configuration.md)
