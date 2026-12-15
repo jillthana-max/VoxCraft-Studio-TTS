@@ -17,6 +17,7 @@ export const MAX_ACTIVE_SERVICE_KEYS = 20;
 
 const COLLECTION_KEYS = 'apiKeys';
 const COLLECTION_HASHES = 'apiKeyHashes';
+const COLLECTION_DAILY_USAGE = 'apiKeyDailyUsage';
 const SAFE_KEY_ID = /^key_[a-zA-Z0-9_-]{8,64}$/;
 const ON_BEHALF_OF_RE = /^line:([a-zA-Z0-9_-]{1,120})$/;
 
@@ -98,6 +99,21 @@ export class ServiceKeyCapError extends Error {
   ) {
     super(`Daily cost cap for this service key reached (฿${usedThb.toFixed(2)} / ฿${capThb.toFixed(2)}).`);
     this.name = 'ServiceKeyCapError';
+  }
+}
+
+export class KeyDailyRequestLimitError extends Error {
+  constructor(
+    readonly limit: number,
+    readonly used: number,
+    readonly scope: 'key' | 'user',
+  ) {
+    super(
+      scope === 'user'
+        ? `Daily API key request cap for your account reached (${used}/${limit} requests today). Resets at midnight Thai time.`
+        : `Daily request cap for this API key reached (${used}/${limit} requests today). Resets at midnight Thai time.`,
+    );
+    this.name = 'KeyDailyRequestLimitError';
   }
 }
 
@@ -233,6 +249,16 @@ export interface ApiKeyStore {
   verifyKey(rawKey: string, nowMs?: number): Promise<ApiKeyRecord | null>;
   reserveDailyCredits(keyId: string, credits: number, nowMs?: number): Promise<{ dayKey: string; dayCreditsUsed: number }>;
   releaseDailyCredits(keyId: string, credits: number, dayKey: string): Promise<void>;
+  /**
+   * Atomically enforces and increments the per-key AND per-owner-uid daily request counter
+   * for paying personal API keys (SEC-002). Resets at midnight Thai time (UTC+7).
+   */
+  consumePersonalKeyDailyRequest(
+    keyId: string,
+    ownerUid: string,
+    dailyLimit: number,
+    nowMs?: number,
+  ): Promise<{ dayKey: string; keyDayCalls: number; ownerDayCalls: number }>;
   checkServiceKeyCap(keyId: string, nowMs?: number): Promise<void>;
   recordServiceKeyCost(
     keyId: string,
@@ -273,6 +299,7 @@ function fromDoc(data: Record<string, unknown>): ApiKeyRecord {
 export function createMemoryApiKeyStore(): ApiKeyStore {
   const byId = new Map<string, ApiKeyRecord>();
   const byHash = new Map<string, string>();
+  const ownerDailyUsage = new Map<string, { dayKey: string; dayCalls: number }>();
 
   return {
     async createPersonalKey(input) {
@@ -425,6 +452,34 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
       rec.dayCreditsUsed = Math.max(0, rec.dayCreditsUsed - Math.max(0, Math.round(credits)));
     },
 
+    async consumePersonalKeyDailyRequest(keyId, ownerUid, dailyLimit, nowMs = Date.now()) {
+      const rec = byId.get(keyId);
+      if (!rec || rec.kind !== 'personal' || rec.revokedAtMs !== null) {
+        throw new KeyInputError('API key not found or revoked.');
+      }
+      const limit = Math.max(0, Math.floor(dailyLimit));
+      const today = getBangkokDayKey(nowMs);
+      const sameKeyDay = rec.dayKey === today;
+      const keyUsed = sameKeyDay ? rec.dayCalls : 0;
+      const ownerRec = ownerDailyUsage.get(ownerUid);
+      const ownerUsed = ownerRec && ownerRec.dayKey === today ? ownerRec.dayCalls : 0;
+
+      if (keyUsed >= limit) {
+        throw new KeyDailyRequestLimitError(limit, keyUsed, 'key');
+      }
+      if (ownerUsed >= limit) {
+        throw new KeyDailyRequestLimitError(limit, ownerUsed, 'user');
+      }
+
+      if (!sameKeyDay) {
+        rec.dayKey = today;
+        rec.dayCreditsUsed = 0;
+      }
+      rec.dayCalls = keyUsed + 1;
+      ownerDailyUsage.set(ownerUid, { dayKey: today, dayCalls: ownerUsed + 1 });
+      return { dayKey: today, keyDayCalls: rec.dayCalls, ownerDayCalls: ownerUsed + 1 };
+    },
+
     async checkServiceKeyCap(keyId, nowMs = Date.now()) {
       const rec = byId.get(keyId);
       if (!rec || rec.kind !== 'service' || rec.revokedAtMs !== null) {
@@ -468,6 +523,7 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
 export function createFirestoreApiKeyStore(db: Firestore): ApiKeyStore {
   const keysCol = db.collection(COLLECTION_KEYS);
   const hashesCol = db.collection(COLLECTION_HASHES);
+  const dailyUsageCol = db.collection(COLLECTION_DAILY_USAGE);
 
   return {
     async createPersonalKey(input) {
@@ -661,6 +717,43 @@ export function createFirestoreApiKeyStore(db: Firestore): ApiKeyStore {
         const rec = fromDoc(snap.data() as Record<string, unknown>);
         if (rec.dayKey !== dayKey) return;
         tx.update(ref, { dayCreditsUsed: Math.max(0, rec.dayCreditsUsed - amount) });
+      });
+    },
+
+    async consumePersonalKeyDailyRequest(keyId, ownerUid, dailyLimit, nowMs = Date.now()) {
+      const keyRef = keysCol.doc(keyId);
+      const ownerRef = dailyUsageCol.doc(ownerUid);
+      const limit = Math.max(0, Math.floor(dailyLimit));
+      const today = getBangkokDayKey(nowMs);
+      return db.runTransaction(async (tx) => {
+        const [keySnap, ownerSnap] = await Promise.all([tx.get(keyRef), tx.get(ownerRef)]);
+        if (!keySnap.exists) throw new KeyInputError('API key not found or revoked.');
+        const rec = fromDoc(keySnap.data() as Record<string, unknown>);
+        if (rec.kind !== 'personal' || rec.revokedAtMs !== null) {
+          throw new KeyInputError('API key not found or revoked.');
+        }
+        const sameKeyDay = rec.dayKey === today;
+        const keyUsed = sameKeyDay ? rec.dayCalls : 0;
+        const ownerData = ownerSnap.exists ? (ownerSnap.data() as { dayKey?: unknown; dayCalls?: unknown }) : null;
+        const ownerUsed = ownerData && ownerData.dayKey === today ? Math.max(0, Math.round(Number(ownerData.dayCalls) || 0)) : 0;
+
+        if (keyUsed >= limit) {
+          throw new KeyDailyRequestLimitError(limit, keyUsed, 'key');
+        }
+        if (ownerUsed >= limit) {
+          throw new KeyDailyRequestLimitError(limit, ownerUsed, 'user');
+        }
+
+        const nextKeyCalls = keyUsed + 1;
+        const nextOwnerCalls = ownerUsed + 1;
+        tx.update(
+          keyRef,
+          sameKeyDay
+            ? { dayCalls: nextKeyCalls }
+            : { dayKey: today, dayCreditsUsed: 0, dayCalls: nextKeyCalls },
+        );
+        tx.set(ownerRef, { dayKey: today, dayCalls: nextOwnerCalls, updatedAtMs: nowMs }, { merge: true });
+        return { dayKey: today, keyDayCalls: nextKeyCalls, ownerDayCalls: nextOwnerCalls };
       });
     },
 

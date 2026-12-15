@@ -18,6 +18,7 @@ import {
   isBotRecordExpired,
   isSafeBotRecordId,
   normalizeBotUsageLedger,
+  summarizeBotRecordsUsage,
   toFirestoreBotRecord,
   type BotHistoryRecord,
   type BotHistoryResponse,
@@ -270,8 +271,11 @@ export async function recordBotSpeechArchive(params: {
   ownerUid?: string;
   /** ID of the API key that generated this record, if any. */
   apiKeyId?: string;
+  /** Whether to count this call in the global owner bot ledger (`botArchive/summary`). Default true. */
+  countInGlobalLedger?: boolean;
 }): Promise<{ id: string; storageBackend: 'cloud' | 'memory' }> {
   const now = Date.now();
+  const countInGlobalLedger = params.countInGlobalLedger !== false;
   const id = `bot_${now}_${crypto.randomBytes(4).toString('hex')}`;
   const cleanText = params.text.slice(0, 15000);
   const textPreview = cleanText.replace(/\s+/g, ' ').trim().slice(0, 280);
@@ -305,7 +309,9 @@ export async function recordBotSpeechArchive(params: {
   };
 
   // Always update in-memory mirror first
-  memoryLedger = applyBotUsageToLedger(memoryLedger, params.usage, params.source, 'speak', now);
+  if (countInGlobalLedger) {
+    memoryLedger = applyBotUsageToLedger(memoryLedger, params.usage, params.source, 'speak', now);
+  }
   memoryItems.set(id, {
     record,
     buffer: canStoreBuffer ? Buffer.from(params.buffer) : null,
@@ -343,20 +349,25 @@ export async function recordBotSpeechArchive(params: {
         hasAudio: uploadedToStorage,
       };
 
-      const summaryRef = services.db.doc(BOT_SUMMARY_DOC_PATH);
-      await services.db.runTransaction(async (tx) => {
-        const snap = await tx.get(summaryRef);
-        const existing = snap.exists ? (snap.data() as Partial<BotUsageLedger>) : null;
-        const nextLedger = applyBotUsageToLedger(
-          normalizeBotUsageLedger(existing, now),
-          params.usage,
-          params.source,
-          'speak',
-          now,
-        );
-        tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
-        tx.set(services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`), toFirestoreBotRecord(persistedRecord));
-      });
+      const recordRef = services.db.doc(`${BOT_RECORDS_COLLECTION_PATH}/${id}`);
+      if (countInGlobalLedger) {
+        const summaryRef = services.db.doc(BOT_SUMMARY_DOC_PATH);
+        await services.db.runTransaction(async (tx) => {
+          const snap = await tx.get(summaryRef);
+          const existing = snap.exists ? (snap.data() as Partial<BotUsageLedger>) : null;
+          const nextLedger = applyBotUsageToLedger(
+            normalizeBotUsageLedger(existing, now),
+            params.usage,
+            params.source,
+            'speak',
+            now,
+          );
+          tx.set(summaryRef, { ...nextLedger, updatedAtMs: now }, { merge: true });
+          tx.set(recordRef, toFirestoreBotRecord(persistedRecord));
+        });
+      } else {
+        await recordRef.set(toFirestoreBotRecord(persistedRecord));
+      }
 
       storageBackend = 'cloud';
       // Run throttled non-blocking 30-day cleanup in background
@@ -372,7 +383,9 @@ export async function recordBotSpeechArchive(params: {
 export async function recordBotDirectUsage(params: {
   source: 'mcp' | 'api';
   usage: UsageCostSummary;
+  countInGlobalLedger?: boolean;
 }): Promise<void> {
+  if (params.countInGlobalLedger === false) return;
   const now = Date.now();
   memoryLedger = applyBotUsageToLedger(memoryLedger, params.usage, params.source, 'direct', now);
 
@@ -505,6 +518,7 @@ export async function saveBotDirect(params: {
   hash: string;
   result: { usage: UsageCostSummary };
   source: 'mcp' | 'api';
+  countInGlobalLedger?: boolean;
 }): Promise<void> {
   const expiresAtMs = Date.now() + BOT_RETENTION_MS;
   if (SAFE_HASH_REGEX.test(params.hash)) {
@@ -524,39 +538,42 @@ export async function saveBotDirect(params: {
       // caching is best effort
     }
   }
-  await recordBotDirectUsage({ source: params.source, usage: params.result.usage });
+  await recordBotDirectUsage({
+    source: params.source,
+    usage: params.result.usage,
+    countInGlobalLedger: params.countInGlobalLedger,
+  });
 }
 
 export async function getBotArchiveSnapshot(options?: {
   forceCleanup?: boolean;
   ownerUid?: string;
   includeLegacy?: boolean;
+  /** When true (personal_key / service_key), never expose global ledger, storageBackend, lastPurgedCount, or allow forceCleanup. */
+  scopedView?: boolean;
 }): Promise<BotHistoryResponse> {
   const now = Date.now();
+  const scopedView = options?.scopedView === true;
   const ownerFilter: BotOwnerFilter | undefined = options?.ownerUid
     ? { ownerUid: options.ownerUid, includeLegacy: options.includeLegacy }
     : undefined;
   await purgeExpiredBotRecords({
-    force: options?.forceCleanup,
+    force: scopedView ? false : options?.forceCleanup,
     minIntervalMs: READ_CLEANUP_THROTTLE_MS,
   });
 
   try {
     const services = getAdminServices();
     if (services) {
-      const [summarySnap, recordsSnap] = await Promise.all([
-        services.db.doc(BOT_SUMMARY_DOC_PATH).get(),
-        services.db
-          .collection(BOT_RECORDS_COLLECTION_PATH)
-          .orderBy('createdAtMs', 'desc')
-          .limit(200)
-          .get(),
-      ]);
+      const recordsPromise = services.db
+        .collection(BOT_RECORDS_COLLECTION_PATH)
+        .orderBy('createdAtMs', 'desc')
+        .limit(200)
+        .get();
+      const [summarySnap, recordsSnap] = scopedView
+        ? [null, await recordsPromise]
+        : await Promise.all([services.db.doc(BOT_SUMMARY_DOC_PATH).get(), recordsPromise]);
 
-      const usage = normalizeBotUsageLedger(
-        summarySnap.exists ? (summarySnap.data() as Partial<BotUsageLedger>) : null,
-        now,
-      );
       const records: BotHistoryRecord[] = [];
       let totalStorageBytes = 0;
 
@@ -573,6 +590,20 @@ export async function getBotArchiveSnapshot(options?: {
         records.push(finalRec);
         totalStorageBytes += finalRec.fileSizeBytes;
       }
+
+      if (scopedView) {
+        return {
+          usage: summarizeBotRecordsUsage(records, now),
+          records,
+          retentionDays: BOT_RETENTION_DAYS,
+          totalStorageBytes,
+        };
+      }
+
+      const usage = normalizeBotUsageLedger(
+        summarySnap && summarySnap.exists ? (summarySnap.data() as Partial<BotUsageLedger>) : null,
+        now,
+      );
 
       return {
         usage,
@@ -593,6 +624,15 @@ export async function getBotArchiveSnapshot(options?: {
     .filter((r) => matchesOwner(r.ownerUid, ownerFilter))
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
   const totalStorageBytes = records.reduce((sum, r) => sum + r.fileSizeBytes, 0);
+
+  if (scopedView) {
+    return {
+      usage: summarizeBotRecordsUsage(records, now),
+      records,
+      retentionDays: BOT_RETENTION_DAYS,
+      totalStorageBytes,
+    };
+  }
 
   return {
     usage: normalizeBotUsageLedger(memoryLedger, now),

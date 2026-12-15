@@ -13,7 +13,12 @@ import {
   type NaturalVoiceTag,
 } from '../shared/pauseTags.ts';
 import type { UsageCostSummary } from '../shared/types.ts';
-import type { BillingActor } from './billing.ts';
+import {
+  KeyDailyLimitError,
+  KeyDailyRequestLimitError,
+  ServiceKeyCapError,
+} from './apiKeyStore.ts';
+import { isFreeRole, type BillingActor } from './billing.ts';
 import type { BotUsageLedger } from './botArchiveUtils.ts';
 import {
   buildDirectFingerprint,
@@ -24,6 +29,7 @@ import {
   type BotLimits,
 } from './botGuard.ts';
 import type { BotSpeakInput, NaturalVoiceStatus } from './botMcp.ts';
+import { InsufficientCreditsError } from './creditStore.ts';
 import { NATURALIZE_MAX_SEGMENTS } from './naturalVoice.ts';
 
 export interface GeneratedSpeech {
@@ -61,15 +67,24 @@ export interface BotRequestContext {
   checkVoice?: () => Promise<void>;
 }
 
+export interface DirectChargeHooks {
+  /** Called when a fresh direct call charged credits/quota so speak() can refund it if synthesis fails (SEC-010). */
+  onCharged?: (rollback: () => Promise<void>) => void;
+}
+
 export interface BotServiceDeps {
   limits: BotLimits;
   synthesize: (input: BotSpeakInput, payer?: BillingActor) => Promise<GeneratedSpeech>;
-  direct: (input: Omit<DirectInput, 'forceNew'>, payer?: BillingActor) => Promise<DirectResult>;
+  direct: (
+    input: Omit<DirectInput, 'forceNew'>,
+    payer?: BillingActor,
+    hooks?: DirectChargeHooks,
+  ) => Promise<DirectResult>;
   findReusableSpeech: (
     hash: string,
     ownerUid?: string,
   ) => Promise<{ archiveId: string; buffer: Buffer; speech: Omit<GeneratedSpeech, 'buffer'> } | null>;
-  /** Stores the audio and charges the usage ledger; returns the archive id ('' when archiving failed). */
+  /** Stores the audio and optionally charges the global owner usage ledger; returns the archive id ('' when archiving failed). */
   archiveSpeech: (args: {
     hash: string;
     input: BotSpeakInput;
@@ -77,12 +92,52 @@ export interface BotServiceDeps {
     source: 'mcp' | 'api';
     ownerUid?: string;
     apiKeyId?: string;
+    countInGlobalLedger?: boolean;
   }) => Promise<string>;
   findCachedDirect: (hash: string) => Promise<DirectResult | null>;
-  /** Caches the result and charges the usage ledger. */
-  saveDirect: (args: { hash: string; result: DirectResult; source: 'mcp' | 'api' }) => Promise<void>;
+  /** Caches the result and optionally charges the global owner usage ledger. */
+  saveDirect: (args: {
+    hash: string;
+    result: DirectResult;
+    source: 'mcp' | 'api';
+    countInGlobalLedger?: boolean;
+  }) => Promise<void>;
   /** Ledger normalized to the current day / month. */
   getLedger: () => Promise<BotUsageLedger>;
+  /** Enforces per-key & per-owner daily request cap for paying personal API keys (SEC-002). */
+  consumePersonalKeyDailyRequest?: (keyId: string, ownerUid: string) => Promise<void>;
+  /** Pre-checks that a paying user has enough balance for director + speech before running the director (SEC-010). */
+  precheckNaturalSpeakCredits?: (args: {
+    input: BotSpeakInput;
+    directSegments: string[];
+    payer: BillingActor;
+  }) => Promise<void>;
+}
+
+/**
+ * Global bot caps (`BOT_LIMIT_*` / `botArchive/summary`) apply only to the owner's own bot usage
+ * (legacy bot actor, or owner/trusted free roles). Paying personal keys and service keys have
+ * their own isolated caps and must never exhaust or pollute the global ledger (SEC-002).
+ */
+export function shouldApplyGlobalBotLimits(payer?: BillingActor): boolean {
+  if (!payer) return true;
+  if (payer.actor === 'bot') return true;
+  if (payer.actor === 'service_key') return false;
+  return payer.role === 'owner' || payer.role === 'trusted';
+}
+
+function isPayingPersonalKey(payer?: BillingActor): boolean {
+  return Boolean(payer && payer.actor === 'personal_key' && payer.role === 'user' && payer.apiKey?.id);
+}
+
+function isHardGuardError(err: unknown): boolean {
+  return (
+    err instanceof InsufficientCreditsError ||
+    err instanceof BotLimitError ||
+    err instanceof KeyDailyLimitError ||
+    err instanceof KeyDailyRequestLimitError ||
+    err instanceof ServiceKeyCapError
+  );
 }
 
 export class BotLimitError extends Error {
@@ -113,9 +168,21 @@ export function createBotService(deps: BotServiceDeps) {
   const speakInFlight = createInFlightDeduper<SpeakResult>();
   const directInFlight = createInFlightDeduper<DirectResult>();
 
-  async function enforce(kind: 'speak' | 'direct') {
-    const check = checkBotLimits(await deps.getLedger(), deps.limits, kind);
-    if (!check.allowed) throw new BotLimitError(check.code, check.message);
+  async function enforce(
+    kind: 'speak' | 'direct',
+    ctx?: BotRequestContext,
+    opts?: { skipPersonalKeyQuota?: boolean },
+  ): Promise<boolean> {
+    if (shouldApplyGlobalBotLimits(ctx?.payer)) {
+      const check = checkBotLimits(await deps.getLedger(), deps.limits, kind);
+      if (!check.allowed) throw new BotLimitError(check.code, check.message);
+      return false;
+    }
+    if (!opts?.skipPersonalKeyQuota && isPayingPersonalKey(ctx?.payer) && deps.consumePersonalKeyDailyRequest) {
+      await deps.consumePersonalKeyDailyRequest(ctx!.payer!.apiKey!.id, ctx!.payer!.uid);
+      return true;
+    }
+    return false;
   }
 
   function normalizeContext(ctxOrPayer?: BotRequestContext | BillingActor): BotRequestContext | undefined {
@@ -130,6 +197,12 @@ export function createBotService(deps: BotServiceDeps) {
     input: DirectInput,
     source: 'mcp' | 'api',
     ctx?: BotRequestContext,
+    opts?: {
+      skipPersonalKeyQuota?: boolean;
+      precheck?: () => Promise<void>;
+      onQuotaConsumed?: () => void;
+      onCharged?: (rollback: () => Promise<void>) => void;
+    },
   ): Promise<DirectServiceResult> {
     const { forceNew, ...request } = input;
     const hash = buildDirectFingerprint(request, ctx?.scopeUid);
@@ -139,14 +212,28 @@ export function createBotService(deps: BotServiceDeps) {
       if (hit) return { ...hit, reused: true, usage: freeUsage(hit.usage) };
     }
 
-    await enforce('direct');
+    if (opts?.precheck) {
+      await opts.precheck();
+    }
 
+    const consumed = await enforce('direct', ctx, { skipPersonalKeyQuota: opts?.skipPersonalKeyQuota });
+    if (consumed) opts?.onQuotaConsumed?.();
+
+    const countInGlobalLedger = shouldApplyGlobalBotLimits(ctx?.payer);
+    let localRollback: (() => Promise<void>) | null = null;
     const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
     const { value, shared } = await directInFlight.run(key, async () => {
-      const result = await deps.direct(request, ctx?.payer);
-      await deps.saveDirect({ hash, result, source });
+      const result = await deps.direct(request, ctx?.payer, {
+        onCharged: (rb) => {
+          localRollback = rb;
+        },
+      });
+      await deps.saveDirect({ hash, result, source, countInGlobalLedger });
       return result;
     });
+    if (!shared && localRollback) {
+      opts?.onCharged?.(localRollback);
+    }
     return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : { ...value, reused: false };
   }
 
@@ -166,6 +253,8 @@ export function createBotService(deps: BotServiceDeps) {
 
       let finalText = input.text;
       let naturalVoice: NaturalVoiceStatus;
+      let personalKeyQuotaConsumed = false;
+      const directorState: { rollback: (() => Promise<void>) | null } = { rollback: null };
 
       if (input.naturalVoice === false) {
         if (input.naturalVoiceTags !== undefined) {
@@ -185,6 +274,23 @@ export function createBotService(deps: BotServiceDeps) {
             { segments: origSegments, language: input.language, naturalVoiceTags: allowedTags, forceNew: false },
             source,
             ctx,
+            {
+              precheck:
+                ctx?.payer && !isFreeRole(ctx.payer) && deps.precheckNaturalSpeakCredits
+                  ? () =>
+                      deps.precheckNaturalSpeakCredits!({
+                        input,
+                        directSegments: origSegments,
+                        payer: ctx.payer!,
+                      })
+                  : undefined,
+              onQuotaConsumed: () => {
+                personalKeyQuotaConsumed = true;
+              },
+              onCharged: (rb) => {
+                directorState.rollback = rb;
+              },
+            },
           );
           const sanitizedText = stripDisallowedVocalTags(directed.text, allowedTags);
           if (
@@ -197,7 +303,9 @@ export function createBotService(deps: BotServiceDeps) {
           } else {
             naturalVoice = { applied: false, skippedReason: 'unchanged', tags: allowedTags };
           }
-        } catch {
+        } catch (err) {
+          // Never swallow hard credit / cap / limit errors (SEC-002, SEC-010)
+          if (isHardGuardError(err)) throw err;
           // Director failure must not fail speech synthesis (withCharge already refunded if charged)
           finalText = stripDisallowedVocalTags(input.text, allowedTags);
           naturalVoice = { applied: false, skippedReason: 'failed', tags: allowedTags };
@@ -221,24 +329,41 @@ export function createBotService(deps: BotServiceDeps) {
         }
       }
 
-      await enforce('speak');
+      try {
+        await enforce('speak', ctx, { skipPersonalKeyQuota: personalKeyQuotaConsumed });
 
-      const key = finalInput.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
-      const { value, shared } = await speakInFlight.run(key, async () => {
-        const speech = await deps.synthesize(finalInput, ctx?.payer);
-        const archiveId = await deps.archiveSpeech({
-          hash,
-          input: finalInput,
-          speech,
-          source,
-          ownerUid: ctx?.scopeUid,
-          apiKeyId: ctx?.apiKeyId,
+        const countInGlobalLedger = shouldApplyGlobalBotLimits(ctx?.payer);
+        const key = finalInput.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
+        const { value, shared } = await speakInFlight.run(key, async () => {
+          const speech = await deps.synthesize(finalInput, ctx?.payer);
+          const archiveId = await deps.archiveSpeech({
+            hash,
+            input: finalInput,
+            speech,
+            source,
+            ownerUid: ctx?.scopeUid,
+            apiKeyId: ctx?.apiKeyId,
+            countInGlobalLedger,
+          });
+          return { ...speech, archiveId, reused: false, naturalVoice };
         });
-        return { ...speech, archiveId, reused: false, naturalVoice };
-      });
-      return shared
-        ? { ...value, reused: true, naturalVoice, usage: freeUsage(value.usage) }
-        : value;
+        return shared
+          ? { ...value, reused: true, naturalVoice, usage: freeUsage(value.usage) }
+          : value;
+      } catch (err) {
+        // SEC-010: if synthesis failed after director charged credits, refund the director charge too
+        if (directorState.rollback) {
+          try {
+            await directorState.rollback();
+          } catch (refundErr) {
+            console.error(
+              '[bot] Failed to refund director charge after speech failure:',
+              refundErr instanceof Error ? refundErr.message : refundErr,
+            );
+          }
+        }
+        throw err;
+      }
     },
 
     async direct(

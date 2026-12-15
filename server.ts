@@ -41,7 +41,7 @@ import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
 import { asyncRoute, expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
-import { parseBotLimits } from './src/server/botGuard.ts';
+import { parseBotLimits, parsePersonalKeyDailyLimit } from './src/server/botGuard.ts';
 import { syncRoleClaim } from './src/server/roleClaims.ts';
 import {
   checkVoiceAccess,
@@ -784,8 +784,23 @@ async function startServer() {
     role: 'owner',
     actor: 'bot',
   });
+  const personalKeyDailySpeakLimit = parsePersonalKeyDailyLimit(process.env);
   const botService = createBotService({
     limits: parseBotLimits(process.env),
+    consumePersonalKeyDailyRequest: async (keyId, ownerUid) => {
+      await apiKeyStore.consumePersonalKeyDailyRequest(keyId, ownerUid, personalKeyDailySpeakLimit);
+    },
+    precheckNaturalSpeakCredits: async ({ input, directSegments, payer }) => {
+      if (isFreeRole(payer)) return;
+      const pricing = await configStore.getPricing();
+      const directCredits = quoteDirect(pricing, naturalizeBillableChars(directSegments));
+      const speakCredits = quoteSpeak(pricing, input.model, botSpeakBillableChars(input));
+      const required = directCredits + speakCredits;
+      const balance = await creditStore.getBalance(payer.uid);
+      if (balance < required) {
+        throw new InsufficientCreditsError(required, balance);
+      }
+    },
     synthesize: async (input, payer) => {
       const actor = payer ?? (await defaultBotPayer());
       // Legacy fallback when called without BotRequestContext.checkVoice (managed keys check before cache lookup)
@@ -801,7 +816,7 @@ async function startServer() {
       );
       return billed.result;
     },
-    direct: async (input, payer) => {
+    direct: async (input, payer, hooks) => {
       const actor = payer ?? (await defaultBotPayer());
       const totalChars = naturalizeBillableChars(input.segments);
       const quote = await quoteFor(actor, 'direct', 'gemini-4-hydrogen', totalChars, (t) =>
@@ -810,10 +825,11 @@ async function startServer() {
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, actor, quote, () =>
         runNaturalize(input),
       );
+      if (billed.rollback) hooks?.onCharged?.(billed.rollback);
       return billed.result;
     },
     findReusableSpeech: findReusableBotSpeech,
-    archiveSpeech: async ({ hash, input, speech, source, ownerUid, apiKeyId }) => {
+    archiveSpeech: async ({ hash, input, speech, source, ownerUid, apiKeyId, countInGlobalLedger }) => {
       try {
         const archived = await recordBotSpeechArchive({
           text: input.text,
@@ -831,6 +847,7 @@ async function startServer() {
           requestHash: hash,
           ownerUid,
           apiKeyId,
+          countInGlobalLedger,
         });
         return archived.id;
       } catch {
@@ -1285,18 +1302,18 @@ async function startServer() {
   }));
 
   // 0a. Bot History, Audio Re-Download, Deletion & 30-Day Auto-Cleanup Endpoints
-  // Owner Google Sign-In sees owner + legacy records; personal/service keys see only their own records.
-  function botHistoryScope(res: express.Response): { ownerUid: string; includeLegacy: boolean } | null {
+  // Owner Google Sign-In sees owner + legacy records + global summary; personal/service keys see only their own records (SEC-001).
+  function botHistoryScope(res: express.Response): { ownerUid: string; includeLegacy: boolean; isOwnerWeb: boolean } | null {
     const authUser = res.locals.authUser as AuthLocals | undefined;
     if (!authUser) return null;
     if (authUser.actor === 'user' && authUser.role === 'owner') {
-      return { ownerUid: authUser.uid, includeLegacy: true };
+      return { ownerUid: authUser.uid, includeLegacy: true, isOwnerWeb: true };
     }
     if (authUser.actor === 'personal_key') {
-      return { ownerUid: authUser.uid, includeLegacy: false };
+      return { ownerUid: authUser.uid, includeLegacy: false, isOwnerWeb: false };
     }
     if (authUser.actor === 'service_key') {
-      return { ownerUid: authUser.voiceUid || authUser.uid, includeLegacy: false };
+      return { ownerUid: authUser.voiceUid || authUser.uid, includeLegacy: false, isOwnerWeb: false };
     }
     return null;
   }
@@ -1308,11 +1325,13 @@ async function startServer() {
       return;
     }
     try {
-      const forceCleanup = req.query.cleanup === '1' || req.query.cleanup === 'true';
+      // Only owner Google Sign-In may trigger forced cleanup (SEC-001)
+      const forceCleanup = scope.isOwnerWeb && (req.query.cleanup === '1' || req.query.cleanup === 'true');
       const snapshot = await getBotArchiveSnapshot({
         forceCleanup,
         ownerUid: scope.ownerUid,
         includeLegacy: scope.includeLegacy,
+        scopedView: !scope.isOwnerWeb,
       });
       res.json(snapshot);
     } catch (err) {
@@ -1530,6 +1549,7 @@ async function startServer() {
         const snapshot = await getBotArchiveSnapshot({
           ownerUid: historyScope.ownerUid,
           includeLegacy: historyScope.includeLegacy,
+          scopedView: true,
         });
         return snapshot.records.slice(0, limit).map((rec) => ({
           archiveId: rec.id,
