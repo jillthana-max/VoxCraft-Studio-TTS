@@ -126,7 +126,7 @@ export function createSlidingWindowLimiter(opts: {
   }
 
   return {
-    check(key: string, now = Date.now()): RateLimitResult {
+    peek(key: string, now = Date.now()): RateLimitResult {
       pruneOldKeys(now);
       const list = (hits.get(key) ?? []).filter((ts) => now - ts < windowMs);
       if (list.length >= maxRequests) {
@@ -139,7 +139,28 @@ export function createSlidingWindowLimiter(opts: {
           retryAfterSec: Math.ceil(retryAfterMs / 1000),
         };
       }
-      list.push(now);
+      return {
+        allowed: true,
+        remaining: Math.max(0, maxRequests - list.length),
+        retryAfterSec: 0,
+      };
+    },
+
+    check(key: string, now = Date.now(), cost = 1): RateLimitResult {
+      pruneOldKeys(now);
+      const safeCost = Math.max(1, Math.floor(cost));
+      const list = (hits.get(key) ?? []).filter((ts) => now - ts < windowMs);
+      if (list.length + safeCost > maxRequests) {
+        const oldest = list[0] ?? now;
+        const retryAfterMs = Math.max(1000, windowMs - (now - oldest));
+        hits.set(key, list);
+        return {
+          allowed: false,
+          remaining: Math.max(0, maxRequests - list.length),
+          retryAfterSec: Math.ceil(retryAfterMs / 1000),
+        };
+      }
+      for (let i = 0; i < safeCost; i++) list.push(now);
       hits.set(key, list);
       return {
         allowed: true,

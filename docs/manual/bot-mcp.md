@@ -27,6 +27,8 @@
 
 ## MCP (`/mcp`, JSON-RPC แบบ Streamable HTTP)
 อยู่นอก `/api` จึงตรวจเฉพาะ API Key (Personal `vxk_` หรือ Service `vxs_` + `X-On-Behalf-Of`) — ล็อกอิน Google ใช้กับ `/mcp` ไม่ได้
+- ทั้ง `POST /mcp` และ `DELETE /mcp` ผ่านด่าน pre-auth IP rate limit + failed-auth cooldown และ post-auth `botGeneralLimiter`
+- **ข้อจำกัด JSON-RPC batch (`src/server/botMcp.ts`):** รับได้สูงสุด **10 รายการต่อ 1 POST** และมี `tools/call` ได้สูงสุด **5 รายการต่อ 1 POST** (หากเกินคืน HTTP 400 พร้อม JSON-RPC error `-32600`); ทุกรายการใน batch ถูกนับหักจาก `botGeneralLimiter` ตามจำนวนรายการ (และ `generate_speech` / `auto_direct_script` แต่ละรายการถูกนับหักจาก `botPaidLimiter`)
 tools ที่มี:
 
 | Tool | ทำอะไร |

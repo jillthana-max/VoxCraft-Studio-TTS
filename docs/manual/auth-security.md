@@ -42,12 +42,20 @@
 - Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `config`, `apiKeys`, `apiKeyHashes`, `legalAcceptances` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
 - deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
-## Rate limit (ต่อผู้ใช้/ต่อ bot, หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
+## Rate limit (หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
+
+### ด่านก่อนยืนยันตัวตน (Pre-auth ต่อ IP — `src/server/floodGuards.ts`)
+ครอบคลุม `/api/*` (ยกเว้น `/api/health`), `POST /mcp`, และ `DELETE /mcp` โดยใช้ `req.ip` (เปิด `trust proxy = 1` บน Cloud Run แล้ว):
+- **Pre-auth IP limiter:** ค่าเริ่มต้น **300 ครั้ง/นาที/IP** (`PREAUTH_LIMIT_PER_MIN`) — สูงพอสำหรับผู้ใช้หลายคนหลัง NAT เดียวกัน
+- **Failed-auth limiter:** ค่าเริ่มต้น **10 ครั้ง/นาที/IP** (`AUTH_FAIL_LIMIT_PER_MIN`) — เมื่อยืนยันตัวตนล้มเหลวครบเกณฑ์ คำขอถัดไปจาก IP นั้นจะโดน 429 `AUTH_RATE_LIMITED` + header `Retry-After` ทันที **ก่อน** เรียก Firestore หรือ Firebase Auth
+- **Negative API key cache (`src/server/apiKeyStore.ts`):** คีย์รูปแบบ `vxk_`/`vxs_` ที่ไม่พบหรือถูกยกเลิกจะถูกแคชผลลบไว้ชั่วคราว (10 วินาที, จำกัดขนาดสูงสุด 2,000 รายการ) เพื่อกัน Firestore read amplification
+
+### ด่านหลังยืนยันตัวตน (ต่อผู้ใช้/ต่อ bot)
 
 | กลุ่ม | ทั่วไป | endpoint ที่คิดเงิน |
 |---|---|---|
 | คน | 60 ครั้ง | 20 ครั้ง |
-| bot | 60 ครั้ง | 20 ครั้ง |
+| bot (`/api/*`, `POST /mcp`, `DELETE /mcp`) | 60 ครั้ง (MCP batch นับตามจำนวนรายการใน batch) | 20 ครั้ง |
 
 เกิน → 429 + header `Retry-After` · ตัวนับหายเมื่อ restart และไม่แชร์ข้ามเครื่องบน Cloud Run
 
@@ -55,7 +63,7 @@
 - promise ที่ไม่มีใครดัก → log แล้วทำงานต่อ; exception ที่หลุด → log แล้ว exit (Cloud Run เปิดใหม่)
 - error ใน route → 500 `Internal server error` ไม่เปิดเผยรายละเอียด; JSON ผิดรูป → 400; body ใหญ่เกิน → 413
 - header ความปลอดภัย (`src/server/httpHardening.ts`): HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, CSP แบบ **report-only** (ยังไม่บังคับ — backlog), ปิด `X-Powered-By`
-- ขนาด body: 1MB ทุก route ยกเว้น `/api/tts/transcribe` และ `/api/voices/replicate` = 35MB
+- ขนาด body (`src/server/httpHardening.ts`, `src/server/floodGuards.ts`): route ทั่วไปจำกัด **1MB**; route อัปโหลดขนาดใหญ่ (`/api/tts/transcribe` 35MB, `/api/voices/replicate` 35MB, `/api/credits/slips` 12MB) จะ **parse body หลังผ่านด่าน auth, rate limit และเงื่อนไขการใช้งานแล้วเท่านั้น** — ผู้ที่ยังไม่ยืนยันตัวตนไม่สามารถทำให้เซิร์ฟเวอร์อ่านหรือ buffer เกิน 1MB ได้
 - `trust proxy` เปิด → `req.ip` เป็น IP จริงของผู้ใช้บน Cloud Run (rate limit แยกคนได้ถูก)
 
 ## ความลับ
