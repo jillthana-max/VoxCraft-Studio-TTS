@@ -78,6 +78,13 @@ import {
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
 import {
+  clientIpFromRequest,
+  createPostAuthLargeBodyParser,
+  createPreAuthGuard,
+  createPreAuthJsonParser,
+  parseFloodGuardConfig,
+} from './src/server/floodGuards.ts';
+import {
   authorizeApiRequest,
   classifyApiPath,
   needsTokenRefresh,
@@ -416,7 +423,8 @@ async function startServer() {
     '12mb': express.json({ limit: '12mb' }),
     '35mb': express.json({ limit: '35mb' }),
   };
-  app.use((req, res, next) => jsonParsers[bodyLimitFor(req.path)](req, res, next));
+  // SEC-004: Only parse <= 1 MB before auth; large-body routes parse after the /api auth gate.
+  app.use(createPreAuthJsonParser(jsonSmall));
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
@@ -426,6 +434,9 @@ async function startServer() {
       mcpPath: '/mcp',
     });
   });
+
+  // SEC-003: Pre-auth per-IP sliding-window limiter + stricter failed-auth cooldown
+  const preAuthGuard = createPreAuthGuard(parseFloodGuardConfig(process.env));
 
   const generalApiLimiter = createSlidingWindowLimiter({
     windowMs: 60_000,
@@ -904,6 +915,18 @@ async function startServer() {
       return;
     }
 
+    // SEC-003: Pre-auth per-IP rate limit and failed-auth cooldown before any auth lookup
+    const ip = clientIpFromRequest(req);
+    const preAuthBlock = preAuthGuard.checkIncoming(ip);
+    if (preAuthBlock) {
+      res.setHeader('Retry-After', String(preAuthBlock.retryAfterSec));
+      res.status(preAuthBlock.status).json({
+        code: preAuthBlock.code,
+        error: preAuthBlock.error,
+      });
+      return;
+    }
+
     // Case-insensitive classification (Express routing ignores case) — see apiAccess.ts
     const route = classifyApiPath(req.path, req.method);
     const isPaidEndpoint = route.paid;
@@ -916,6 +939,14 @@ async function startServer() {
     });
     if (keyAuth.matched) {
       if (!keyAuth.ok) {
+        if (keyAuth.status === 401) {
+          const failBlock = preAuthGuard.recordAuthFailure(ip);
+          if (failBlock) {
+            res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+            res.status(failBlock.status).json({ code: failBlock.code, error: failBlock.error });
+            return;
+          }
+        }
         res.status(keyAuth.status).json({ code: keyAuth.code, error: keyAuth.error });
         return;
       }
@@ -964,6 +995,12 @@ async function startServer() {
     // Path B: Verified Firebase Google Sign-In ID token (owner allowlist)
     const token = extractBearerToken(req.headers.authorization);
     if (!token) {
+      const failBlock = preAuthGuard.recordAuthFailure(ip);
+      if (failBlock) {
+        res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+        res.status(failBlock.status).json({ code: failBlock.code, error: failBlock.error });
+        return;
+      }
       res.status(401).json({
         code: 'AUTH_REQUIRED',
         error: 'Authentication required. Sign in with an authorized Google account or provide a valid X-Bot-Api-Key.',
@@ -1043,12 +1080,21 @@ async function startServer() {
 
       next();
     } catch {
+      const failBlock = preAuthGuard.recordAuthFailure(ip);
+      if (failBlock) {
+        res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+        res.status(failBlock.status).json({ code: failBlock.code, error: failBlock.error });
+        return;
+      }
       res.status(401).json({
         code: 'INVALID_TOKEN',
         error: 'Session expired or invalid credentials.',
       });
     }
   });
+
+  // SEC-004: Parse large JSON bodies (12 MB / 35 MB) only after auth, rate limits, and legal gate pass
+  app.use('/api', createPostAuthLargeBodyParser(jsonParsers));
 
   // Wallet + slip top-ups for the signed-in user (spec §5.5)
   app.use('/api/credits', createCreditRouter({ credits: creditStore, config: configStore, slips: slipService }));
@@ -1415,29 +1461,92 @@ async function startServer() {
   });
 
   app.delete('/mcp', asyncRoute(async (req, res) => {
+    const ip = clientIpFromRequest(req);
+    const preAuthBlock = preAuthGuard.checkIncoming(ip);
+    if (preAuthBlock) {
+      res.setHeader('Retry-After', String(preAuthBlock.retryAfterSec));
+      res.status(preAuthBlock.status).json({ code: preAuthBlock.code, error: preAuthBlock.error });
+      return;
+    }
+
     const keyAuth = await authenticateApiKeyRequest(req.headers, {
       apiKeys: apiKeyStore,
       roleOfEmail,
       ip: req.ip,
     });
     if (!keyAuth.matched) {
+      const failBlock = preAuthGuard.recordAuthFailure(ip);
+      if (failBlock) {
+        res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+        res.status(failBlock.status).json({ code: failBlock.code, error: failBlock.error });
+        return;
+      }
       res.status(401).json({ error: 'Unauthorized. Provide a valid API key.' });
       return;
     }
     if (!keyAuth.ok) {
+      if (keyAuth.status === 401) {
+        const failBlock = preAuthGuard.recordAuthFailure(ip);
+        if (failBlock) {
+          res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+          res.status(failBlock.status).json({ code: failBlock.code, error: failBlock.error });
+          return;
+        }
+      }
       res.status(keyAuth.status).json({ code: keyAuth.code, error: keyAuth.error });
+      return;
+    }
+
+    const botKey = `mcp:${keyAuth.identity.limiterKey}`;
+    const generalCheck = botGeneralLimiter.check(botKey);
+    if (!generalCheck.allowed) {
+      res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: `Rate limit exceeded. Retry after ${generalCheck.retryAfterSec}s.`,
+      });
       return;
     }
     res.status(204).end();
   }));
 
   app.post('/mcp', asyncRoute(async (req, res) => {
+    const ip = clientIpFromRequest(req);
+    const preAuthBlock = preAuthGuard.checkIncoming(ip);
+    if (preAuthBlock) {
+      res.setHeader('Retry-After', String(preAuthBlock.retryAfterSec));
+      res.status(preAuthBlock.status).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32029,
+          message: preAuthBlock.error,
+          data: { code: preAuthBlock.code },
+        },
+      });
+      return;
+    }
+
     const keyAuth = await authenticateApiKeyRequest(req.headers, {
       apiKeys: apiKeyStore,
       roleOfEmail,
       ip: req.ip,
     });
     if (!keyAuth.matched) {
+      const failBlock = preAuthGuard.recordAuthFailure(ip);
+      if (failBlock) {
+        res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+        res.status(failBlock.status).json({
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32029,
+            message: failBlock.error,
+            data: { code: failBlock.code },
+          },
+        });
+        return;
+      }
       res.status(401).json({
         jsonrpc: '2.0',
         id: null,
@@ -1449,6 +1558,22 @@ async function startServer() {
       return;
     }
     if (!keyAuth.ok) {
+      if (keyAuth.status === 401) {
+        const failBlock = preAuthGuard.recordAuthFailure(ip);
+        if (failBlock) {
+          res.setHeader('Retry-After', String(failBlock.retryAfterSec));
+          res.status(failBlock.status).json({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32029,
+              message: failBlock.error,
+              data: { code: failBlock.code },
+            },
+          });
+          return;
+        }
+      }
       res.status(keyAuth.status).json({
         jsonrpc: '2.0',
         id: null,
@@ -1463,19 +1588,6 @@ async function startServer() {
 
     const identity: ResolvedApiKeyIdentity = keyAuth.identity;
     const botKey = `mcp:${identity.limiterKey}`;
-    const generalCheck = botGeneralLimiter.check(botKey);
-    if (!generalCheck.allowed) {
-      res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
-      res.status(429).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: {
-          code: -32029,
-          message: `Rate limit exceeded. Retry after ${generalCheck.retryAfterSec}s.`,
-        },
-      });
-      return;
-    }
 
     const historyScope = mcpHistoryScope(identity);
 
@@ -1552,8 +1664,13 @@ async function startServer() {
           fileSizeBytes: audio.buffer.length,
         };
       },
+    }, {
+      checkGeneralRateLimit: (cost) => botGeneralLimiter.check(botKey, undefined, cost),
     });
 
+    if (result.retryAfterSec) {
+      res.setHeader('Retry-After', String(result.retryAfterSec));
+    }
     if (result.status === 202 || result.body === null) {
       res.status(202).end();
       return;

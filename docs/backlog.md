@@ -58,6 +58,7 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| SEC-003, SEC-004, SEC-006 | อุดช่องโหว่ flood/OOM/batch จาก security audit: เพิ่ม pre-auth per-IP limiter + failed-auth cooldown + negative API key cache + `DELETE /mcp` rate limit, ย้าย body parser 12/35 MB ไปหลัง auth gate, และจำกัด MCP JSON-RPC batch ≤ 10 รายการ (≤ 5 `tools/call`) พร้อมหัก rate limit ต่อรายการ | branch `fix/sec-flood-guards` |
 | — | MCP ดึงเสียงย้อนหลัง + `naturalVoice` อัตโนมัติ (default `true`): เพิ่ม `archiveId`/`downloadPath` และ `naturalVoice` ใน `generate_speech`/`POST /api/bot/speak` + เพิ่ม `list_recent_speech` และ `get_speech` (แยกสิทธิ์ตามคีย์/ผู้ใช้, ฟรีไม่เรียก Gemini) | branch `feat/mcp-recent-speech` |
 | BL-032 | ย้าย OpenBot ไปใช้ key ส่วนตัว + เลิกใช้ `BOT_API_KEY` (ลบโค้ด, `--set-secrets`, bootstrap; ลบ secret `bot-api-key` หลัง deploy) | branch `chore/remove-bot-api-key` |
 | BL-030, BL-031 | เฟส 4: Personal API Key (hash, แสดงครั้งเดียว, วงเงินรายวัน, ใช้กับ `/mcp` + `/api/bot/*`) + Service Key สำหรับ LINE AutoCut (`X-On-Behalf-Of`, เพดาน ฿500/วัน, เตือน 80%, แยกเสียง/ประวัติ) | branch `jillthana-max/api-keys-ag` |

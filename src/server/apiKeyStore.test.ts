@@ -5,6 +5,7 @@ import {
   KeyDailyLimitError,
   KeyInputError,
   ServiceKeyCapError,
+  createFirestoreApiKeyStore,
   createMemoryApiKeyStore,
   hashApiKey,
   isManagedApiKeyFormat,
@@ -184,4 +185,55 @@ test('publicApiKey never exposes keyHash', () => {
     Date.UTC(2026, 11, 15, 5, 0, 0),
   );
   assert.equal('keyHash' in dto, false);
+});
+
+test('SEC-003: createFirestoreApiKeyStore caches negative lookups with TTL and bounded size', async () => {
+  let hashGetCalls = 0;
+  const mockDb = {
+    collection(name: string) {
+      return {
+        doc(_id: string) {
+          return {
+            async get() {
+              if (name === 'apiKeyHashes') hashGetCalls += 1;
+              return { exists: false, data: () => undefined };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const store = createFirestoreApiKeyStore(mockDb as never, {
+    negativeCacheTtlMs: 5_000,
+    negativeCacheMaxEntries: 2,
+  });
+
+  const bogusA = `vxk_${'a'.repeat(32)}`;
+  const bogusB = `vxk_${'b'.repeat(32)}`;
+  const bogusC = `vxk_${'c'.repeat(32)}`;
+
+  // First lookup hits Firestore; repeated lookups within TTL hit negative cache
+  assert.equal(await store.verifyKey(bogusA, 1_000), null);
+  assert.equal(await store.verifyKey(bogusA, 2_000), null);
+  assert.equal(await store.verifyKey(bogusA, 5_999), null);
+  assert.equal(hashGetCalls, 1);
+
+  // After TTL expires, it queries Firestore again
+  assert.equal(await store.verifyKey(bogusA, 6_001), null);
+  assert.equal(hashGetCalls, 2);
+
+  // Bounded size (maxEntries = 2): adding B and C evicts oldest entry (A)
+  assert.equal(await store.verifyKey(bogusB, 6_100), null);
+  assert.equal(await store.verifyKey(bogusC, 6_200), null);
+  assert.equal(hashGetCalls, 4);
+
+  // B and C are still cached
+  assert.equal(await store.verifyKey(bogusB, 6_300), null);
+  assert.equal(await store.verifyKey(bogusC, 6_300), null);
+  assert.equal(hashGetCalls, 4);
+
+  // A was evicted so looking it up again queries Firestore
+  assert.equal(await store.verifyKey(bogusA, 6_300), null);
+  assert.equal(hashGetCalls, 5);
 });

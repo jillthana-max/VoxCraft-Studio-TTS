@@ -818,10 +818,23 @@ async function processSingleRpc(
   };
 }
 
+export const MAX_MCP_BATCH_SIZE = 10;
+export const MAX_MCP_TOOL_CALLS_PER_POST = 5;
+
+export interface McpJsonRpcOptions {
+  maxBatchSize?: number;
+  maxToolCallsPerPost?: number;
+  checkGeneralRateLimit?: (cost: number) => { allowed: boolean; retryAfterSec: number };
+}
+
 export async function handleMcpJsonRpc(
   payload: unknown,
   handlers: McpToolHandlers,
-): Promise<{ status: number; body: unknown }> {
+  options?: McpJsonRpcOptions,
+): Promise<{ status: number; body: unknown; retryAfterSec?: number }> {
+  const maxBatchSize = options?.maxBatchSize ?? MAX_MCP_BATCH_SIZE;
+  const maxToolCallsPerPost = options?.maxToolCallsPerPost ?? MAX_MCP_TOOL_CALLS_PER_POST;
+
   if (Array.isArray(payload)) {
     if (payload.length === 0) {
       return {
@@ -833,6 +846,58 @@ export async function handleMcpJsonRpc(
         },
       };
     }
+    if (payload.length > maxBatchSize) {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: `JSON-RPC batch size exceeds maximum of ${maxBatchSize}.`,
+          },
+        },
+      };
+    }
+
+    let toolCallCount = 0;
+    for (const item of payload) {
+      if (item && typeof item === 'object' && (item as { method?: unknown }).method === 'tools/call') {
+        toolCallCount += 1;
+      }
+    }
+    if (toolCallCount > maxToolCallsPerPost) {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: `JSON-RPC batch exceeds maximum of ${maxToolCallsPerPost} tool calls per request.`,
+          },
+        },
+      };
+    }
+
+    if (options?.checkGeneralRateLimit) {
+      const limit = options.checkGeneralRateLimit(payload.length);
+      if (!limit.allowed) {
+        return {
+          status: 429,
+          retryAfterSec: limit.retryAfterSec,
+          body: {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32029,
+              message: `Rate limit exceeded. Retry after ${limit.retryAfterSec}s.`,
+            },
+          },
+        };
+      }
+    }
+
     const responses: JsonRpcResponse[] = [];
     for (const item of payload) {
       const res = await processSingleRpc(item as JsonRpcRequest, handlers);
@@ -842,6 +907,24 @@ export async function handleMcpJsonRpc(
       return { status: 202, body: null };
     }
     return { status: 200, body: responses };
+  }
+
+  if (options?.checkGeneralRateLimit) {
+    const limit = options.checkGeneralRateLimit(1);
+    if (!limit.allowed) {
+      return {
+        status: 429,
+        retryAfterSec: limit.retryAfterSec,
+        body: {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32029,
+            message: `Rate limit exceeded. Retry after ${limit.retryAfterSec}s.`,
+          },
+        },
+      };
+    }
   }
 
   const single = await processSingleRpc(payload as JsonRpcRequest, handlers);

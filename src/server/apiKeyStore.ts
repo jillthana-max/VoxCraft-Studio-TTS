@@ -465,9 +465,49 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
   };
 }
 
-export function createFirestoreApiKeyStore(db: Firestore): ApiKeyStore {
+export const DEFAULT_NEGATIVE_KEY_CACHE_TTL_MS = 10_000;
+export const DEFAULT_NEGATIVE_KEY_CACHE_MAX_ENTRIES = 2_000;
+
+export interface FirestoreApiKeyStoreOptions {
+  negativeCacheTtlMs?: number;
+  negativeCacheMaxEntries?: number;
+}
+
+export function createFirestoreApiKeyStore(
+  db: Firestore,
+  opts?: FirestoreApiKeyStoreOptions,
+): ApiKeyStore {
   const keysCol = db.collection(COLLECTION_KEYS);
   const hashesCol = db.collection(COLLECTION_HASHES);
+  const negativeCacheTtlMs = Math.max(0, opts?.negativeCacheTtlMs ?? DEFAULT_NEGATIVE_KEY_CACHE_TTL_MS);
+  const negativeCacheMaxEntries = Math.max(1, opts?.negativeCacheMaxEntries ?? DEFAULT_NEGATIVE_KEY_CACHE_MAX_ENTRIES);
+  const negativeCache = new Map<string, number>();
+
+  function isNegativeCached(hash: string, nowMs: number): boolean {
+    if (negativeCacheTtlMs <= 0) return false;
+    const expiresAt = negativeCache.get(hash);
+    if (expiresAt === undefined) return false;
+    if (expiresAt > nowMs) return true;
+    negativeCache.delete(hash);
+    return false;
+  }
+
+  function rememberNegative(hash: string, nowMs: number): void {
+    if (negativeCacheTtlMs <= 0) return;
+    if (negativeCache.has(hash)) negativeCache.delete(hash);
+    if (negativeCache.size >= negativeCacheMaxEntries) {
+      for (const [k, exp] of negativeCache.entries()) {
+        if (exp <= nowMs) negativeCache.delete(k);
+        if (negativeCache.size < negativeCacheMaxEntries) break;
+      }
+      while (negativeCache.size >= negativeCacheMaxEntries) {
+        const oldest = negativeCache.keys().next().value;
+        if (oldest === undefined) break;
+        negativeCache.delete(oldest);
+      }
+    }
+    negativeCache.set(hash, nowMs + negativeCacheTtlMs);
+  }
 
   return {
     async createPersonalKey(input) {
@@ -616,15 +656,28 @@ export function createFirestoreApiKeyStore(db: Firestore): ApiKeyStore {
     async verifyKey(rawKey, nowMs = Date.now()) {
       if (!isManagedApiKeyFormat(rawKey)) return null;
       const hash = hashApiKey(rawKey);
+      if (isNegativeCached(hash, nowMs)) return null;
       const hashSnap = await hashesCol.doc(hash).get();
-      if (!hashSnap.exists) return null;
+      if (!hashSnap.exists) {
+        rememberNegative(hash, nowMs);
+        return null;
+      }
       const keyId = String((hashSnap.data() as { keyId?: unknown })?.keyId ?? '');
-      if (!SAFE_KEY_ID.test(keyId)) return null;
+      if (!SAFE_KEY_ID.test(keyId)) {
+        rememberNegative(hash, nowMs);
+        return null;
+      }
       const keyRef = keysCol.doc(keyId);
       const keySnap = await keyRef.get();
-      if (!keySnap.exists) return null;
+      if (!keySnap.exists) {
+        rememberNegative(hash, nowMs);
+        return null;
+      }
       const rec = fromDoc(keySnap.data() as Record<string, unknown>);
-      if (rec.revokedAtMs !== null) return null;
+      if (rec.revokedAtMs !== null) {
+        rememberNegative(hash, nowMs);
+        return null;
+      }
       // Best-effort update of lastUsedAtMs (throttled to at most once per 60s to limit writes)
       if (!rec.lastUsedAtMs || nowMs - rec.lastUsedAtMs >= 60_000) {
         keyRef.update({ lastUsedAtMs: nowMs }).catch(() => {});
