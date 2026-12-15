@@ -44,6 +44,8 @@ interface DayRow {
   chargedCredits: number;
   costThb: number;
   paidCostThb: number;
+  botCostThb?: number;
+  botCalls?: number;
   calls: number;
   topupThb: number;
   topupCredits: number;
@@ -548,17 +550,23 @@ function SummaryTab({ target }: { target: number }) {
       {t && (
         <div className="grid gap-3 sm:grid-cols-4">
           {[
-            ['รายได้ (เติมเงิน)', `฿${t.topupThb.toLocaleString('en-US')}`],
-            ['เครดิตที่ใช้ไป', formatCredits(t.chargedCredits)],
-            ['ต้นทุน Gemini ทั้งหมด', `฿${t.costThb.toFixed(2)}`],
+            ['รายได้ (เติมเงิน)', `฿${t.topupThb.toLocaleString('en-US')}`, null],
+            ['เครดิตที่ใช้ไป', formatCredits(t.chargedCredits), null],
+            [
+              'ต้นทุน Gemini ทั้งหมด',
+              `฿${t.costThb.toFixed(2)}`,
+              `บอท/เจ้าของ (ไม่คิดเครดิต) ฿${Math.max(0, t.costThb - t.paidCostThb).toFixed(2)} · บอท ฿${(t.botCostThb || 0).toFixed(2)} (${t.botCalls || 0} ครั้ง)`,
+            ],
             [
               `ตัวคูณจริง (เป้า ×${target})`,
               t.effectiveMultiplier === null ? '—' : `×${t.effectiveMultiplier.toFixed(2)}`,
+              null,
             ],
-          ].map(([label, value]) => (
+          ].map(([label, value, sub]) => (
             <div key={label} className={card}>
               <div className="text-xs text-[var(--text-muted)]">{label}</div>
               <div className="font-mono-num text-lg font-bold text-[var(--text-primary)]">{value}</div>
+              {sub && <div className="mt-1 text-[11px] text-[var(--text-muted)]">{sub}</div>}
             </div>
           ))}
         </div>
@@ -570,7 +578,7 @@ function SummaryTab({ target }: { target: number }) {
               <th className="py-1">วัน</th>
               <th className="py-1 text-right">เติมเงิน ฿</th>
               <th className="py-1 text-right">เครดิตที่ใช้</th>
-              <th className="py-1 text-right">ต้นทุน ฿ (ทั้งหมด / ที่เก็บเงิน)</th>
+              <th className="py-1 text-right">ต้นทุน ฿ (รวม / เก็บเงิน / บอท)</th>
               <th className="py-1 text-right">ครั้ง</th>
             </tr>
           </thead>
@@ -581,7 +589,7 @@ function SummaryTab({ target }: { target: number }) {
                 <td className="py-1 text-right">{(d.topupThb || 0).toLocaleString('en-US')}</td>
                 <td className="py-1 text-right">{(d.chargedCredits || 0).toLocaleString('en-US')}</td>
                 <td className="py-1 text-right">
-                  {(d.costThb || 0).toFixed(2)} / {(d.paidCostThb || 0).toFixed(2)}
+                  {(d.costThb || 0).toFixed(2)} / {(d.paidCostThb || 0).toFixed(2)} / {(d.botCostThb || 0).toFixed(2)}
                 </td>
                 <td className="py-1 text-right">{d.calls || 0}</td>
               </tr>

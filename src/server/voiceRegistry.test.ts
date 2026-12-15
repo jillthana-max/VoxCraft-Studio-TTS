@@ -21,9 +21,20 @@ test('voice registry stores, lists per owner and soft-deletes (memory mode)', as
   assert.equal(await reg.getVoice('voice_missing'), null);
   assert.deepEqual((await reg.listVoicesOwnedBy('u1')).map((v) => v.voiceRef).sort(), ['voice_r1', 'voice_r2']);
 
-  await reg.markVoiceDeleted('voice_r1');
+  await reg.markVoiceDeleted('voice_r1', 1_700_000_000_000);
   assert.deepEqual((await reg.listVoicesOwnedBy('u1')).map((v) => v.voiceRef), ['voice_r2']);
-  assert.ok((await reg.getVoice('voice_r1'))?.deletedAtMs);
+  const deletedRec = await reg.getVoice('voice_r1');
+  assert.equal(deletedRec?.deletedAtMs, 1_700_000_000_000);
+  assert.equal(deletedRec?.purgeAfterMs, 1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000);
+
+  // Not expired before 1 year; expired at 1 year
+  const before = await reg.listExpiredDeletedVoices(1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000 - 1);
+  assert.equal(before.some((v) => v.voiceRef === 'voice_r1'), false);
+  const after = await reg.listExpiredDeletedVoices(1_700_000_000_000 + 365 * 24 * 60 * 60 * 1000);
+  assert.equal(after.some((v) => v.voiceRef === 'voice_r1'), true);
+
+  await reg.hardDeleteVoice('voice_r1');
+  assert.equal(await reg.getVoice('voice_r1'), null);
 });
 
 test('claimVoiceIfUnregistered never overwrites an existing registration (memory mode)', async () => {
@@ -35,4 +46,35 @@ test('claimVoiceIfUnregistered never overwrites an existing registration (memory
   const fresh = await reg.claimVoiceIfUnregistered({ voiceRef: 'voice_c2', ownerUid: 'boss', kind: 'designed', displayName: 'D', createdAtMs: 3 });
   assert.equal(fresh, true);
   assert.equal((await reg.getVoice('voice_c2'))?.ownerUid, 'boss');
+});
+
+test('concurrent registerVoiceWithLimit calls never exceed the voice cap (BL-069)', async () => {
+  const reg = await import('./voiceRegistry.ts');
+  const { VoiceLimitError } = await import('./voiceOwnership.ts');
+  const uid = 'u_concurrent_cap';
+
+  const results = await Promise.allSettled(
+    Array.from({ length: 8 }, (_, i) =>
+      reg.registerVoiceWithLimit(
+        { voiceRef: `voice_cap_${i}`, ownerUid: uid, kind: 'designed', displayName: `V${i}`, createdAtMs: i + 1 },
+        5,
+      ),
+    ),
+  );
+
+  const ok = results.filter((r) => r.status === 'fulfilled');
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  assert.equal(ok.length, 5);
+  assert.equal(rejected.length, 3);
+  assert.ok(rejected.every((r) => r.reason instanceof VoiceLimitError && r.reason.limit === 5));
+  assert.equal((await reg.listVoicesOwnedBy(uid)).length, 5);
+
+  // Deleting one voice frees a slot for a new voice
+  const existing = await reg.listVoicesOwnedBy(uid);
+  await reg.markVoiceDeleted(existing[0].voiceRef);
+  await reg.registerVoiceWithLimit(
+    { voiceRef: 'voice_cap_extra', ownerUid: uid, kind: 'replicated', displayName: 'Extra', createdAtMs: 99 },
+    5,
+  );
+  assert.equal((await reg.listVoicesOwnedBy(uid)).length, 5);
 });

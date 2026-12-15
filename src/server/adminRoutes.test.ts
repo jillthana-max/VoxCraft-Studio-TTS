@@ -24,14 +24,16 @@ const day = (d: string, over: Partial<DayStats>): DayStats => ({
 
 test('summarize computes the effective multiplier and handles zero cost', () => {
   const s = summarize([
-    day('2026-12-01', { chargedCredits: 400, paidCredits: 400, paidCostThb: 0.5, costThb: 2, topupThb: 100, topupCredits: 10000 }),
+    day('2026-12-01', { chargedCredits: 400, paidCredits: 400, paidCostThb: 0.5, costThb: 2, botCostThb: 1.2, botCalls: 4, topupThb: 100, topupCredits: 10000 }),
     // 1000 credits from a clone (no measured cost) must not inflate the multiplier
-    day('2026-12-02', { chargedCredits: 1400, paidCredits: 400, paidCostThb: 0.5, costThb: 1 }),
+    day('2026-12-02', { chargedCredits: 1400, paidCredits: 400, paidCostThb: 0.5, costThb: 1, botCostThb: 0.3, botCalls: 1 }),
   ]);
   assert.equal(s.topupThb, 100);
   assert.equal(s.topupCredits, 10000);
   assert.equal(s.chargedCredits, 1800);
   assert.equal(s.costThb, 3);
+  assert.ok(Math.abs(s.botCostThb - 1.5) < 1e-9);
+  assert.equal(s.botCalls, 5);
   assert.equal(s.effectiveMultiplier, 8); // ฿8 charged / ฿1 paid cost
   assert.equal(summarize([day('2026-12-03', { chargedCredits: 50 })]).effectiveMultiplier, null);
 });

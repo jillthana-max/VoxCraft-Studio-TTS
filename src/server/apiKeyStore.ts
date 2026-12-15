@@ -227,6 +227,8 @@ export interface ApiKeyStore {
     requester: { uid: string; isOwner: boolean; expectedKind?: ApiKeyKind },
     nowMs?: number,
   ): Promise<boolean>;
+  /** Permanently deletes all personal API keys owned by `ownerUid` (never touches service keys). */
+  deletePersonalKeysForUser(ownerUid: string): Promise<number>;
   updateServiceKeyCap(keyId: string, dailyCostCapThb: number, nowMs?: number): Promise<PublicApiKey>;
   verifyKey(rawKey: string, nowMs?: number): Promise<ApiKeyRecord | null>;
   reserveDailyCredits(keyId: string, credits: number, nowMs?: number): Promise<{ dayKey: string; dayCreditsUsed: number }>;
@@ -370,6 +372,17 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
       if (rec.kind === 'personal' && rec.ownerUid !== requester.uid && !requester.isOwner) return false;
       if (!rec.revokedAtMs) rec.revokedAtMs = nowMs;
       return true;
+    },
+
+    async deletePersonalKeysForUser(ownerUid) {
+      let deleted = 0;
+      for (const [id, rec] of byId.entries()) {
+        if (rec.kind !== 'personal' || rec.ownerUid !== ownerUid) continue;
+        byId.delete(id);
+        byHash.delete(rec.keyHash);
+        deleted += 1;
+      }
+      return deleted;
     },
 
     async updateServiceKeyCap(keyId, dailyCostCapThb, nowMs = Date.now()) {
@@ -569,6 +582,21 @@ export function createFirestoreApiKeyStore(db: Firestore): ApiKeyStore {
         if (!rec.revokedAtMs) tx.update(ref, { revokedAtMs: nowMs });
         return true;
       });
+    },
+
+    async deletePersonalKeysForUser(ownerUid) {
+      const snap = await keysCol.where('ownerUid', '==', ownerUid).get();
+      let deleted = 0;
+      for (const docSnap of snap.docs) {
+        const rec = fromDoc(docSnap.data() as Record<string, unknown>);
+        if (rec.kind !== 'personal') continue;
+        await db.runTransaction(async (tx) => {
+          tx.delete(docSnap.ref);
+          if (rec.keyHash) tx.delete(hashesCol.doc(rec.keyHash));
+        });
+        deleted += 1;
+      }
+      return deleted;
     },
 
     async updateServiceKeyCap(keyId, dailyCostCapThb, nowMs = Date.now()) {

@@ -17,6 +17,7 @@ import {
   verifyBotApiKey,
 } from './src/server/authGuard.ts';
 import {
+  botSpeakBillableChars,
   handleMcpJsonRpc,
   validateBotSpeakPayload,
   type BotSpeakInput,
@@ -47,23 +48,46 @@ import {
   collectVoiceRefs,
   finalizeVoiceCreation,
   voiceLimitFor,
+  VoiceLimitError,
   VoiceNotAllowedError,
 } from './src/server/voiceOwnership.ts';
 import {
   claimVoiceIfUnregistered,
+  deleteVoiceCounter,
   getVoice,
+  hardDeleteVoice,
+  listExpiredDeletedVoices,
   listVoicesOwnedBy,
   markVoiceDeleted,
   registerVoice,
+  registerVoiceWithLimit,
 } from './src/server/voiceRegistry.ts';
+import { createLegalStore, validateLegalAcceptPayload } from './src/server/legalStore.ts';
+import {
+  computePurgeAfterMs,
+  runRetentionCleanup,
+  startRetentionCleanupScheduler,
+} from './src/server/consentRetention.ts';
+import { deleteUserAccount } from './src/server/accountDeletion.ts';
+import {
+  VOICE_CLONE_CONSENT_VERSION,
+  buildLegalStatus,
+  isAppLegalAccepted,
+  isVoiceCloneConsentAccepted,
+} from './src/shared/legal/versions.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
-import { authorizeApiRequest, classifyApiPath, needsTokenRefresh, type ApiActor } from './src/server/apiAccess.ts';
+import {
+  authorizeApiRequest,
+  classifyApiPath,
+  needsTokenRefresh,
+  requiresAppLegalAcceptance,
+  type ApiActor,
+} from './src/server/apiAccess.ts';
 import { authenticateApiKeyRequest, type ResolvedApiKeyIdentity } from './src/server/apiKeyAuth.ts';
 import { createApiKeyRouter } from './src/server/apiKeyRoutes.ts';
 import { createApiKeyStore } from './src/server/apiKeyStore.ts';
 import { BotLimitError, createBotService, type BotRequestContext } from './src/server/botService.ts';
-import { billableTextChars } from './src/shared/pauseTags.ts';
 import {
   buildStyleDirective,
   buildVoiceConfig,
@@ -76,12 +100,17 @@ import {
 import {
   ensureWavBuffer,
   getWavDurationSeconds,
-  isWavBuffer,
-  parseWavBuffer,
+  inspectWavForBilling,
   stitchWavClips,
   type StitchedSegmentTime,
 } from './src/server/wavUtils.ts';
-import { acceptNaturalized, naturalizeInstruction, validateNaturalizeRequest } from './src/server/naturalVoice.ts';
+import {
+  acceptNaturalized,
+  naturalizeBillableChars,
+  naturalizeInstruction,
+  validateNaturalizeRequest,
+} from './src/server/naturalVoice.ts';
+import { billableTextChars } from './src/shared/pauseTags.ts';
 import {
   formatRateLimitMessage,
   withRateLimitRetry,
@@ -441,7 +470,7 @@ async function startServer() {
       action: 'generate',
       inputTokens: resSingle.inputTokens || undefined,
       outputTokens: resSingle.outputTokens || undefined,
-      fallbackTextLength: input.text.length,
+      fallbackTextLength: billableTextChars(input.text),
       fallbackDurationSec: durationSec,
     });
 
@@ -469,111 +498,56 @@ async function startServer() {
     };
   }
 
-  async function runAutoDirect(input: {
-    text: string;
-    language: string;
-    mode: 'segments' | 'dual';
-    ultraHuman: boolean;
-  }) {
+  async function runNaturalize(input: { segments: string[]; language: string }) {
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured on the server.');
     }
 
+    const totalChars = naturalizeBillableChars(input.segments);
     const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === input.language);
-    const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
-    const systemInstruction = [
-      'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
-      'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
-      `Allowed emotion IDs: ${validEmotions}.`,
-      'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
-      input.ultraHuman
-        ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
-        : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
-      input.mode === 'dual'
-        ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
-        : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
-      langInfo && langInfo.code !== 'auto'
-        ? `Target language context: ${langInfo.labelEn}.`
-        : 'Keep the same language as the input text.',
-    ].join('\n');
-
     const { ai } = getClients();
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Direct this script for expressive speech synthesis:\n\n${input.text}`,
+      contents: JSON.stringify({ segments: input.segments }),
       config: {
-        systemInstruction,
+        systemInstruction: naturalizeInstruction(
+          langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null,
+        ),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
-            directorNotes: {
-              type: Type.STRING,
-              description: 'Short 1-2 sentence director summary in the same language as the script.',
-            },
             segments: {
               type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
-                  text: {
-                    type: Type.STRING,
-                    description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
-                  },
-                  emotion: {
-                    type: Type.STRING,
-                    description: `One of: ${validEmotions}`,
-                  },
-                  customStyle: {
-                    type: Type.STRING,
-                    description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
-                  },
-                  speed: {
-                    type: Type.NUMBER,
-                    description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
-                  },
-                  pauseAfterMs: {
-                    type: Type.INTEGER,
-                    description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
-                  },
-                },
-                required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
-              },
+              items: { type: Type.STRING, description: 'The same segment text with tags inserted.' },
             },
           },
-          required: ['directorNotes', 'segments'],
+          required: ['segments'],
         },
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    const segments = Array.isArray(parsed.segments)
-      ? parsed.segments
-          .map((s: Record<string, unknown>) => ({
-            speaker: (s.speaker === 'B' ? 'B' : 'A') as 'A' | 'B',
-            text: String(s.text ?? '').trim(),
-            emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
-            customStyle: String(s.customStyle ?? ''),
-            speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
-            pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
-          }))
-          .filter((s: { text: string }) => s.text.length > 0)
-      : [];
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
+    const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
+    const segments = input.segments.map((original, i) =>
+      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
+    );
+    const unchanged = segments.filter((s, i) => s === input.segments[i]).length;
 
     const usage = estimateUsageCost({
       model: 'gemini-4-hydrogen',
       action: 'direct',
       inputTokens: response.usageMetadata?.promptTokenCount,
       outputTokens: response.usageMetadata?.candidatesTokenCount,
-      fallbackTextLength: input.text.length,
+      fallbackTextLength: totalChars,
       fallbackDurationSec: 4,
     });
 
     return {
-      directorNotes: String(parsed.directorNotes ?? ''),
+      text: segments.join('\n'),
       segments,
+      unchanged,
       usage,
     };
   }
@@ -688,6 +662,26 @@ async function startServer() {
   const configStore = createConfigStore(
     adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
   );
+  const legalStore = createLegalStore(adminServices?.db);
+  const executeRetentionCleanup = () =>
+    runRetentionCleanup({
+      listExpiredDeletedVoices,
+      deleteConsentFile: async (storagePath) => {
+        if (!storagePath.startsWith('consent/')) return false;
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket) return false;
+        try {
+          await bucket.file(storagePath).delete({ ignoreNotFound: true });
+          return true;
+        } catch (err) {
+          if ((err as { code?: number }).code === 404) return false;
+          throw err;
+        }
+      },
+      hardDeleteVoice,
+      listExpiredLegalAcceptances: (nowMs) => legalStore.listExpiredDeleted(nowMs),
+      hardDeleteLegalAcceptance: (uid) => legalStore.hardDelete(uid),
+    });
   const slipService = createSlipService({
     repo: (() => {
       if (adminServices?.bucket) return createFirestoreSlipRepo(adminServices.db, adminServices.bucket);
@@ -745,6 +739,10 @@ async function startServer() {
       sendInsufficientCredits(res, err);
       return true;
     }
+    if (err instanceof VoiceLimitError) {
+      res.status(409).json({ code: 'VOICE_LIMIT', limit: err.limit, error: err.message });
+      return true;
+    }
     if (err instanceof UpstreamHttpError) {
       res.status(err.status).json({ error: err.message });
       return true;
@@ -776,16 +774,39 @@ async function startServer() {
   }
 
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
+  const defaultBotPayer = async (): Promise<BillingActor> => ({
+    uid: await resolveBotOwnerUid(),
+    role: 'owner',
+    actor: 'bot',
+  });
   const botService = createBotService({
     limits: parseBotLimits(process.env),
-    synthesize: async (input, ctx) => {
-      // Legacy fallback when no per-request checkVoice was supplied
-      if (!ctx?.checkVoice && isCustomVoiceId(input.voice)) {
-        await assertVoicesAllowed([input.voice], { uid: await resolveBotOwnerUid(), role: 'owner' });
+    synthesize: async (input, payer) => {
+      const actor = payer ?? (await defaultBotPayer());
+      // Legacy fallback when called without BotRequestContext.checkVoice (managed keys check before cache lookup)
+      if (actor.actor !== 'personal_key' && actor.actor !== 'service_key' && isCustomVoiceId(input.voice)) {
+        await assertVoicesAllowed([input.voice], { uid: actor.uid, role: actor.role });
       }
-      return synthesizeForBot(input);
+      const billedChars = botSpeakBillableChars(input);
+      const quote = await quoteFor(actor, 'speak', input.model, billedChars, (t) =>
+        quoteSpeak(t, input.model, billedChars),
+      );
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, actor, quote, () =>
+        synthesizeForBot(input),
+      );
+      return billed.result;
     },
-    direct: (input) => runAutoDirect(input),
+    direct: async (input, payer) => {
+      const actor = payer ?? (await defaultBotPayer());
+      const totalChars = naturalizeBillableChars(input.segments);
+      const quote = await quoteFor(actor, 'direct', 'gemini-4-hydrogen', totalChars, (t) =>
+        quoteDirect(t, totalChars),
+      );
+      const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, actor, quote, () =>
+        runNaturalize(input),
+      );
+      return billed.result;
+    },
     findReusableSpeech: findReusableBotSpeech,
     archiveSpeech: async ({ hash, input, speech, source, ownerUid, apiKeyId }) => {
       try {
@@ -838,27 +859,20 @@ async function startServer() {
           : auth.actor === 'personal_key'
             ? { uid: auth.uid, role: auth.role, actor: 'personal_key', apiKey: auth.apiKey }
             : { uid: auth.uid, role: auth.role, actor: 'user' };
-    const billedChars = billableTextChars(input.text) + input.style.length;
 
     return {
       scopeUid: isManagedKey ? voiceActor.uid : undefined,
       apiKeyId: auth.apiKey?.id,
+      payer,
       checkVoice: async () => {
         if (isCustomVoiceId(input.voice)) {
           await assertVoicesAllowed([input.voice], voiceActor);
         }
       },
-      chargeSpeak: async (fn) => {
-        const quote = await quoteFor(payer, 'speak', input.model, billedChars, (t) =>
-          quoteSpeak(t, input.model, billedChars),
-        );
-        const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, fn);
-        return billed.result;
-      },
     };
   }
 
-  async function buildBotDirectContext(auth: AuthLocals, textLength: number): Promise<BotRequestContext> {
+  async function buildBotDirectContext(auth: AuthLocals): Promise<BotRequestContext> {
     const isManagedKey = auth.actor === 'personal_key' || auth.actor === 'service_key';
     const voiceUid = auth.actor === 'service_key' ? auth.voiceUid || auth.uid : auth.uid;
     const payer: BillingActor =
@@ -873,11 +887,7 @@ async function startServer() {
     return {
       scopeUid: isManagedKey ? voiceUid : undefined,
       apiKeyId: auth.apiKey?.id,
-      chargeDirect: async (fn) => {
-        const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', textLength, (t) => quoteDirect(t, textLength));
-        const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, fn);
-        return billed.result;
-      },
+      payer,
     };
   }
 
@@ -1013,6 +1023,20 @@ async function startServer() {
         role,
         tokenRole: (decoded as { vcRole?: unknown }).vcRole,
       };
+
+      // BL-040: Require acceptance of current Terms & Privacy before using studio/API routes
+      if (requiresAppLegalAcceptance(req.path, req.method)) {
+        const accepted = await legalStore.get(decoded.uid);
+        if (!isAppLegalAccepted(accepted)) {
+          res.status(403).json({
+            code: 'LEGAL_ACCEPTANCE_REQUIRED',
+            error: 'Please accept the current Terms of Service and Privacy Policy before continuing.',
+            legal: buildLegalStatus(accepted),
+          });
+          return;
+        }
+      }
+
       next();
     } catch {
       res.status(401).json({
@@ -1062,6 +1086,7 @@ async function startServer() {
         }
       },
       roleOfEmail,
+      runRetentionCleanup: executeRetentionCleanup,
     }),
   );
 
@@ -1080,6 +1105,7 @@ async function startServer() {
         console.error('[auth] Could not sync vcRole claim:', err instanceof Error ? err.message : err);
       }
     }
+    const legalRec = authUser?.uid ? await legalStore.get(authUser.uid) : null;
     res.json({
       authorized: true,
       uid: authUser?.uid ?? '',
@@ -1089,7 +1115,111 @@ async function startServer() {
       // true also for a second device whose cached token predates the claim
       refreshToken: authUser ? needsTokenRefresh(claimsUpdated, authUser.tokenRole, authUser.role) : false,
       claimSyncFailed,
+      legal: buildLegalStatus(legalRec),
     });
+  }));
+
+  // BL-040: Legal acceptance status & recording (server-side version + timestamp)
+  app.get('/api/legal/status', asyncRoute(async (_req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user') {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ legal: buildLegalStatus(await legalStore.get(authUser.uid)) });
+  }));
+
+  app.post('/api/legal/accept', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user') {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    const parsed = validateLegalAcceptPayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ code: 'LEGAL_VERSION_MISMATCH', error: parsed.error });
+      return;
+    }
+    const updated =
+      parsed.data.scope === 'app'
+        ? await legalStore.acceptApp(authUser.uid, parsed.data.termsVersion, parsed.data.privacyVersion)
+        : await legalStore.acceptVoiceClone(authUser.uid, parsed.data.voiceCloneVersion);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ legal: buildLegalStatus(updated) });
+  }));
+
+  // BL-044: Self-service full account & data deletion (strictly scoped to caller's own uid)
+  app.delete('/api/account', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user' || !authUser.uid) {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ code: 'CONFIRMATION_REQUIRED', error: 'Explicit confirmation ({ confirm: true }) is required.' });
+      return;
+    }
+    const summary = await deleteUserAccount(authUser.uid, {
+      deleteUserHistoryAndProfile: async (uid) => {
+        const services = getAdminServices();
+        let deletedDocs = 0;
+        let deletedAudioFiles = 0;
+        if (services?.db) {
+          const userDoc = services.db.collection('users').doc(uid);
+          for (const sub of ['recordings', 'meta', 'favorites', 'customVoices']) {
+            const snap = await userDoc.collection(sub).get();
+            for (const doc of snap.docs) {
+              await doc.ref.delete();
+              deletedDocs += 1;
+            }
+          }
+          const rootSnap = await userDoc.get();
+          if (rootSnap.exists) {
+            await userDoc.delete();
+            deletedDocs += 1;
+          }
+        }
+        if (services?.bucket) {
+          const [files] = await services.bucket.getFiles({ prefix: `users/${uid}/audio/` });
+          for (const f of files) {
+            await f.delete({ ignoreNotFound: true }).catch(() => undefined);
+            deletedAudioFiles += 1;
+          }
+        }
+        return { deletedDocs, deletedAudioFiles };
+      },
+      listVoicesOwnedBy,
+      deleteGeminiVoice: async (voiceRef) => {
+        if (!process.env.GEMINI_API_KEY) return;
+        const resp = await deleteGeminiVoice(voiceRef);
+        if (!resp.ok && resp.status !== 404) {
+          console.error(`[account-delete] Could not delete Gemini voice ${voiceRef}: HTTP ${resp.status}`);
+        }
+      },
+      deleteVoicePreviews: async (uid) => {
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket) return;
+        await bucket
+          .deleteFiles({ prefix: `voice-previews/custom/${uid}/` })
+          .catch((err) => console.error('[account-delete] Could not delete voice previews:', err instanceof Error ? err.message : err));
+      },
+      markVoiceDeleted,
+      deleteVoiceCounter,
+      purgeUserSlips: (uid) => slipService.purgeUserSlips(uid),
+      deleteUserApiKeys: (uid) => apiKeyStore.deletePersonalKeysForUser(uid),
+      closeWallet: (uid) => creditStore.closeWallet(uid),
+      markLegalDeleted: (uid, nowMs) => legalStore.markAccountDeleted(uid, nowMs),
+      deleteAuthUser: async (uid) => {
+        try {
+          await getFirebaseAdminAuth().deleteUser(uid);
+        } catch (err) {
+          if ((err as { code?: string }).code !== 'auth/user-not-found') throw err;
+        }
+      },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ deleted: true, summary });
   }));
 
   // 0. Simplified Bot REST API Endpoint (supports JSON base64 or raw MP3/WAV binary)
@@ -1369,9 +1499,8 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const ctx = await buildBotDirectContext(identity, input.text.length);
-        const { reused: _reused, ...directed } = await botService.direct(input, 'mcp', ctx);
-        return directed;
+        const ctx = await buildBotDirectContext(identity);
+        return botService.direct(input, 'mcp', ctx);
       },
       listCustomVoices: async () => {
         const voiceUid =
@@ -1557,49 +1686,13 @@ async function startServer() {
       return;
     }
     const { segments: inputSegments, language } = validated.data;
-    const totalChars = inputSegments.reduce((acc, s) => acc + s.length, 0);
-    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+    const totalChars = naturalizeBillableChars(inputSegments);
 
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', totalChars, (t) => quoteDirect(t, totalChars));
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
-        const { ai } = getClients();
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: JSON.stringify({ segments: inputSegments }),
-          config: {
-            systemInstruction: naturalizeInstruction(langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                segments: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING, description: 'The same segment text with tags inserted.' },
-                },
-              },
-              required: ['segments'],
-            },
-          },
-        });
-
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
-        const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
-        const segments = inputSegments.map((original, i) =>
-          acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
-        );
-        const unchanged = segments.filter((s, i) => s === inputSegments[i]).length;
-
-        const usage = estimateUsageCost({
-          model: 'gemini-4-hydrogen',
-          action: 'direct',
-          inputTokens: response.usageMetadata?.promptTokenCount,
-          outputTokens: response.usageMetadata?.candidatesTokenCount,
-          fallbackTextLength: totalChars,
-          fallbackDurationSec: 4,
-        });
+        const { segments, unchanged, usage } = await runNaturalize({ segments: inputSegments, language });
         return { segments, unchanged, usage };
       });
       res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });
@@ -1637,21 +1730,23 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     const audioBuf = Buffer.from(audioBase64, 'base64');
     const audioBytes = audioBuf.length;
-    // WAV carries its exact length in the header — bill that; other formats use the byte floor.
+    // WAV carries PCM format metadata — strictly validate header + real bytes after `data` (BL-068).
     let wavSec: number | null = null;
     if (cleanMime === 'audio/wav' || cleanMime === 'audio/x-wav') {
-      // Trust the header only for a real PCM WAV with a normal sample rate; else use the byte floor
-      if (isWavBuffer(audioBuf)) {
-        const info = parseWavBuffer(audioBuf);
-        if (info.sampleRate >= 8000 && info.sampleRate <= 48000 && [8, 16, 24, 32].includes(info.bitsPerSample)) {
-          const sec = getWavDurationSeconds(audioBuf);
-          wavSec = Number.isFinite(sec) && sec > 0 ? sec : null;
-        }
+      const inspected = inspectWavForBilling(audioBuf);
+      if (!inspected.ok) {
+        res.status(400).json({ code: 'INVALID_WAV', error: inspected.error });
+        return;
       }
+      wavSec = inspected.durationSec;
     }
     try {
+      const declaredSec = Number(durationSec);
+      const safeDeclared = Number.isFinite(declaredSec) && declaredSec > 0 ? declaredSec : 0;
       const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
-        wavSec !== null ? quoteTranscribe(t, wavSec, 0).credits : quoteTranscribe(t, Number(durationSec), audioBytes).credits,
+        wavSec !== null
+          ? quoteTranscribe(t, Math.max(wavSec, safeDeclared), 0).credits
+          : quoteTranscribe(t, safeDeclared, audioBytes).credits,
       );
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const { ttsAi } = getClients();
@@ -1898,13 +1993,15 @@ async function startServer() {
       if (rec) {
         await markVoiceDeleted(voiceRef);
       } else {
+        const now = Date.now();
         await registerVoice({
           voiceRef,
           ownerUid: actor.uid,
           kind: 'replicated',
           displayName: '',
-          createdAtMs: Date.now(),
-          deletedAtMs: Date.now(),
+          createdAtMs: now,
+          deletedAtMs: now,
+          purgeAfterMs: computePurgeAfterMs(now),
         });
       }
       res.json({ deleted: true, voiceRef });
@@ -2129,8 +2226,15 @@ async function startServer() {
       return;
     }
 
-    const { displayName, sourceAudioBase64, sourceMimeType, consentAudioBase64, consentMimeType, store = true } =
-      req.body ?? {};
+    const {
+      displayName,
+      sourceAudioBase64,
+      sourceMimeType,
+      consentAudioBase64,
+      consentMimeType,
+      store = true,
+      acceptedVoiceCloneVersion,
+    } = req.body ?? {};
 
     if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
       res.status(400).json({ error: 'Voice display name is required.' });
@@ -2144,6 +2248,23 @@ async function startServer() {
     }
 
     const actor = await actorFrom(res);
+    // BL-040: Human users must accept the current voice-cloning consent version before cloning
+    const rawAuth = res.locals.authUser as { actor?: 'user' | 'bot' } | undefined;
+    if (rawAuth?.actor === 'user') {
+      const legalRec = await legalStore.get(actor.uid);
+      if (!isVoiceCloneConsentAccepted(legalRec)) {
+        if (acceptedVoiceCloneVersion === VOICE_CLONE_CONSENT_VERSION) {
+          await legalStore.acceptVoiceClone(actor.uid, VOICE_CLONE_CONSENT_VERSION);
+        } else {
+          res.status(403).json({
+            code: 'VOICE_CLONE_CONSENT_REQUIRED',
+            requiredVersion: VOICE_CLONE_CONSENT_VERSION,
+            error: 'Please accept the current voice-cloning consent terms before cloning a voice.',
+          });
+          return;
+        }
+      }
+    }
     if (!(await hasVoiceSlot(res, actor))) return;
 
     const payer = await billingActorFrom(res);
@@ -2199,16 +2320,20 @@ async function startServer() {
         ).replace(/^voices\//, '');
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
         const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+        const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(
           () =>
-            registerVoice({
-              voiceRef,
-              ownerUid: actor.uid,
-              kind: 'replicated',
-              displayName: finalName.slice(0, 160),
-              createdAtMs: Date.now(),
-              ...(consentStoragePath ? { consentStoragePath } : {}),
-            }),
+            registerVoiceWithLimit(
+              {
+                voiceRef,
+                ownerUid: actor.uid,
+                kind: 'replicated',
+                displayName: finalName.slice(0, 160),
+                createdAtMs: Date.now(),
+                ...(consentStoragePath ? { consentStoragePath } : {}),
+              },
+              voiceLimit,
+            ),
           async () => {
             await deleteGeminiVoice(voiceRef);
           },
@@ -2281,15 +2406,19 @@ async function startServer() {
             '',
         ).replace(/^voices\//, '');
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+        const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(
           () =>
-            registerVoice({
-              voiceRef,
-              ownerUid: actor.uid,
-              kind: 'designed',
-              displayName: finalName.slice(0, 160),
-              createdAtMs: Date.now(),
-            }),
+            registerVoiceWithLimit(
+              {
+                voiceRef,
+                ownerUid: actor.uid,
+                kind: 'designed',
+                displayName: finalName.slice(0, 160),
+                createdAtMs: Date.now(),
+              },
+              voiceLimit,
+            ),
           async () => {
             await deleteGeminiVoice(voiceRef);
           },
@@ -2323,6 +2452,7 @@ async function startServer() {
   app.use(expressErrorHandler);
 
   startBotCleanupScheduler();
+  startRetentionCleanupScheduler(executeRetentionCleanup);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`VoxCraft Studio server listening on port ${PORT} (${process.env.APP_URL || `http://localhost:${PORT}`})`);

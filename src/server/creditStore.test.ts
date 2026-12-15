@@ -151,3 +151,20 @@ test('createCreditStore refuses memory fallback in production', () => {
 test('createCreditStore allows memory in production only with an explicit test opt-out', () => {
   assert.ok(createCreditStore({ hasCredentials: false, production: true, allowMemoryInProduction: true }));
 });
+
+test('recordUsage tracks bot usage separately without affecting paid multiplier (BL-066)', async () => {
+  const store = createMemoryCreditStore();
+  const at = new Date('2026-12-15T05:00:00Z');
+  await store.recordUsage({ uid: 'u1', role: 'user', feature: 'speak', model: 'm', credits: 40, costThb: 0.1, at });
+  await store.recordUsage({ uid: 'bot', role: 'owner', actor: 'bot', source: 'api', feature: 'speak', model: 'm', credits: 0, costThb: 0.25, at });
+  await store.recordUsage({ uid: 'bot', role: 'owner', actor: 'bot', source: 'mcp', feature: 'direct', model: 'm2', credits: 0, costThb: 0.05, at });
+
+  const [day] = await store.getStats('2026-12-15', '2026-12-15');
+  assert.equal(day.calls, 3);
+  assert.equal(day.chargedCredits, 40);
+  assert.ok(Math.abs(day.costThb - 0.4) < 1e-9);
+  assert.ok(Math.abs(day.paidCostThb - 0.1) < 1e-9);
+  assert.equal(day.paidCredits, 40);
+  assert.ok(Math.abs((day.botCostThb ?? 0) - 0.3) < 1e-9);
+  assert.equal(day.botCalls, 2);
+});

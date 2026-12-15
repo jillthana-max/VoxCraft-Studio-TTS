@@ -6,10 +6,11 @@
 import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type { PaidFeature } from '../shared/pricing.ts';
+import type { ApiActor } from './apiAccess.ts';
 import type { StudioRole } from './authGuard.ts';
 import { getBangkokDayKey } from './botArchiveUtils.ts';
 
-export type LedgerType = 'topup' | 'charge' | 'refund_failed_call' | 'admin_adjust';
+export type LedgerType = 'topup' | 'charge' | 'refund_failed_call' | 'admin_adjust' | 'account_deleted';
 
 export interface LedgerEntry {
   id: string;
@@ -43,6 +44,10 @@ export interface DayStats {
   paidCostThb: number;
   /** Credits of calls that charged credits AND have a measured cost (clone/design have none). */
   paidCredits: number;
+  /** Gemini cost of bot calls (/api/bot/speak + /mcp, owner usage, no credits charged). */
+  botCostThb?: number;
+  /** Number of fresh Gemini calls made by the bot. */
+  botCalls?: number;
   calls: number;
   topupThb: number;
   topupCredits: number;
@@ -52,6 +57,8 @@ export interface DayStats {
 export interface UsageRecord {
   uid: string;
   role: StudioRole;
+  actor?: ApiActor;
+  source?: 'web' | 'api' | 'mcp';
   feature: PaidFeature;
   model: string;
   credits: number;
@@ -80,6 +87,8 @@ export interface CreditStore {
   refund(uid: string, chargeEntryId: string): Promise<{ refunded: boolean; balanceAfter: number }>;
   topup(uid: string, credits: number, meta: TopupMeta, guard?: TopupGuard): Promise<{ entryId: string; balanceAfter: number }>;
   adjust(uid: string, amount: number, reason: string, adminUid: string): Promise<{ entryId: string; balanceAfter: number }>;
+  /** Zeroes any remaining balance with an append-only `account_deleted` ledger entry and marks the wallet closed. */
+  closeWallet(uid: string): Promise<{ forfeitedCredits: number }>;
   listLedger(uid: string, limit?: number): Promise<LedgerEntry[]>;
   recordUsage(u: UsageRecord): Promise<void>;
   getStats(fromDay: string, toDay: string): Promise<DayStats[]>;
@@ -117,7 +126,19 @@ function checkAdjust(amount: number, reason: string) {
 const newEntryId = () => `e_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
 
 function emptyDay(day: string): DayStats {
-  return { day, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, calls: 0, topupThb: 0, topupCredits: 0, byFeature: {} };
+  return {
+    day,
+    chargedCredits: 0,
+    costThb: 0,
+    paidCostThb: 0,
+    paidCredits: 0,
+    botCostThb: 0,
+    botCalls: 0,
+    calls: 0,
+    topupThb: 0,
+    topupCredits: 0,
+    byFeature: {},
+  };
 }
 
 // ---------------------------------------------------------------- memory (tests / local dev)
@@ -196,6 +217,21 @@ export function createMemoryCreditStore(): CreditStore {
         return append(uid, { id: newEntryId(), type: 'admin_adjust', amount, reason: reason.trim(), adminUid });
       });
     },
+    closeWallet(uid) {
+      return serial(() => {
+        const balance = balances.get(uid) ?? 0;
+        if (balance > 0) {
+          append(uid, {
+            id: newEntryId(),
+            type: 'account_deleted',
+            amount: -balance,
+            reason: 'Account deleted by user',
+          });
+        }
+        balances.delete(uid);
+        return { forfeitedCredits: balance };
+      });
+    },
     async listLedger(uid, limit = 50) {
       return [...ledgerOf(uid)].reverse().slice(0, limit);
     },
@@ -205,6 +241,10 @@ export function createMemoryCreditStore(): CreditStore {
       d.costThb += u.costThb;
       if (u.credits > 0) d.paidCostThb += u.costThb;
       if (u.credits > 0 && u.costThb > 0) d.paidCredits += u.credits;
+      if (u.actor === 'bot') {
+        d.botCostThb = (d.botCostThb ?? 0) + u.costThb;
+        d.botCalls = (d.botCalls ?? 0) + 1;
+      }
       d.calls += 1;
       const f = (d.byFeature[u.feature] ??= { calls: 0, credits: 0, costThb: 0 });
       f.calls += 1;
@@ -309,6 +349,30 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
       const r = await mutate(uid, newEntryId(), () => ({ type: 'admin_adjust', amount, reason: reason.trim(), adminUid }));
       return { entryId: r.entryId, balanceAfter: r.balanceAfter };
     },
+    async closeWallet(uid) {
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(wallet(uid));
+        if (!snap.exists) return { forfeitedCredits: 0 };
+        const balance = Number(snap.get('balance') ?? 0);
+        const at = new Date();
+        if (balance > 0) {
+          const entryId = newEntryId();
+          tx.create(
+            ledger(uid).doc(entryId),
+            stripUndefined({
+              type: 'account_deleted' as const,
+              amount: -balance,
+              balanceAfter: 0,
+              reason: 'Account deleted by user',
+              at,
+            }),
+          );
+        }
+        // Keep append-only ledger intact per docs/rules.md; zero balance and mark closed
+        tx.set(wallet(uid), { balance: 0, closedAt: at, updatedAt: at }, { merge: true });
+        return { forfeitedCredits: Math.max(0, balance) };
+      });
+    },
     async listLedger(uid, limit = 50) {
       const snap = await ledger(uid).orderBy('at', 'desc').limit(limit).get();
       return snap.docs.map((d) => toEntry(d.id, d.data()));
@@ -325,6 +389,8 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
           costThb: FieldValue.increment(u.costThb),
           paidCostThb: FieldValue.increment(u.credits > 0 ? u.costThb : 0),
           paidCredits: FieldValue.increment(u.credits > 0 && u.costThb > 0 ? u.credits : 0),
+          botCostThb: FieldValue.increment(u.actor === 'bot' ? u.costThb : 0),
+          botCalls: FieldValue.increment(u.actor === 'bot' ? 1 : 0),
           calls: FieldValue.increment(1),
           byFeature: {
             [u.feature]: {

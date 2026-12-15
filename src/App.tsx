@@ -12,6 +12,10 @@ import { CreditsView } from './components/CreditsView';
 import { ApiKeysView } from './components/ApiKeysView';
 import { InsufficientCreditsModal } from './components/InsufficientCreditsModal';
 import { AdminView } from './components/AdminView';
+import { LegalDocumentModal } from './components/LegalDocumentModal';
+import { LegalAcceptanceModal } from './components/LegalAcceptanceModal';
+import { SettingsModal } from './components/SettingsModal';
+import { LEGAL_TERMS_VERSION, type LegalStatusPayload } from './shared/legal/versions';
 import {
   CREDITS_CHANGED_EVENT,
   INSUFFICIENT_CREDITS_EVENT,
@@ -108,6 +112,9 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
   const [role, setRole] = useState<ClientRole | null>(null);
+  const [legalStatus, setLegalStatus] = useState<LegalStatusPayload | null>(null);
+  const [openLegalDoc, setOpenLegalDoc] = useState<'terms' | 'privacy' | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [credits, setCredits] = useState<CreditsState | null>(null);
   const [creditAlert, setCreditAlert] = useState<{ required: number; balance: number } | null>(null);
   const [customVoices, setCustomVoices] = useState<VoiceEntry[]>(() => loadCustomVoices());
@@ -214,6 +221,8 @@ export default function App() {
 
       if (!user) {
         cloudHydratedRef.current = false;
+        setLegalStatus(null);
+        setSettingsOpen(false);
         setAuthStatus('unauthenticated');
         return;
       }
@@ -229,6 +238,7 @@ export default function App() {
             claimsUpdated?: boolean;
             refreshToken?: boolean;
             claimSyncFailed?: boolean;
+            legal?: LegalStatusPayload | null;
           };
           if (me.claimSyncFailed) {
             console.error('[auth] The server could not set your access role; cloud history may not load.');
@@ -238,6 +248,7 @@ export default function App() {
           }
           if (!active) return;
           setRole(me.role ?? null);
+          setLegalStatus(me.legal ?? null);
           setAuthStatus('authorized');
           try {
             // Ensure /users/{uid} exists first (required by Firestore Master Gate rules)
@@ -349,7 +360,27 @@ export default function App() {
 
   const handleSignOut = async () => {
     setAuthError(null);
+    setSettingsOpen(false);
+    setLegalStatus(null);
     await signOutUser();
+    setAuthStatus('unauthenticated');
+  };
+
+  const handleAccountDeleted = async () => {
+    setSettingsOpen(false);
+    setHistory([]);
+    setActiveTrack(null);
+    setIsPlaying(false);
+    setCustomVoices([]);
+    setFavoriteVoices([]);
+    setCostLedger(createEmptyCostLedger());
+    setCredits(null);
+    setLegalStatus(null);
+    await clearAllHistory().catch(() => {});
+    saveCustomVoices([]);
+    saveFavoriteVoices([]);
+    saveCostLedger(createEmptyCostLedger());
+    await signOutUser().catch(() => {});
     setAuthStatus('unauthenticated');
   };
 
@@ -420,15 +451,15 @@ export default function App() {
   // Load bot history once authorized and whenever switching to the Bot History tab
   // Bot history is owner-only on the server; other roles would just get 403s
   useEffect(() => {
-    if (authStatus !== 'authorized' || role !== 'owner') return;
+    if (authStatus !== 'authorized' || role !== 'owner' || legalStatus?.needsAppAcceptance) return;
     void fetchBotHistory(false);
-  }, [authStatus, role]);
+  }, [authStatus, role, legalStatus?.needsAppAcceptance]);
 
   useEffect(() => {
-    if (authStatus === 'authorized' && role === 'owner' && activeTab === 'bot') {
+    if (authStatus === 'authorized' && role === 'owner' && activeTab === 'bot' && !legalStatus?.needsAppAcceptance) {
       void fetchBotHistory(false);
     }
-  }, [authStatus, role, activeTab]);
+  }, [authStatus, role, activeTab, legalStatus?.needsAppAcceptance]);
 
   const fetchBotAudioBlob = async (rec: BotHistoryRecord): Promise<Blob | null> => {
     const cached = botAudioCacheRef.current.get(rec.id);
@@ -557,7 +588,7 @@ export default function App() {
 
   // Fetch server-side filtered Gemini 2,000+ prebuilt voice catalog (only after authorized)
   useEffect(() => {
-    if (authStatus !== 'authorized') {
+    if (authStatus !== 'authorized' || legalStatus?.needsAppAcceptance) {
       return;
     }
 
@@ -631,6 +662,7 @@ export default function App() {
     };
   }, [
     authStatus,
+    legalStatus?.needsAppAcceptance,
     voiceFilters.gender,
     voiceFilters.languageCode,
     voiceFilters.pitch,
@@ -868,7 +900,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (authStatus !== 'authorized') return;
+    if (authStatus !== 'authorized' || legalStatus?.needsAppAcceptance) return;
     void reloadCredits();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onChanged = () => {
@@ -887,7 +919,7 @@ export default function App() {
       window.removeEventListener(CREDITS_CHANGED_EVENT, onChanged);
       window.removeEventListener(INSUFFICIENT_CREDITS_EVENT, onInsufficient);
     };
-  }, [authStatus, reloadCredits]);
+  }, [authStatus, legalStatus?.needsAppAcceptance, reloadCredits]);
 
   const handlePreviewVoice = async (voice: VoiceEntry) => {
     setPreviewError(null);
@@ -937,16 +969,47 @@ export default function App() {
 
   if (authStatus !== 'authorized') {
     return (
-      <AuthGate
-        locale={prefs.locale}
-        status={authStatus}
-        signedInEmail={authUser?.email}
-        authError={authError}
-        isSigningIn={isSigningIn}
-        onSignIn={handleGoogleSignIn}
-        onSignOut={handleSignOut}
-        onSetLocale={setLocale}
-      />
+      <>
+        <AuthGate
+          locale={prefs.locale}
+          status={authStatus}
+          signedInEmail={authUser?.email}
+          authError={authError}
+          isSigningIn={isSigningIn}
+          onSignIn={handleGoogleSignIn}
+          onSignOut={handleSignOut}
+          onSetLocale={setLocale}
+          onOpenLegal={setOpenLegalDoc}
+        />
+        {openLegalDoc && (
+          <LegalDocumentModal
+            docId={openLegalDoc}
+            onSwitchDoc={setOpenLegalDoc}
+            onClose={() => setOpenLegalDoc(null)}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (legalStatus?.needsAppAcceptance) {
+    return (
+      <>
+        <LegalAcceptanceModal
+          legalStatus={legalStatus}
+          userEmail={authUser?.email}
+          onAccepted={(updated) => setLegalStatus(updated)}
+          onOpenDoc={setOpenLegalDoc}
+          onSignOut={handleSignOut}
+        />
+        {openLegalDoc && (
+          <LegalDocumentModal
+            docId={openLegalDoc}
+            onSwitchDoc={setOpenLegalDoc}
+            onClose={() => setOpenLegalDoc(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -963,6 +1026,7 @@ export default function App() {
         onDownloadLatest={handleDownloadLatest}
         userEmail={authUser?.email}
         onSignOut={handleSignOut}
+        onOpenSettings={() => setSettingsOpen(true)}
         role={role}
         creditBalance={credits && !credits.free ? credits.balance : null}
       />
@@ -1114,6 +1178,9 @@ export default function App() {
           <VoiceLabView
             locale={prefs.locale}
             pricing={credits && !credits.free ? credits.pricing : null}
+            legalStatus={legalStatus}
+            onLegalStatusChange={setLegalStatus}
+            onOpenLegal={setOpenLegalDoc}
             allVoices={allVoices}
             filteredVoices={filteredVoices}
             voiceFilters={voiceFilters}
@@ -1200,7 +1267,57 @@ export default function App() {
             onResetUsage={() => void handleResetBotUsage()}
           />
         )}
+
+        {/* App Footer: Terms, Privacy & Settings */}
+        <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5 pb-4 text-xs text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <button
+              type="button"
+              onClick={() => setOpenLegalDoc('terms')}
+              className="underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+            >
+              เงื่อนไขการใช้งาน
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenLegalDoc('privacy')}
+              className="underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+            >
+              นโยบายความเป็นส่วนตัว
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+            >
+              ตั้งค่าบัญชี / ลบบัญชี
+            </button>
+          </div>
+          <span className="font-mono-num text-[11px]">
+            เอกสารกฎหมายฉบับร่าง ({LEGAL_TERMS_VERSION})
+          </span>
+        </footer>
       </main>
+
+      {settingsOpen && (
+        <SettingsModal
+          userEmail={authUser?.email}
+          role={role}
+          creditBalance={credits && !credits.free ? credits.balance : null}
+          legalStatus={legalStatus}
+          onOpenDoc={setOpenLegalDoc}
+          onAccountDeleted={handleAccountDeleted}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {openLegalDoc && (
+        <LegalDocumentModal
+          docId={openLegalDoc}
+          onSwitchDoc={setOpenLegalDoc}
+          onClose={() => setOpenLegalDoc(null)}
+        />
+      )}
 
       <StudioPlayerBar
         locale={prefs.locale}

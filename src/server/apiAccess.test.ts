@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { authorizeApiRequest, needsTokenRefresh } from './apiAccess.ts';
+import { authorizeApiRequest, needsTokenRefresh, requiresAppLegalAcceptance } from './apiAccess.ts';
 
 const user = (role: 'owner' | 'trusted' | 'user') => ({ actor: 'user' as const, role });
 const bot = { actor: 'bot' as const, role: 'owner' as const };
@@ -91,6 +91,9 @@ test('personal_key and service_key are allow-listed to POST /bot/speak and /bot/
       ['GET', '/credits'],
       ['GET', '/keys'],
       ['GET', '/auth/me'],
+      ['GET', '/legal/status'],
+      ['POST', '/legal/accept'],
+      ['DELETE', '/account'],
     ];
     for (const [method, path] of deniedCases) {
       assert.deepEqual(
@@ -100,4 +103,21 @@ test('personal_key and service_key are allow-listed to POST /bot/speak and /bot/
       );
     }
   }
+});
+
+test('bot key is refused on /legal and /account routes', () => {
+  for (const path of ['/legal/status', '/Legal/Accept', '/account', '/ACCOUNT']) {
+    assert.deepEqual(authorizeApiRequest({ path, method: 'POST', ...bot }), { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' }, path);
+  }
+});
+
+test('requiresAppLegalAcceptance exempts health, auth/me, legal, and DELETE /account only', () => {
+  assert.equal(requiresAppLegalAcceptance('/health', 'GET'), false);
+  assert.equal(requiresAppLegalAcceptance('/auth/me', 'GET'), false);
+  assert.equal(requiresAppLegalAcceptance('/legal/status', 'GET'), false);
+  assert.equal(requiresAppLegalAcceptance('/legal/accept', 'POST'), false);
+  assert.equal(requiresAppLegalAcceptance('/account', 'DELETE'), false);
+  assert.equal(requiresAppLegalAcceptance('/tts/speak', 'POST'), true);
+  assert.equal(requiresAppLegalAcceptance('/voices/replicate', 'POST'), true);
+  assert.equal(requiresAppLegalAcceptance('/credits', 'GET'), true);
 });

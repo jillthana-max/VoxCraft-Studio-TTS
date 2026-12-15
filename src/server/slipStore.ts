@@ -74,12 +74,20 @@ export interface SlipRepo {
   claimRef(qrKey: string, slipId: string, uid: string): Promise<boolean>;
   releaseRef(qrKey: string): Promise<void>;
   saveImage(path: string, image: Buffer, mime: string): Promise<void>;
-  create(slip: SlipDoc): Promise<void>;
+  create(slip: SlipDoc, maxPending?: number): Promise<void>;
   get(id: string): Promise<SlipDoc | null>;
   listByUid(uid: string): Promise<SlipDoc[]>;
   listByStatus(status: SlipStatus): Promise<SlipDoc[]>;
   /** Inside a transaction (tx null for memory): require pending + uid, then apply patch. */
   decide(tx: Transaction | null, id: string, uid: string, patch: Partial<SlipDoc>): Promise<void>;
+  /** Deletes a slip document (used for pending/rejected slips on account deletion). */
+  deleteDoc(id: string): Promise<void>;
+  /** Removes PII (email, imagePath) from an approved slip while keeping accounting totals. */
+  anonymizeApproved(id: string): Promise<void>;
+  /** Deletes a slip image from storage; ignores missing files. */
+  deleteImage(path: string): Promise<boolean>;
+  /** Deletes the per-user `slipCounters/{uid}` doc during full account deletion (BL-044 + BL-069). */
+  deleteCounter(uid: string): Promise<void>;
 }
 
 const newest = (a: SlipDoc, b: SlipDoc) => b.createdAt.getTime() - a.createdAt.getTime();
@@ -130,7 +138,7 @@ export function createSlipService(deps: {
       };
       try {
         await repo.saveImage(slip.imagePath, input.image, input.mime);
-        await repo.create(slip);
+        await repo.create(slip, MAX_PENDING_SLIPS);
       } catch (err) {
         if (qrKey) await repo.releaseRef(qrKey).catch(() => undefined);
         throw err;
@@ -181,6 +189,36 @@ export function createSlipService(deps: {
       await repo.decide(null, slip.id, slip.uid, patch);
       return { ...slip, ...patch };
     },
+
+    /**
+     * Applies slip retention policy on account deletion (BL-044):
+     * - Delete all slip images in Storage for this user (removes bank/name PII in photos).
+     * - Delete pending & rejected slip docs.
+     * - Anonymize approved slip docs (remove email/imagePath, keep accounting totals).
+     * - Keep `slipRefs/{sha256}` hashes permanently to prevent slip reuse.
+     */
+    async purgeUserSlips(uid: string): Promise<{ deletedSlips: number; anonymizedSlips: number; deletedImages: number }> {
+      const userSlips = await repo.listByUid(uid);
+      let deletedSlips = 0;
+      let anonymizedSlips = 0;
+      let deletedImages = 0;
+      for (const slip of userSlips) {
+        if (slip.uid !== uid) continue;
+        if (slip.imagePath) {
+          const removed = await repo.deleteImage(slip.imagePath);
+          if (removed) deletedImages += 1;
+        }
+        if (slip.status === 'approved') {
+          await repo.anonymizeApproved(slip.id);
+          anonymizedSlips += 1;
+        } else {
+          await repo.deleteDoc(slip.id);
+          deletedSlips += 1;
+        }
+      }
+      await repo.deleteCounter(uid);
+      return { deletedSlips, anonymizedSlips, deletedImages };
+    },
   };
 }
 
@@ -188,12 +226,20 @@ export type SlipService = ReturnType<typeof createSlipService>;
 
 // ---------------------------------------------------------------- memory repo (tests / local dev)
 
-export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer> } {
+export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>; deletedCounters: Set<string> } {
   const refs = new Map<string, string>();
   const slips = new Map<string, SlipDoc>();
   const images = new Map<string, Buffer>();
+  const deletedCounters = new Set<string>();
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T> | T): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.catch(() => undefined);
+    return run;
+  };
   return {
     images,
+    deletedCounters,
     async claimRef(key, slipId) {
       if (refs.has(key)) return false;
       refs.set(key, slipId);
@@ -205,8 +251,19 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
     async saveImage(path, image) {
       images.set(path, image);
     },
-    async create(slip) {
-      slips.set(slip.id, { ...slip });
+    create(slip, maxPending) {
+      return serial(() => {
+        if (maxPending !== undefined) {
+          let pendingCount = 0;
+          for (const s of slips.values()) {
+            if (s.uid === slip.uid && s.status === 'pending') pendingCount += 1;
+          }
+          if (pendingCount >= maxPending) {
+            throw new SlipError('TOO_MANY_PENDING', `You already have ${maxPending} slips waiting for review.`);
+          }
+        }
+        slips.set(slip.id, { ...slip });
+      });
     },
     async get(id) {
       const s = slips.get(id);
@@ -218,18 +275,40 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
     async listByStatus(status) {
       return [...slips.values()].filter((s) => s.status === status).map((s) => ({ ...s }));
     },
-    async decide(_tx, id, uid, patch) {
+    decide(_tx, id, uid, patch) {
+      return serial(() => {
+        const s = slips.get(id);
+        if (!s || s.uid !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+        if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
+        slips.set(id, { ...s, ...patch });
+      });
+    },
+    async deleteDoc(id) {
+      slips.delete(id);
+    },
+    async anonymizeApproved(id) {
       const s = slips.get(id);
-      if (!s || s.uid !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
-      if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
-      slips.set(id, { ...s, ...patch });
+      if (s) slips.set(id, { ...s, email: '[deleted]', imagePath: '' });
+    },
+    async deleteImage(path) {
+      return images.delete(path);
+    },
+    deleteCounter(uid) {
+      return serial(() => {
+        deletedCounters.add(uid);
+      });
     },
   };
 }
 
 // ---------------------------------------------------------------- Firestore + Storage repo
 
-type Bucket = { file(path: string): { save(data: Buffer, opts: object): Promise<unknown> } };
+type Bucket = {
+  file(path: string): {
+    save(data: Buffer, opts: object): Promise<unknown>;
+    delete?(opts?: { ignoreNotFound?: boolean }): Promise<unknown>;
+  };
+};
 
 function fromDoc(d: FirebaseFirestore.DocumentData): SlipDoc {
   const toDate = (v: unknown) => (v && typeof (v as { toDate?: () => Date }).toDate === 'function' ? (v as { toDate: () => Date }).toDate() : (v as Date));
@@ -243,6 +322,7 @@ function clean<T extends object>(o: T): T {
 export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo {
   const slips = db.collection('slips');
   const refs = db.collection('slipRefs');
+  const counters = db.collection('slipCounters');
   return {
     async claimRef(key, slipId, uid) {
       try {
@@ -259,8 +339,28 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
     async saveImage(path, image, mime) {
       await bucket.file(path).save(image, { resumable: false, contentType: mime });
     },
-    async create(slip) {
-      await slips.doc(slip.id).create(clean(slip));
+    async create(slip, maxPending) {
+      if (maxPending === undefined) {
+        await slips.doc(slip.id).create(clean(slip));
+        return;
+      }
+      const counterRef = counters.doc(slip.uid);
+      await db.runTransaction(async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        let pendingCount: number;
+        if (counterSnap.exists) {
+          pendingCount = Math.max(0, Number(counterSnap.get('pendingCount') ?? 0));
+        } else {
+          // Seed from existing pending slips for accounts created before counters existed.
+          const existing = await tx.get(slips.where('uid', '==', slip.uid));
+          pendingCount = existing.docs.filter((d) => d.get('status') === 'pending').length;
+        }
+        if (pendingCount >= maxPending) {
+          throw new SlipError('TOO_MANY_PENDING', `You already have ${maxPending} slips waiting for review.`);
+        }
+        tx.set(counterRef, { pendingCount: pendingCount + 1, updatedAt: new Date() }, { merge: true });
+        tx.create(slips.doc(slip.id), clean(slip));
+      });
     },
     async get(id) {
       const snap = await slips.doc(id).get();
@@ -275,14 +375,42 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
       return snap.docs.map((d) => fromDoc(d.data()));
     },
     async decide(tx, id, uid, patch) {
+      const counterRef = counters.doc(uid);
       const apply = async (t: Transaction) => {
-        const snap = await t.get(slips.doc(id));
+        const [snap, counterSnap] = await Promise.all([t.get(slips.doc(id)), t.get(counterRef)]);
         if (!snap.exists || snap.get('uid') !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
         if (snap.get('status') !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
         t.update(slips.doc(id), clean(patch));
+        if (counterSnap.exists) {
+          const next = Math.max(0, Number(counterSnap.get('pendingCount') ?? 0) - 1);
+          t.set(counterRef, { pendingCount: next, updatedAt: new Date() }, { merge: true });
+        }
       };
       if (tx) await apply(tx);
       else await db.runTransaction(apply);
+    },
+    async deleteDoc(id) {
+      await slips.doc(id).delete();
+    },
+    async anonymizeApproved(id) {
+      await slips.doc(id).set({ email: '[deleted]', imagePath: '', anonymizedAt: new Date() }, { merge: true });
+    },
+    async deleteImage(path) {
+      if (!path.startsWith('slips/')) return false;
+      const f = bucket.file(path);
+      if (typeof f.delete !== 'function') return false;
+      try {
+        await f.delete({ ignoreNotFound: true });
+        return true;
+      } catch (err) {
+        const code = (err as { code?: number }).code;
+        if (code === 404) return false;
+        throw err;
+      }
+    },
+    async deleteCounter(uid) {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return;
+      await counters.doc(uid).delete();
     },
   };
 }

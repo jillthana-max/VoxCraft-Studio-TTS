@@ -10,6 +10,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { deleteUserAccount } from './accountDeletion.ts';
 import { authenticateApiKeyRequest } from './apiKeyAuth.ts';
 import { createMemoryApiKeyStore, KeyDailyLimitError, ServiceKeyCapError } from './apiKeyStore.ts';
 import { authorizeApiRequest } from './apiAccess.ts';
@@ -202,7 +203,7 @@ test('bot history and dedup cache are strictly isolated between key owners', asy
         usage: dummyUsage(0.5),
       };
     },
-    direct: async () => ({ directorNotes: '', segments: [], usage: dummyUsage(0.1) }),
+    direct: async () => ({ text: '', segments: [], unchanged: 0, usage: dummyUsage(0.1) }),
     findReusableSpeech: findReusableBotSpeech,
     archiveSpeech: async ({ hash, input, speech, source, ownerUid, apiKeyId }) => {
       const saved = await recordBotSpeechArchive({
@@ -338,6 +339,36 @@ test('personal and service keys are restricted to allow-listed bot routes (web r
     authorizeApiRequest({ path: '/bot/speak', method: 'POST', actor: 'personal_key', role: 'user' }),
     { ok: true },
   );
+});
+
+test('account deletion deletes all personal keys of the uid and leaves other users and service keys intact', async () => {
+  const apiKeys = createMemoryApiKeyStore();
+  const aliceKey1 = await apiKeys.createPersonalKey({ ownerUid: 'uid-alice', ownerEmail: 'alice@example.com', name: 'A1' });
+  const aliceKey2 = await apiKeys.createPersonalKey({ ownerUid: 'uid-alice', ownerEmail: 'alice@example.com', name: 'A2' });
+  const bobKey = await apiKeys.createPersonalKey({ ownerUid: 'uid-bob', ownerEmail: 'bob@example.com', name: 'B1' });
+  // Service key created by uid-alice (owner) must NOT be deleted when personal keys are purged
+  const svcKey = await apiKeys.createServiceKey({ ownerUid: 'uid-alice', ownerEmail: 'alice@example.com', name: 'LINE Svc' });
+
+  const result = await deleteUserAccount('uid-alice', {
+    deleteUserHistoryAndProfile: async () => ({ deletedDocs: 0, deletedAudioFiles: 0 }),
+    listVoicesOwnedBy: async () => [],
+    deleteGeminiVoice: async () => {},
+    deleteVoicePreviews: async () => {},
+    markVoiceDeleted: async () => {},
+    purgeUserSlips: async () => ({ deletedSlips: 0, anonymizedSlips: 0, deletedImages: 0 }),
+    deleteUserApiKeys: (uid) => apiKeys.deletePersonalKeysForUser(uid),
+    closeWallet: async () => ({ forfeitedCredits: 0 }),
+    markLegalDeleted: async () => {},
+    deleteAuthUser: async () => {},
+  });
+
+  assert.equal(result.deletedApiKeys, 2);
+  assert.equal(await apiKeys.verifyKey(aliceKey1.secret), null);
+  assert.equal(await apiKeys.verifyKey(aliceKey2.secret), null);
+  assert.equal((await apiKeys.listPersonalKeys('uid-alice')).length, 0);
+  // Bob's personal key and the service key remain active
+  assert.ok(await apiKeys.verifyKey(bobKey.secret));
+  assert.ok(await apiKeys.verifyKey(svcKey.secret));
 });
 
 test('transitional BOT_API_KEY continues to authenticate and stays blocked from owner/account/keys routes', async () => {

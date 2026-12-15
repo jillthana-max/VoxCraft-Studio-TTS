@@ -9,6 +9,7 @@ import { ConfigValidationError, type ConfigStore } from './configStore.ts';
 import { CreditInputError, InsufficientCreditsError, type CreditStore, type DayStats } from './creditStore.ts';
 import { publicSlip, sendSlipError } from './creditRoutes.ts';
 import { asyncRoute } from './processGuards.ts';
+import type { RetentionCleanupResult } from './consentRetention.ts';
 import type { SlipService, SlipStatus } from './slipStore.ts';
 
 export interface AdminDeps {
@@ -19,6 +20,7 @@ export interface AdminDeps {
   readSlipImage(path: string): Promise<Buffer | null>;
   findUserByEmail(email: string): Promise<{ uid: string; email: string } | null>;
   roleOfEmail(email: string): StudioRole | null;
+  runRetentionCleanup?: () => Promise<RetentionCleanupResult>;
 }
 
 export function summarize(days: DayStats[]) {
@@ -30,9 +32,11 @@ export function summarize(days: DayStats[]) {
       costThb: a.costThb + (d.costThb || 0),
       paidCostThb: a.paidCostThb + (d.paidCostThb || 0),
       paidCredits: a.paidCredits + (d.paidCredits || 0),
+      botCostThb: a.botCostThb + (d.botCostThb || 0),
+      botCalls: a.botCalls + (d.botCalls || 0),
       calls: a.calls + (d.calls || 0),
     }),
-    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, calls: 0 },
+    { topupThb: 0, topupCredits: 0, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, botCostThb: 0, botCalls: 0, calls: 0 },
   );
   return { ...t, effectiveMultiplier: t.paidCostThb > 0 ? t.paidCredits / 100 / t.paidCostThb : null };
 }
@@ -223,6 +227,16 @@ export function createAdminRouter(deps: AdminDeps) {
       return;
     }
     res.json({ revoked: true, id: req.params.id });
+  }));
+
+  // ---- retention cleanup (BL-041): purges expired 1-year voice consent & deleted legal records
+  router.post('/retention/cleanup', route(async (_req, res) => {
+    if (!deps.runRetentionCleanup) {
+      res.status(501).json({ error: 'Retention cleanup is not configured.' });
+      return;
+    }
+    const result = await deps.runRetentionCleanup();
+    res.json(result);
   }));
 
   return router;

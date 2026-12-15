@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { BotLimitError, createBotService, type BotServiceDeps, type GeneratedSpeech } from './botService.ts';
 import { createEmptyBotUsageLedger, type BotUsageLedger } from './botArchiveUtils.ts';
 import { parseBotLimits } from './botGuard.ts';
-import type { BotSpeakInput } from './botMcp.ts';
+import { botSpeakBillableChars, type BotSpeakInput } from './botMcp.ts';
+import { naturalizeBillableChars } from './naturalVoice.ts';
+import { createMemoryCreditStore } from './creditStore.ts';
+import { isFreeRole, withCharge, type BillingActor } from './billing.ts';
+import { DEFAULT_PRICING, quoteDirect, quoteSpeak } from '../shared/pricing.ts';
 import type { UsageCostSummary } from '../shared/types.ts';
 
 const input: BotSpeakInput = {
@@ -51,9 +55,10 @@ function fakeDeps(overrides: Partial<BotServiceDeps> = {}) {
         usage,
       };
     },
-    direct: async () => {
+    direct: async (req) => {
       calls.direct += 1;
-      return { directorNotes: 'n', segments: [], usage: { ...usage, action: 'direct' } };
+      const out = req.segments.map((s) => `<breath> ${s}`);
+      return { text: out.join('\n'), segments: out, unchanged: 0, usage: { ...usage, action: 'direct' } };
     },
     findReusableSpeech: async (hash) => {
       const hit = archive.get(hash);
@@ -161,7 +166,7 @@ test('reusing an existing file still works when a cap is reached (it costs nothi
 test('direct scripting reuses identical results and respects its own cap', async () => {
   const { deps, calls, setLedger } = fakeDeps();
   const service = createBotService({ ...deps, limits: { ...deps.limits, dailyDirectCalls: 1 } });
-  const req = { text: 'บท', language: 'th', mode: 'segments' as const, ultraHuman: true, forceNew: false };
+  const req = { segments: ['บท'], language: 'th', forceNew: false };
   const first = await service.direct(req, 'mcp');
   const second = await service.direct(req, 'mcp');
   assert.equal(calls.direct, 1);
@@ -169,6 +174,63 @@ test('direct scripting reuses identical results and respects its own cap', async
   assert.equal(second.reused, true);
   assert.equal(second.usage.estimatedCostThb, 0);
   setLedger({ dayDirectCalls: 1 });
-  await assert.rejects(service.direct({ ...req, text: 'บทใหม่' }, 'mcp'), BotLimitError);
+  await assert.rejects(service.direct({ ...req, segments: ['บทใหม่'] }, 'mcp'), BotLimitError);
   assert.equal(calls.direct, 1);
+});
+
+test('billing via botService matches web app: paying user charged for direct (7/100) and speak pauses, bot/owner free, cache hit free, and bot stats recorded once (BL-066)', async () => {
+  const store = createMemoryCreditStore();
+  await store.adjust('u_pay', 500, 'seed', 'admin');
+  const payingUser: BillingActor = { uid: 'u_pay', role: 'user', actor: 'user' };
+  const botOwner: BillingActor = { uid: 'owner_1', role: 'owner', actor: 'bot' };
+
+  const { deps } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const rawDirect = deps.direct;
+  const service = createBotService({
+    ...deps,
+    synthesize: async (i, payer = botOwner) => {
+      const units = botSpeakBillableChars(i);
+      const credits = isFreeRole(payer) ? 0 : quoteSpeak(DEFAULT_PRICING, i.model, units);
+      const billed = await withCharge({ store }, payer, { credits, feature: 'speak', model: i.model, units }, () => rawSynth(i));
+      return billed.result;
+    },
+    direct: async (req, payer = botOwner) => {
+      const units = naturalizeBillableChars(req.segments);
+      const credits = isFreeRole(payer) ? 0 : quoteDirect(DEFAULT_PRICING, units);
+      const billed = await withCharge({ store }, payer, { credits, feature: 'direct', model: 'gemini-4-hydrogen', units }, () => rawDirect(req));
+      return billed.result;
+    },
+  });
+
+  // 1. Paying user directs 200 chars → 14 credits (7/100)
+  const dReq = { segments: ['a'.repeat(200)], language: 'th', forceNew: false };
+  await service.direct(dReq, 'mcp', payingUser);
+  assert.equal(await store.getBalance('u_pay'), 486);
+  // Cached repeat is free
+  await service.direct(dReq, 'mcp', payingUser);
+  assert.equal(await store.getBalance('u_pay'), 486);
+
+  // 2. Paying user speaks 100 chars + 2s pause (20 chars) = 120 chars → 48 credits on flash-tts
+  const sReq = { ...input, text: `${'a'.repeat(100)}[พัก 2 วิ]` };
+  await service.speak(sReq, 'mcp', payingUser);
+  assert.equal(await store.getBalance('u_pay'), 438);
+
+  // 3. Owner/bot key pays 0 credits, recorded once per fresh Gemini call as bot usage (BL-066)
+  const botDirReq = { segments: ['b'.repeat(200)], language: 'th', forceNew: false };
+  await service.direct(botDirReq, 'mcp', botOwner);
+  await service.direct(botDirReq, 'mcp', botOwner); // cache hit → must not record again
+  await service.speak(input, 'api', botOwner);
+  await service.speak(input, 'mcp', botOwner); // cache hit → must not record again
+  assert.equal(await store.getBalance('owner_1'), 0);
+
+  const stats = await store.getStats('2000-01-01', '2099-12-31');
+  assert.equal(stats.length, 1);
+  // 2 paying calls (user direct + user speak) + 2 fresh bot calls (bot direct + bot speak) = 4 total calls
+  assert.equal(stats[0].calls, 4);
+  assert.equal(stats[0].botCalls, 2);
+  assert.ok(Math.abs((stats[0].botCostThb ?? 0) - 0.06) < 1e-9);
+  assert.ok(Math.abs(stats[0].paidCostThb - 0.06) < 1e-9);
+  assert.ok(Math.abs(stats[0].costThb - 0.12) < 1e-9);
+  assert.equal(stats[0].chargedCredits, 62);
 });

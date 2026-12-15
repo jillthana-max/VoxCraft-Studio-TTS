@@ -108,6 +108,7 @@ export async function withCharge<T>(
     await deps.store.recordUsage({
       uid: actor.uid,
       role: actor.actor === 'service_key' ? 'owner' : actor.role,
+      actor: actor.actor,
       feature: quote.feature,
       model: quote.model,
       credits: charged,

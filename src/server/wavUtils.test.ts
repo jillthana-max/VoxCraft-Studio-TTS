@@ -9,6 +9,7 @@ import {
   pcm16ToWav,
   stitchWavClips,
   detectSilences,
+  inspectWavForBilling,
   trimSilencePcm,
 } from './wavUtils';
 
@@ -136,4 +137,86 @@ test("stitchWavClips reports each clip's silences in the final timeline", () => 
   assert.deepEqual(out.segments[0].silences, [{ startSec: 0.5, endSec: 0.8 }]);
   // b starts at 1.2 + 0.5 pause = 1.7; its gap is 0.3..0.5 inside it
   assert.deepEqual(out.segments[1].silences, [{ startSec: 2, endSec: 2.2 }]);
+});
+
+test('inspectWavForBilling accepts valid PCM WAVs and computes duration from real bytes', () => {
+  const mono = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16); // 1.0s
+  const r1 = inspectWavForBilling(mono);
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.durationSec, 1);
+    assert.equal(r1.channels, 1);
+    assert.equal(r1.sampleRate, 24000);
+    assert.equal(r1.bitsPerSample, 16);
+    assert.equal(r1.dataBytes, 48000);
+  }
+
+  // 48kHz stereo 16-bit = 192000 bytes/sec → 96000 bytes = 0.5s
+  const stereo = pcm16ToWav(Buffer.alloc(96000), 48000, 2, 16);
+  const r2 = inspectWavForBilling(stereo);
+  assert.equal(r2.ok, true);
+  if (r2.ok) {
+    assert.equal(r2.durationSec, 0.5);
+    assert.equal(r2.channels, 2);
+  }
+});
+
+test('inspectWavForBilling bills actual bytes after data chunk when header under-declares data size', () => {
+  // Real audio is 10s (480,000 bytes at 24kHz mono 16-bit), but attacker sets data chunk size to 480 bytes (0.01s)
+  const wav = pcm16ToWav(Buffer.alloc(480000), 24000, 1, 16);
+  wav.writeUInt32LE(480, 40);
+  const r = inspectWavForBilling(wav);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.dataBytes, 480000);
+    assert.equal(r.durationSec, 10);
+  }
+});
+
+test('inspectWavForBilling rejects malformed or spoofed WAV headers', () => {
+  // Not RIFF/WAVE
+  assert.equal(inspectWavForBilling(Buffer.from('not a wav file at all')).ok, false);
+
+  // Spoofed channel count (e.g. 64 channels to shrink duration 64x)
+  const badChannels = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16);
+  badChannels.writeUInt16LE(64, 22);
+  badChannels.writeUInt32LE(24000 * 64 * 2, 28);
+  badChannels.writeUInt16LE(64 * 2, 32);
+  assert.equal(inspectWavForBilling(badChannels).ok, false);
+
+  // Zero channels
+  const zeroChannels = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16);
+  zeroChannels.writeUInt16LE(0, 22);
+  assert.equal(inspectWavForBilling(zeroChannels).ok, false);
+
+  // Non-PCM audioFormat (e.g. ADPCM / compressed)
+  const nonPcm = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16);
+  nonPcm.writeUInt16LE(6, 20);
+  assert.equal(inspectWavForBilling(nonPcm).ok, false);
+
+  // Out-of-range sample rate
+  const badRate = pcm16ToWav(Buffer.alloc(48000), 96000, 1, 16);
+  assert.equal(inspectWavForBilling(badRate).ok, false);
+
+  // Unsupported bitsPerSample
+  const badBits = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16);
+  badBits.writeUInt16LE(12, 34);
+  assert.equal(inspectWavForBilling(badBits).ok, false);
+
+  // Inconsistent byteRate
+  const badByteRate = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16);
+  badByteRate.writeUInt32LE(999999, 28);
+  assert.equal(inspectWavForBilling(badByteRate).ok, false);
+
+  // Truncated data chunk (header claims more bytes than exist)
+  const truncated = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16).subarray(0, 1000);
+  assert.equal(inspectWavForBilling(truncated).ok, false);
+
+  // Empty audio data
+  const empty = pcm16ToWav(Buffer.alloc(0), 24000, 1, 16);
+  assert.equal(inspectWavForBilling(empty).ok, false);
+
+  // Missing data chunk (only RIFF + WAVE + fmt)
+  const noData = pcm16ToWav(Buffer.alloc(48000), 24000, 1, 16).subarray(0, 36);
+  assert.equal(inspectWavForBilling(noData).ok, false);
 });
