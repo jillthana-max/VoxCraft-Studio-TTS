@@ -67,6 +67,22 @@ test('acceptNaturalized strips disallowed vocal tags while preserving words, all
   );
 });
 
+test('stripDisallowedVocalTags and acceptNaturalized preserve |mhm| and |yeah| backchannel markers', () => {
+  const original = '|mhm| สวัสดีค่ะ <laugh> |yeah|';
+  // Default (all four allowed) keeps |mhm|, |yeah|, and <laugh>
+  assert.equal(acceptNaturalized(original, original), original);
+  // Subset ["breath"] removes <laugh> but keeps |mhm| and |yeah|
+  assert.equal(
+    acceptNaturalized(original, '<breath> |mhm| สวัสดีค่ะ <laugh> |yeah|', ['breath']),
+    '<breath> |mhm| สวัสดีค่ะ |yeah|',
+  );
+  // /api/tts/naturalize fallback path: when model rewords text, returns original unchanged including |mhm|
+  assert.equal(
+    acceptNaturalized('|mhm| สวัสดีค่ะ', '|mhm| สวัสดีครับ <breath>'),
+    '|mhm| สวัสดีค่ะ',
+  );
+});
+
 test('naturalizeInstruction tells the model which vocal tags are allowed and forbids the rest', () => {
   const subset = naturalizeInstruction('Thai', ['breath', 'sigh']);
   assert.match(subset, /<breath>/);

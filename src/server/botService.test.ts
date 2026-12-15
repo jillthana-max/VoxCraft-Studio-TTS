@@ -472,6 +472,18 @@ test('naturalVoiceTags strips disallowed tags on pre-tagged scripts, keeps pause
   );
   assert.equal(synthTexts[1], 'ทดสอบ [พัก 0.5 วิ]');
 
+  // 2b. Backchannel markers |mhm| / |yeah| are never stripped (default or subset)
+  await service.speak(
+    {
+      ...input,
+      text: '|mhm| สวัสดี <laugh> |yeah|',
+      naturalVoice: true,
+      naturalVoiceTags: ['breath'],
+    },
+    'mcp',
+  );
+  assert.equal(synthTexts[2], '|mhm| สวัสดี |yeah|');
+
   // 3. Different tag sets produce different director cache fingerprints and do not share cached results
   const fpAll = buildDirectFingerprint({ segments: ['บทเดียวกัน'], language: 'th', naturalVoiceTags: ['breath', 'sigh', 'laugh', 'gasp'] });
   const fpSubset = buildDirectFingerprint({ segments: ['บทเดียวกัน'], language: 'th', naturalVoiceTags: ['breath', 'sigh'] });

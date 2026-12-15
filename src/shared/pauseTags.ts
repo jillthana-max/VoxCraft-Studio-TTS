@@ -22,6 +22,7 @@ const PAUSE_SOURCE = `${THAI}|${ENGLISH}`;
 const pauseRe = () => new RegExp(PAUSE_SOURCE, 'gi');
 const VOCAL_TAG_RE = /<(?:breath|laugh|sigh|gasp)>|\|(?:mhm|yeah)\|/gi;
 const VOCAL_TAG_TEST_RE = /<(?:breath|laugh|sigh|gasp)>|\|(?:mhm|yeah)\|/i;
+const ANGLE_VOCAL_TAG_RE = /<(breath|laugh|sigh|gasp)>/gi;
 
 export const ALL_NATURAL_VOICE_TAGS = ['breath', 'sigh', 'laugh', 'gasp'] as const;
 export type NaturalVoiceTag = (typeof ALL_NATURAL_VOICE_TAGS)[number];
@@ -32,21 +33,22 @@ export function hasNaturalVoiceTags(text: string): boolean {
 }
 
 /**
- * Strips any vocal tag not in `allowedTags` while keeping allowed vocal tags, words,
- * line breaks, and pause tags intact.
+ * Strips any angle-bracket vocal tag (`<breath>`, `<sigh>`, `<laugh>`, `<gasp>`) not in
+ * `allowedTags`, while leaving backchannel markers (`|mhm|`, `|yeah|`), words, line breaks,
+ * and pause tags untouched.
  */
 export function stripDisallowedVocalTags(
   text: string,
   allowedTags: readonly NaturalVoiceTag[] = ALL_NATURAL_VOICE_TAGS,
 ): string {
   const allowed = new Set<string>(allowedTags);
-  const stripped = text.replace(VOCAL_TAG_RE, (match) => {
-    if (match.startsWith('<') && match.endsWith('>')) {
-      const name = match.slice(1, -1).toLowerCase();
-      if (allowed.has(name)) return match;
-    }
+  let removed = false;
+  const stripped = text.replace(ANGLE_VOCAL_TAG_RE, (match, name: string) => {
+    if (allowed.has(name.toLowerCase())) return match;
+    removed = true;
     return '';
   });
+  if (!removed) return text;
   return stripped
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
