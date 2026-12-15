@@ -11,6 +11,7 @@ import {
   type ApiKeyStore,
 } from './apiKeyStore.ts';
 import { extractBotApiKey, type StudioRole } from './authGuard.ts';
+import type { NaturalVoiceTag } from './naturalVoice.ts';
 
 export interface ResolvedApiKeyIdentity {
   actor: Extract<ApiActor, 'bot' | 'personal_key' | 'service_key'>;
@@ -27,6 +28,7 @@ export interface ResolvedApiKeyIdentity {
     name: string;
     kind: ApiKeyKind;
     dailyCreditLimit: number | null;
+    naturalVoiceTags?: NaturalVoiceTag[];
   };
   limiterKey: string;
 }
@@ -92,6 +94,7 @@ export async function authenticateApiKeyRequest(
             name: rec.name,
             kind: 'service',
             dailyCreditLimit: null,
+            ...(rec.naturalVoiceTags !== undefined ? { naturalVoiceTags: [...rec.naturalVoiceTags] } : {}),
           },
           limiterKey: `skey:${rec.id}`,
         },
@@ -123,6 +126,7 @@ export async function authenticateApiKeyRequest(
           name: rec.name,
           kind: 'personal',
           dailyCreditLimit: rec.dailyCreditLimit,
+          ...(rec.naturalVoiceTags !== undefined ? { naturalVoiceTags: [...rec.naturalVoiceTags] } : {}),
         },
         limiterKey: `pkey:${rec.id}`,
       },

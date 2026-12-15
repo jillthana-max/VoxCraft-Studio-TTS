@@ -58,9 +58,9 @@ export interface BotHistoryResponse {
   usage: BotUsageLedger;
   records: BotHistoryRecord[];
   retentionDays: number;
-  storageBackend: 'cloud' | 'memory';
+  storageBackend?: 'cloud' | 'memory';
   totalStorageBytes: number;
-  lastPurgedCount: number;
+  lastPurgedCount?: number;
 }
 
 const SAFE_BOT_ID_REGEX = /^[a-zA-Z0-9_-]{4,100}$/;
@@ -183,6 +183,59 @@ export function applyBotUsageToLedger(
     lastCallThb: addThb,
     lastCallSource: source,
   };
+}
+
+/**
+ * Builds a scoped BotUsageLedger strictly from the caller's own records (SEC-001),
+ * never touching the platform-wide `botArchive/summary` document.
+ */
+export function summarizeBotRecordsUsage(
+  records: readonly BotHistoryRecord[],
+  nowMs: number = Date.now(),
+): BotUsageLedger {
+  const currentMonth = getCurrentMonthKey(new Date(nowMs));
+  const currentDay = getBangkokDayKey(nowMs);
+  const out = createEmptyBotUsageLedger(nowMs);
+
+  let latestRec: BotHistoryRecord | null = null;
+  for (const rec of records) {
+    const addUsd = Math.max(0, Number(rec.usage?.estimatedCostUsd) || 0);
+    const addThb = Math.max(0, Number(rec.usage?.estimatedCostThb) || 0);
+    const isDirect = rec.usage?.action === 'direct';
+
+    out.totalCostUsd += addUsd;
+    out.totalCostThb += addThb;
+    out.totalCalls += 1;
+    if (isDirect) out.directCalls += 1;
+    else out.speakCalls += 1;
+
+    if (getCurrentMonthKey(new Date(rec.createdAtMs)) === currentMonth) {
+      out.monthCostUsd += addUsd;
+      out.monthCostThb += addThb;
+      out.monthCalls += 1;
+    }
+
+    if (getBangkokDayKey(rec.createdAtMs) === currentDay) {
+      out.dayCostThb += addThb;
+      if (isDirect) out.dayDirectCalls += 1;
+      else out.daySpeakCalls += 1;
+    }
+
+    if (!latestRec || rec.createdAtMs > latestRec.createdAtMs) {
+      latestRec = rec;
+    }
+  }
+
+  if (latestRec) {
+    out.lastCallAtMs = latestRec.createdAtMs;
+    out.lastCallAction = latestRec.usage?.action || 'generate';
+    out.lastCallModel = latestRec.usage?.model || latestRec.modelUsed || '';
+    out.lastCallUsd = Math.max(0, Number(latestRec.usage?.estimatedCostUsd) || 0);
+    out.lastCallThb = Math.max(0, Number(latestRec.usage?.estimatedCostThb) || 0);
+    out.lastCallSource = latestRec.source;
+  }
+
+  return out;
 }
 
 /** Firestore document for a bot record; `expiresAt` (a Date) drives the Firestore TTL policy. */

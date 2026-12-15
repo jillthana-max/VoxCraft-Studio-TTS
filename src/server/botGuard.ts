@@ -80,9 +80,16 @@ export const DEFAULT_BOT_LIMITS: BotLimits = {
   monthlyCostThb: 1500,
 };
 
+/** Default per-key (and per-owner-uid) daily request cap for paying personal API keys (SEC-002). */
+export const DEFAULT_API_KEY_DAILY_SPEAK_LIMIT = 500;
+
 function positiveNumber(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return raw !== undefined && raw.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+export function parsePersonalKeyDailyLimit(env: NodeJS.ProcessEnv): number {
+  return Math.floor(positiveNumber(env.API_KEY_LIMIT_DAILY_SPEAK, DEFAULT_API_KEY_DAILY_SPEAK_LIMIT));
 }
 
 export function parseBotLimits(env: NodeJS.ProcessEnv): BotLimits {

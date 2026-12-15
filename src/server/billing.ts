@@ -6,7 +6,13 @@
 import type { Response } from 'express';
 import type { PaidFeature } from '../shared/pricing.ts';
 import type { ApiActor } from './apiAccess.ts';
-import { KeyDailyLimitError, ServiceKeyCapError, type ApiKeyKind, type ApiKeyStore } from './apiKeyStore.ts';
+import {
+  KeyDailyLimitError,
+  KeyDailyRequestLimitError,
+  ServiceKeyCapError,
+  type ApiKeyKind,
+  type ApiKeyStore,
+} from './apiKeyStore.ts';
 import type { StudioRole } from './authGuard.ts';
 import type { CreditStore } from './creditStore.ts';
 import { InsufficientCreditsError } from './creditStore.ts';
@@ -41,7 +47,7 @@ export async function withCharge<T>(
   actor: BillingActor,
   quote: Quote,
   run: () => Promise<T>,
-): Promise<{ result: T; charged: number; balance: number | null }> {
+): Promise<{ result: T; charged: number; balance: number | null; chargeId: string | null; rollback: (() => Promise<void>) | null }> {
   const free = isFreeRole(actor);
 
   // 1. Service key daily THB cost cap check (spec §5.12)
@@ -133,7 +139,22 @@ export async function withCharge<T>(
     }
   }
 
-  return { result, charged, balance };
+  let rolledBack = false;
+  const rollback: (() => Promise<void>) | null =
+    chargeId || (reservedDayKey && reservedCredits > 0 && actor.apiKey && deps.apiKeys)
+      ? async () => {
+          if (rolledBack) return;
+          rolledBack = true;
+          if (reservedDayKey && reservedCredits > 0 && actor.apiKey && deps.apiKeys) {
+            await deps.apiKeys.releaseDailyCredits(actor.apiKey.id, reservedCredits, reservedDayKey).catch(() => {});
+          }
+          if (chargeId) {
+            await deps.store.refund(actor.uid, chargeId);
+          }
+        }
+      : null;
+
+  return { result, charged, balance, chargeId, rollback };
 }
 
 export function sendKeyLimitError(res: Response, err: unknown): boolean {
@@ -143,6 +164,16 @@ export function sendKeyLimitError(res: Response, err: unknown): boolean {
       limit: err.limit,
       used: err.used,
       required: err.required,
+      error: err.message,
+    });
+    return true;
+  }
+  if (err instanceof KeyDailyRequestLimitError) {
+    res.status(429).json({
+      code: 'API_KEY_DAILY_REQUEST_LIMIT',
+      limit: err.limit,
+      used: err.used,
+      scope: err.scope,
       error: err.message,
     });
     return true;

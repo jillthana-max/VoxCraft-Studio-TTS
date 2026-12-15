@@ -4,6 +4,7 @@ import {
   acceptNaturalized,
   naturalizeBillableChars,
   naturalizeInstruction,
+  resolveNaturalVoiceTags,
   validateNaturalizeRequest,
 } from './naturalVoice.ts';
 import { DEFAULT_PRICING, quoteDirect } from '../shared/pricing.ts';
@@ -92,4 +93,27 @@ test('naturalizeInstruction tells the model which vocal tags are allowed and for
   const empty = naturalizeInstruction('Thai', []);
   assert.match(empty, /forbidden|do NOT insert any vocal tags/i);
   assert.match(empty, /\[พัก N วิ\]/);
+});
+
+test('resolveNaturalVoiceTags follows explicit argument > key default > all four', () => {
+  assert.deepEqual(resolveNaturalVoiceTags(['laugh', 'breath'], ['breath', 'sigh']), {
+    tags: ['breath', 'laugh'],
+    source: 'argument',
+  });
+  assert.deepEqual(resolveNaturalVoiceTags([], ['breath', 'sigh']), {
+    tags: [],
+    source: 'argument',
+  });
+  assert.deepEqual(resolveNaturalVoiceTags(undefined, ['sigh', 'breath']), {
+    tags: ['breath', 'sigh'],
+    source: 'key_default',
+  });
+  assert.deepEqual(resolveNaturalVoiceTags(undefined, []), {
+    tags: [],
+    source: 'key_default',
+  });
+  assert.deepEqual(resolveNaturalVoiceTags(undefined, undefined), {
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    source: 'all',
+  });
 });

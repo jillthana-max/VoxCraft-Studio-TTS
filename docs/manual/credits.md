@@ -44,6 +44,7 @@
 2. เรียก Gemini
 3. ถ้าพัง (รวม Gemini ตอบ HTTP error และการลงทะเบียนเสียงที่ต้องย้อนกลับ) → คืนเครดิตด้วยรายการ `refund_failed_call`
    - คืนได้ครั้งเดียวต่อการหัก: id ของรายการคืน = `refund_<chargeId>`
+   - สำหรับ `botService.speak()` ที่เปิด `naturalVoice` อัตโนมัติ ระบบจะตรวจยอดเครดิตล่วงหน้า (`quoteDirect + quoteSpeak`) ก่อนเริ่ม director (ไม่พอ → 402 โดยไม่หักอะไร) และหากขั้นสังเคราะห์เสียงล้มเหลวหลังจาก director ถูกหักเครดิตไปแล้ว ระบบจะคืนเครดิต (และวงเงินรายวันของคีย์) ของขั้น director ให้ด้วย (SEC-010)
 4. สำเร็จ → บันทึก `usage/{id}` และบวกยอดรายวัน `stats/{YYYY-MM-DD}` (ตัดวันตามเวลาไทย) — รวมทั้ง `/api/bot/speak` และ `/mcp` (เฉพาะการเรียก Gemini จริง ไม่รวม cache hit; `BOT_API_KEY` บันทึก `botCostThb`/`botCalls` โดยไม่คิดใน `effectiveMultiplier`); ถ้าเป็น Personal API Key ที่มีวงเงินรายวัน จะจอง/คืนโควตารายวันพร้อมเครดิต; ถ้าเป็น Service Key จะบันทึกต้นทุนรายวัน/รายเดือนต่อคีย์และแจ้งเตือนเมื่อข้าม 80%
 
 ## ข้อมูลใน Firestore (เฉพาะเซิร์ฟเวอร์ — rules ปฏิเสธ client ทั้งหมด)
@@ -57,7 +58,7 @@
 | `config/pricing`, `config/packs`, `config/paymentInfo` | ค่าที่แอดมินแก้ (cache 60 วินาที; ไม่มี/เสีย → ใช้ค่าเริ่มต้น) |
 | `slips/{id}`, `slipRefs/{sha256}`, `slipCounters/{uid}` | สลิป, ตัวกันสลิปซ้ำ และตัวนับสลิปรอตรวจต่อผู้ใช้ (อัปเดตใน transaction เดียวกับการสร้าง/ตัดสินสลิป เพื่อกันยิงพร้อมกันเกิน 3 ใบ) |
 | `voices/{voiceRef}`, `voiceCounters/{uid}` | ทะเบียนเจ้าของเสียง และตัวนับเสียงที่ใช้งานอยู่ต่อผู้ใช้ (อัปเดตใน transaction เดียวกับการลงทะเบียน/ลบเสียง เพื่อกันยิงพร้อมกันเกิน 5 เสียง) |
-| `apiKeys/{id}`, `apiKeyHashes/{sha256}` | ข้อมูล Personal API Key และ Service Key (เก็บเฉพาะ hash, วงเงินรายวัน, ต้นทุนรายวัน/รายเดือน) |
+| `apiKeys/{id}`, `apiKeyHashes/{sha256}`, `apiKeyDailyUsage/{uid}` | ข้อมูล Personal API Key และ Service Key (เก็บเฉพาะ hash, วงเงินรายวัน, ต้นทุนรายวัน/รายเดือน) และตัวนับคำขอรายวันต่อบัญชีสำหรับ Personal API Key (`API_KEY_LIMIT_DAILY_SPEAK`) |
 | Storage `slips/{uid}/…`, `voice-previews/…` | รูปสลิป, ตัวอย่างเสียงที่ cache ไว้ |
 
 Production ไม่มี Firestore/Storage → เซิร์ฟเวอร์ **ไม่ยอม start** (กันเครดิตหายตอนรีสตาร์ต) ยกเว้นตั้ง `ALLOW_MEMORY_CREDIT_STORE=true` ซึ่งใช้ใน test เท่านั้น

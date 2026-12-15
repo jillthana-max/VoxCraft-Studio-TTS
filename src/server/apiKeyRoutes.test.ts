@@ -71,3 +71,86 @@ test('POST/GET/DELETE /api/keys manages only the caller keys and exposes secret 
     },
   );
 });
+
+test('POST and PATCH /api/keys/:id manage naturalVoiceTags with owner-only auth and validation', async () => {
+  const keys = createMemoryApiKeyStore();
+  let currentUser = { uid: 'uid-alice', email: 'alice@example.com', role: 'user' as const };
+
+  await withServer(
+    (app) => {
+      app.use((_req, res, next) => {
+        res.locals.authUser = currentUser;
+        next();
+      });
+      app.use('/api/keys', createApiKeyRouter({ keys, getMcpUrl: () => 'https://voxcraft.example.com/mcp' }));
+    },
+    async (base) => {
+      // Create with restricted tags
+      const createRes = await fetch(`${base}/api/keys`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'OpenBot Quiet', naturalVoiceTags: ['breath', 'sigh'] }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        secret: string;
+        key: { id: string; naturalVoiceTags: string[] };
+      };
+      assert.deepEqual(created.key.naturalVoiceTags, ['breath', 'sigh']);
+
+      // Invalid tag on POST -> 400
+      const badCreate = await fetch(`${base}/api/keys`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Bad', naturalVoiceTags: ['breath', 'scream'] }),
+      });
+      assert.equal(badCreate.status, 400);
+
+      // Owner updates tags via PATCH -> 200, never returns secret or keyHash
+      const patchRes = await fetch(`${base}/api/keys/${created.key.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ naturalVoiceTags: ['breath'] }),
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as { key: Record<string, unknown> };
+      assert.deepEqual(patched.key.naturalVoiceTags, ['breath']);
+      assert.equal('secret' in patched, false);
+      assert.equal('secret' in patched.key, false);
+      assert.equal('keyHash' in patched.key, false);
+
+      // Empty array (pauses only) is accepted on PATCH
+      const emptyPatch = await fetch(`${base}/api/keys/${created.key.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ naturalVoiceTags: [] }),
+      });
+      assert.equal(emptyPatch.status, 200);
+      assert.deepEqual(((await emptyPatch.json()) as { key: { naturalVoiceTags: string[] } }).key.naturalVoiceTags, []);
+
+      // Invalid tag or missing field on PATCH -> 400
+      const badPatch = await fetch(`${base}/api/keys/${created.key.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ naturalVoiceTags: ['whisper'] }),
+      });
+      assert.equal(badPatch.status, 400);
+
+      const missingPatch = await fetch(`${base}/api/keys/${created.key.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(missingPatch.status, 400);
+
+      // Other user cannot PATCH Alice's key -> 404
+      currentUser = { uid: 'uid-bob', email: 'bob@example.com', role: 'user' };
+      const bobPatch = await fetch(`${base}/api/keys/${created.key.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ naturalVoiceTags: ['laugh'] }),
+      });
+      assert.equal(bobPatch.status, 404);
+    },
+  );
+});
