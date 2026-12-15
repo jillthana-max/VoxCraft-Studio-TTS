@@ -178,7 +178,7 @@ test('direct scripting reuses identical results and respects its own cap', async
   assert.equal(calls.direct, 1);
 });
 
-test('billing via botService matches web app: paying user charged for direct (7/100) and speak pauses, bot/owner free, cache hit free', async () => {
+test('billing via botService matches web app: paying user charged for direct (7/100) and speak pauses, bot/owner free, cache hit free, and bot stats recorded once (BL-066)', async () => {
   const store = createMemoryCreditStore();
   await store.adjust('u_pay', 500, 'seed', 'admin');
   const payingUser: BillingActor = { uid: 'u_pay', role: 'user', actor: 'user' };
@@ -216,7 +216,21 @@ test('billing via botService matches web app: paying user charged for direct (7/
   await service.speak(sReq, 'mcp', payingUser);
   assert.equal(await store.getBalance('u_pay'), 438);
 
-  // 3. Owner/bot key pays 0 credits
-  await service.direct({ segments: ['b'.repeat(200)], language: 'th', forceNew: false }, 'mcp', botOwner);
+  // 3. Owner/bot key pays 0 credits, recorded once per fresh Gemini call as bot usage (BL-066)
+  const botDirReq = { segments: ['b'.repeat(200)], language: 'th', forceNew: false };
+  await service.direct(botDirReq, 'mcp', botOwner);
+  await service.direct(botDirReq, 'mcp', botOwner); // cache hit → must not record again
+  await service.speak(input, 'api', botOwner);
+  await service.speak(input, 'mcp', botOwner); // cache hit → must not record again
   assert.equal(await store.getBalance('owner_1'), 0);
+
+  const stats = await store.getStats('2000-01-01', '2099-12-31');
+  assert.equal(stats.length, 1);
+  // 2 paying calls (user direct + user speak) + 2 fresh bot calls (bot direct + bot speak) = 4 total calls
+  assert.equal(stats[0].calls, 4);
+  assert.equal(stats[0].botCalls, 2);
+  assert.ok(Math.abs((stats[0].botCostThb ?? 0) - 0.06) < 1e-9);
+  assert.ok(Math.abs(stats[0].paidCostThb - 0.06) < 1e-9);
+  assert.ok(Math.abs(stats[0].costThb - 0.12) < 1e-9);
+  assert.equal(stats[0].chargedCredits, 62);
 });

@@ -74,7 +74,7 @@ export interface SlipRepo {
   claimRef(qrKey: string, slipId: string, uid: string): Promise<boolean>;
   releaseRef(qrKey: string): Promise<void>;
   saveImage(path: string, image: Buffer, mime: string): Promise<void>;
-  create(slip: SlipDoc): Promise<void>;
+  create(slip: SlipDoc, maxPending?: number): Promise<void>;
   get(id: string): Promise<SlipDoc | null>;
   listByUid(uid: string): Promise<SlipDoc[]>;
   listByStatus(status: SlipStatus): Promise<SlipDoc[]>;
@@ -130,7 +130,7 @@ export function createSlipService(deps: {
       };
       try {
         await repo.saveImage(slip.imagePath, input.image, input.mime);
-        await repo.create(slip);
+        await repo.create(slip, MAX_PENDING_SLIPS);
       } catch (err) {
         if (qrKey) await repo.releaseRef(qrKey).catch(() => undefined);
         throw err;
@@ -192,6 +192,12 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
   const refs = new Map<string, string>();
   const slips = new Map<string, SlipDoc>();
   const images = new Map<string, Buffer>();
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T> | T): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.catch(() => undefined);
+    return run;
+  };
   return {
     images,
     async claimRef(key, slipId) {
@@ -205,8 +211,19 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
     async saveImage(path, image) {
       images.set(path, image);
     },
-    async create(slip) {
-      slips.set(slip.id, { ...slip });
+    create(slip, maxPending) {
+      return serial(() => {
+        if (maxPending !== undefined) {
+          let pendingCount = 0;
+          for (const s of slips.values()) {
+            if (s.uid === slip.uid && s.status === 'pending') pendingCount += 1;
+          }
+          if (pendingCount >= maxPending) {
+            throw new SlipError('TOO_MANY_PENDING', `You already have ${maxPending} slips waiting for review.`);
+          }
+        }
+        slips.set(slip.id, { ...slip });
+      });
     },
     async get(id) {
       const s = slips.get(id);
@@ -218,11 +235,13 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
     async listByStatus(status) {
       return [...slips.values()].filter((s) => s.status === status).map((s) => ({ ...s }));
     },
-    async decide(_tx, id, uid, patch) {
-      const s = slips.get(id);
-      if (!s || s.uid !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
-      if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
-      slips.set(id, { ...s, ...patch });
+    decide(_tx, id, uid, patch) {
+      return serial(() => {
+        const s = slips.get(id);
+        if (!s || s.uid !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
+        if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
+        slips.set(id, { ...s, ...patch });
+      });
     },
   };
 }
@@ -243,6 +262,7 @@ function clean<T extends object>(o: T): T {
 export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo {
   const slips = db.collection('slips');
   const refs = db.collection('slipRefs');
+  const counters = db.collection('slipCounters');
   return {
     async claimRef(key, slipId, uid) {
       try {
@@ -259,8 +279,28 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
     async saveImage(path, image, mime) {
       await bucket.file(path).save(image, { resumable: false, contentType: mime });
     },
-    async create(slip) {
-      await slips.doc(slip.id).create(clean(slip));
+    async create(slip, maxPending) {
+      if (maxPending === undefined) {
+        await slips.doc(slip.id).create(clean(slip));
+        return;
+      }
+      const counterRef = counters.doc(slip.uid);
+      await db.runTransaction(async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        let pendingCount: number;
+        if (counterSnap.exists) {
+          pendingCount = Math.max(0, Number(counterSnap.get('pendingCount') ?? 0));
+        } else {
+          // Seed from existing pending slips for accounts created before counters existed.
+          const existing = await tx.get(slips.where('uid', '==', slip.uid));
+          pendingCount = existing.docs.filter((d) => d.get('status') === 'pending').length;
+        }
+        if (pendingCount >= maxPending) {
+          throw new SlipError('TOO_MANY_PENDING', `You already have ${maxPending} slips waiting for review.`);
+        }
+        tx.set(counterRef, { pendingCount: pendingCount + 1, updatedAt: new Date() }, { merge: true });
+        tx.create(slips.doc(slip.id), clean(slip));
+      });
     },
     async get(id) {
       const snap = await slips.doc(id).get();
@@ -275,11 +315,16 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
       return snap.docs.map((d) => fromDoc(d.data()));
     },
     async decide(tx, id, uid, patch) {
+      const counterRef = counters.doc(uid);
       const apply = async (t: Transaction) => {
-        const snap = await t.get(slips.doc(id));
+        const [snap, counterSnap] = await Promise.all([t.get(slips.doc(id)), t.get(counterRef)]);
         if (!snap.exists || snap.get('uid') !== uid) throw new SlipError('SLIP_NOT_FOUND', 'Slip not found.');
         if (snap.get('status') !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
         t.update(slips.doc(id), clean(patch));
+        if (counterSnap.exists) {
+          const next = Math.max(0, Number(counterSnap.get('pendingCount') ?? 0) - 1);
+          t.set(counterRef, { pendingCount: next, updatedAt: new Date() }, { merge: true });
+        }
       };
       if (tx) await apply(tx);
       else await db.runTransaction(apply);

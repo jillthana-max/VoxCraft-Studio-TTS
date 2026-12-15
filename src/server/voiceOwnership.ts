@@ -53,6 +53,14 @@ export class VoiceRegistrationError extends Error {
   }
 }
 
+export class VoiceLimitError extends Error {
+  readonly code = 'VOICE_LIMIT';
+  constructor(readonly limit: number) {
+    super(`Voice limit reached (${limit}). Delete a voice first.`);
+    this.name = 'VoiceLimitError';
+  }
+}
+
 /**
  * After Gemini created a voice, record its owner. A voice left unregistered would be
  * invisible to its creator and later claimable by the studio owner, so retry and,
@@ -68,6 +76,10 @@ export async function finalizeVoiceCreation(
       await register();
       return;
     } catch (err) {
+      if (err instanceof VoiceLimitError) {
+        await rollback().catch((rbErr) => console.error('[voices] rollback failed:', rbErr));
+        throw err;
+      }
       console.error(`[voices] registration attempt ${i + 1} failed:`, err instanceof Error ? err.message : err);
     }
   }

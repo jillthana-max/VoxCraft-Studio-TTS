@@ -80,3 +80,23 @@ test('finalizeVoiceCreation rolls back the Gemini voice and throws when registra
   );
   assert.equal(rolledBack, 1);
 });
+
+test('finalizeVoiceCreation rolls back immediately without retrying on VoiceLimitError', async () => {
+  const { finalizeVoiceCreation, VoiceLimitError } = await import('./voiceOwnership.ts');
+  let tries = 0;
+  let rolledBack = 0;
+  await assert.rejects(
+    finalizeVoiceCreation(
+      async () => {
+        tries += 1;
+        throw new VoiceLimitError(5);
+      },
+      async () => {
+        rolledBack += 1;
+      },
+    ),
+    (err: unknown) => err instanceof VoiceLimitError && err.limit === 5,
+  );
+  assert.equal(tries, 1);
+  assert.equal(rolledBack, 1);
+});

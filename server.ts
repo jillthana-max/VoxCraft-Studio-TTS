@@ -48,6 +48,7 @@ import {
   collectVoiceRefs,
   finalizeVoiceCreation,
   voiceLimitFor,
+  VoiceLimitError,
   VoiceNotAllowedError,
 } from './src/server/voiceOwnership.ts';
 import {
@@ -56,6 +57,7 @@ import {
   listVoicesOwnedBy,
   markVoiceDeleted,
   registerVoice,
+  registerVoiceWithLimit,
 } from './src/server/voiceRegistry.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
@@ -73,8 +75,7 @@ import {
 import {
   ensureWavBuffer,
   getWavDurationSeconds,
-  isWavBuffer,
-  parseWavBuffer,
+  inspectWavForBilling,
   stitchWavClips,
   type StitchedSegmentTime,
 } from './src/server/wavUtils.ts';
@@ -643,6 +644,10 @@ async function startServer() {
     }
     if (err instanceof InsufficientCreditsError) {
       sendInsufficientCredits(res, err);
+      return true;
+    }
+    if (err instanceof VoiceLimitError) {
+      res.status(409).json({ code: 'VOICE_LIMIT', limit: err.limit, error: err.message });
       return true;
     }
     if (err instanceof UpstreamHttpError) {
@@ -1382,21 +1387,23 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     const audioBuf = Buffer.from(audioBase64, 'base64');
     const audioBytes = audioBuf.length;
-    // WAV carries its exact length in the header — bill that; other formats use the byte floor.
+    // WAV carries PCM format metadata — strictly validate header + real bytes after `data` (BL-068).
     let wavSec: number | null = null;
     if (cleanMime === 'audio/wav' || cleanMime === 'audio/x-wav') {
-      // Trust the header only for a real PCM WAV with a normal sample rate; else use the byte floor
-      if (isWavBuffer(audioBuf)) {
-        const info = parseWavBuffer(audioBuf);
-        if (info.sampleRate >= 8000 && info.sampleRate <= 48000 && [8, 16, 24, 32].includes(info.bitsPerSample)) {
-          const sec = getWavDurationSeconds(audioBuf);
-          wavSec = Number.isFinite(sec) && sec > 0 ? sec : null;
-        }
+      const inspected = inspectWavForBilling(audioBuf);
+      if (!inspected.ok) {
+        res.status(400).json({ code: 'INVALID_WAV', error: inspected.error });
+        return;
       }
+      wavSec = inspected.durationSec;
     }
     try {
+      const declaredSec = Number(durationSec);
+      const safeDeclared = Number.isFinite(declaredSec) && declaredSec > 0 ? declaredSec : 0;
       const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
-        wavSec !== null ? quoteTranscribe(t, wavSec, 0).credits : quoteTranscribe(t, Number(durationSec), audioBytes).credits,
+        wavSec !== null
+          ? quoteTranscribe(t, Math.max(wavSec, safeDeclared), 0).credits
+          : quoteTranscribe(t, safeDeclared, audioBytes).credits,
       );
       const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
         const { ttsAi } = getClients();
@@ -1944,16 +1951,20 @@ async function startServer() {
         ).replace(/^voices\//, '');
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
         const consentStoragePath = await storeConsentAudio(actor.uid, voiceRef, consentAudioBase64, consentMimeType);
+        const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(
           () =>
-            registerVoice({
-              voiceRef,
-              ownerUid: actor.uid,
-              kind: 'replicated',
-              displayName: finalName.slice(0, 160),
-              createdAtMs: Date.now(),
-              ...(consentStoragePath ? { consentStoragePath } : {}),
-            }),
+            registerVoiceWithLimit(
+              {
+                voiceRef,
+                ownerUid: actor.uid,
+                kind: 'replicated',
+                displayName: finalName.slice(0, 160),
+                createdAtMs: Date.now(),
+                ...(consentStoragePath ? { consentStoragePath } : {}),
+              },
+              voiceLimit,
+            ),
           async () => {
             await deleteGeminiVoice(voiceRef);
           },
@@ -2026,15 +2037,19 @@ async function startServer() {
             '',
         ).replace(/^voices\//, '');
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
+        const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(
           () =>
-            registerVoice({
-              voiceRef,
-              ownerUid: actor.uid,
-              kind: 'designed',
-              displayName: finalName.slice(0, 160),
-              createdAtMs: Date.now(),
-            }),
+            registerVoiceWithLimit(
+              {
+                voiceRef,
+                ownerUid: actor.uid,
+                kind: 'designed',
+                displayName: finalName.slice(0, 160),
+                createdAtMs: Date.now(),
+              },
+              voiceLimit,
+            ),
           async () => {
             await deleteGeminiVoice(voiceRef);
           },

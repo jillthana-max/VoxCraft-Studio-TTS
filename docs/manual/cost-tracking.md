@@ -7,7 +7,7 @@
 - `estimateUsageCost()` คูณกับราคาต่อ 1M token ของโมเดล (`MODEL_PRICING_PER_1M`) → USD แล้วแปลงเป็น THB (ค่าเริ่มต้น 34.5 บาท/ดอลลาร์)
 - ฟังตัวอย่างเสียงที่ cache ไว้แล้ว = 0 บาท (นับเป็น `cachedPreviewHits`)
 - สรุปรายเดือน (`CostLedger` ตาม `monthKey`) แสดงในเว็บ
-- ฝั่งเว็บ: เก็บใน localStorage + Firestore `users/{uid}/meta/costLedger` · ฝั่ง bot: เก็บใน `botArchive/summary` (เซิร์ฟเวอร์เขียน)
+- ฝั่งเว็บ: เก็บใน localStorage + Firestore `users/{uid}/meta/costLedger` · ฝั่ง bot: เก็บใน `botArchive/summary` (เซิร์ฟเวอร์เขียน) และบันทึกลง `stats/{YYYY-MM-DD}` (`botCostThb`, `botCalls`, `costThb` — ไม่หักเครดิต) เพื่อให้หน้าสรุปแอดมินเห็นต้นทุนบอท/เจ้าของรวมอยู่ในที่เดียว (เฉพาะการเรียก Gemini จริง ไม่นับ cache hit)
 
 ## ข้อจำกัด
 - เป็น **ตัวประมาณ** เพื่อดูเอง ไม่ใช่ใบเรียกเก็บเงินจริงของ Google

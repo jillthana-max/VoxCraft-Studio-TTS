@@ -43,6 +43,10 @@ export interface DayStats {
   paidCostThb: number;
   /** Credits of calls that charged credits AND have a measured cost (clone/design have none). */
   paidCredits: number;
+  /** Gemini cost of bot calls (/api/bot/speak + /mcp, owner usage, no credits charged). */
+  botCostThb?: number;
+  /** Number of fresh Gemini calls made by the bot. */
+  botCalls?: number;
   calls: number;
   topupThb: number;
   topupCredits: number;
@@ -52,6 +56,8 @@ export interface DayStats {
 export interface UsageRecord {
   uid: string;
   role: StudioRole;
+  actor?: 'user' | 'bot';
+  source?: 'web' | 'api' | 'mcp';
   feature: PaidFeature;
   model: string;
   credits: number;
@@ -117,7 +123,19 @@ function checkAdjust(amount: number, reason: string) {
 const newEntryId = () => `e_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
 
 function emptyDay(day: string): DayStats {
-  return { day, chargedCredits: 0, costThb: 0, paidCostThb: 0, paidCredits: 0, calls: 0, topupThb: 0, topupCredits: 0, byFeature: {} };
+  return {
+    day,
+    chargedCredits: 0,
+    costThb: 0,
+    paidCostThb: 0,
+    paidCredits: 0,
+    botCostThb: 0,
+    botCalls: 0,
+    calls: 0,
+    topupThb: 0,
+    topupCredits: 0,
+    byFeature: {},
+  };
 }
 
 // ---------------------------------------------------------------- memory (tests / local dev)
@@ -205,6 +223,10 @@ export function createMemoryCreditStore(): CreditStore {
       d.costThb += u.costThb;
       if (u.credits > 0) d.paidCostThb += u.costThb;
       if (u.credits > 0 && u.costThb > 0) d.paidCredits += u.credits;
+      if (u.actor === 'bot') {
+        d.botCostThb = (d.botCostThb ?? 0) + u.costThb;
+        d.botCalls = (d.botCalls ?? 0) + 1;
+      }
       d.calls += 1;
       const f = (d.byFeature[u.feature] ??= { calls: 0, credits: 0, costThb: 0 });
       f.calls += 1;
@@ -325,6 +347,8 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
           costThb: FieldValue.increment(u.costThb),
           paidCostThb: FieldValue.increment(u.credits > 0 ? u.costThb : 0),
           paidCredits: FieldValue.increment(u.credits > 0 && u.costThb > 0 ? u.credits : 0),
+          botCostThb: FieldValue.increment(u.actor === 'bot' ? u.costThb : 0),
+          botCalls: FieldValue.increment(u.actor === 'bot' ? 1 : 0),
           calls: FieldValue.increment(1),
           byFeature: {
             [u.feature]: {
