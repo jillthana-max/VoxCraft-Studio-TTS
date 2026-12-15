@@ -18,6 +18,7 @@ import {
 import {
   botSpeakBillableChars,
   handleMcpJsonRpc,
+  mcpHistoryScope,
   validateBotSpeakPayload,
   type BotSpeakInput,
 } from './src/server/botMcp.ts';
@@ -1470,6 +1471,8 @@ async function startServer() {
       return;
     }
 
+    const historyScope = mcpHistoryScope(identity);
+
     const result = await handleMcpJsonRpc(req.body, {
       generateSpeech: async (input) => {
         const paidCheck = botPaidLimiter.check(botKey);
@@ -1479,6 +1482,7 @@ async function startServer() {
         const ctx = await buildBotSpeakContext(identity, input);
         const generated = await botService.speak(input, 'mcp', ctx);
         return {
+          archiveId: generated.archiveId,
           audioBase64: generated.buffer.toString('base64'),
           mimeType: generated.mimeType,
           format: generated.format,
@@ -1514,6 +1518,32 @@ async function startServer() {
           if (rec ? rec.ownerUid === voiceUid && !rec.deletedAtMs : allowLegacy) out.push(v);
         }
         return out;
+      },
+      listRecentSpeech: async (limit) => {
+        const snapshot = await getBotArchiveSnapshot({
+          ownerUid: historyScope.ownerUid,
+          includeLegacy: historyScope.includeLegacy,
+        });
+        return snapshot.records.slice(0, limit).map((rec) => ({
+          archiveId: rec.id,
+          createdAt: new Date(rec.createdAtMs).toISOString(),
+          durationSec: Number(rec.durationSec.toFixed(2)),
+          format: rec.format,
+          voiceUsed: rec.voiceUsed,
+          textPreview: rec.textPreview.slice(0, 60),
+          sizeBytes: rec.fileSizeBytes,
+        }));
+      },
+      getSpeech: async (archiveId) => {
+        const audio = await getBotAudioBuffer(archiveId, historyScope);
+        if (!audio) return null;
+        return {
+          archiveId,
+          audioBase64: audio.buffer.toString('base64'),
+          mimeType: audio.mimeType,
+          format: audio.format,
+          fileSizeBytes: audio.buffer.length,
+        };
       },
     });
 

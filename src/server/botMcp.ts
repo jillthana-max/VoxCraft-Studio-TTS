@@ -6,6 +6,7 @@
 import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES } from '../shared/catalog.ts';
 import { billableTextChars, formatPauseTag, MAX_PAUSE_SEC } from '../shared/pauseTags.ts';
 import type { GeminiTtsModelId, UsageCostSummary } from '../shared/types.ts';
+import { isSafeBotRecordId } from './botArchiveUtils.ts';
 import { NATURALIZE_MAX_SEGMENTS, validateNaturalizeRequest } from './naturalVoice.ts';
 
 const VALID_MODELS = new Set<GeminiTtsModelId>([
@@ -214,7 +215,7 @@ export const MCP_TOOLS = [
   {
     name: 'generate_speech',
     description:
-      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Accepts plain text, text with natural vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and pause markers ([พัก X วิ], max 3s each, billed at 10 chars/sec), or the "segments" array returned by auto_direct_script directly. Returns MP3 or WAV audio (base64) with duration and estimated API cost.',
+      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Accepts plain text, text with natural vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and pause markers ([พัก X วิ], max 3s each, billed at 10 chars/sec), or the "segments" array returned by auto_direct_script directly. Returns MP3 or WAV audio (base64) plus a JSON summary containing archiveId, downloadPath, duration, and estimated API cost. If you did not receive the audio, call get_speech with that archiveId (or list_recent_speech to find it) instead of calling generate_speech again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -329,10 +330,72 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'list_recent_speech',
+    description:
+      'List your most recent generated speech recordings (newest first) with their archiveId, createdAt, durationSec, format, voiceUsed, textPreview (first 60 chars), and sizeBytes. Use this when audio from a previous generate_speech call was missed, then pass the archiveId to get_speech instead of generating again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Maximum number of recent recordings to return (1–20, default 10).',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_speech',
+    description:
+      'Fetch the stored audio of a previously generated recording by its archiveId (free, no Gemini call). Use this to recover audio returned by generate_speech or found via list_recent_speech instead of calling generate_speech again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        archiveId: {
+          type: 'string',
+          description: 'The archiveId returned by generate_speech or list_recent_speech.',
+        },
+      },
+      required: ['archiveId'],
+    },
+  },
 ] as const;
+
+/** Scope filter for MCP history/audio recovery: personal keys see only their owner; service keys see only their on-behalf-of end user. */
+export function mcpHistoryScope(identity: {
+  actor: 'bot' | 'personal_key' | 'service_key';
+  uid: string;
+  voiceUid?: string;
+}): { ownerUid: string; includeLegacy: false } {
+  if (identity.actor === 'service_key') {
+    return { ownerUid: identity.voiceUid || identity.uid, includeLegacy: false };
+  }
+  return { ownerUid: identity.uid, includeLegacy: false };
+}
+
+export interface RecentSpeechItem {
+  archiveId: string;
+  createdAt: string;
+  durationSec: number;
+  format: 'mp3' | 'wav';
+  voiceUsed: string;
+  textPreview: string;
+  sizeBytes: number;
+}
+
+export interface StoredSpeechAudio {
+  archiveId: string;
+  audioBase64: string;
+  mimeType: string;
+  format: 'mp3' | 'wav';
+  fileSizeBytes: number;
+}
 
 export interface McpToolHandlers {
   generateSpeech: (input: BotSpeakInput) => Promise<{
+    archiveId?: string;
     audioBase64: string;
     mimeType: string;
     format: 'mp3' | 'wav';
@@ -355,6 +418,8 @@ export interface McpToolHandlers {
   listCustomVoices: () => Promise<
     Array<{ voiceRef: string; name: string; kind: string; description: string }>
   >;
+  listRecentSpeech: (limit: number) => Promise<RecentSpeechItem[]>;
+  getSpeech: (archiveId: string) => Promise<StoredSpeechAudio | null>;
 }
 
 interface JsonRpcRequest {
@@ -543,7 +608,16 @@ async function processSingleRpc(
           };
         }
         const generated = await handlers.generateSpeech(validated.data);
+        const rawArchiveId = typeof generated.archiveId === 'string' ? generated.archiveId.trim() : '';
+        const archiveId = rawArchiveId && isSafeBotRecordId(rawArchiveId) ? rawArchiveId : '';
         const summary = {
+          ...(archiveId
+            ? {
+                archiveId,
+                downloadPath: `/api/bot/history/${archiveId}/audio?download=1`,
+                hint: 'If you did not receive the audio, call get_speech with this archiveId instead of generating again.',
+              }
+            : {}),
           format: generated.format,
           mimeType: generated.mimeType,
           durationSec: Number(generated.durationSec.toFixed(2)),
@@ -563,6 +637,90 @@ async function processSingleRpc(
                 type: 'audio',
                 data: generated.audioBase64,
                 mimeType: generated.mimeType,
+              },
+              {
+                type: 'text',
+                text: JSON.stringify(summary, null, 2),
+              },
+            ],
+            isError: false,
+          },
+        };
+      }
+
+      if (toolName === 'list_recent_speech') {
+        const rawLimit = args.limit === undefined || args.limit === null ? 10 : Number(args.limit);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 10;
+        const items = await handlers.listRecentSpeech(limit);
+        const recordings = items.slice(0, limit).map((item) => ({
+          archiveId: item.archiveId,
+          createdAt: item.createdAt,
+          durationSec: Number(item.durationSec.toFixed(2)),
+          format: item.format,
+          voiceUsed: item.voiceUsed,
+          textPreview: item.textPreview.slice(0, 60),
+          sizeBytes: item.sizeBytes,
+        }));
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ count: recordings.length, recordings }, null, 2),
+              },
+            ],
+            isError: false,
+          },
+        };
+      }
+
+      if (toolName === 'get_speech') {
+        const archiveId = typeof args.archiveId === 'string' ? args.archiveId.trim() : '';
+        if (!isSafeBotRecordId(archiveId)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: 'Validation error: Field "archiveId" is required and must be a valid recording ID.',
+                },
+              ],
+              isError: true,
+            },
+          };
+        }
+        const audio = await handlers.getSpeech(archiveId);
+        if (!audio) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: 'Audio not found or expired.' }],
+              isError: true,
+            },
+          };
+        }
+        const summary = {
+          archiveId: audio.archiveId,
+          downloadPath: `/api/bot/history/${audio.archiveId}/audio?download=1`,
+          format: audio.format,
+          mimeType: audio.mimeType,
+          fileSizeBytes: audio.fileSizeBytes,
+          reused: true,
+        };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'audio',
+                data: audio.audioBase64,
+                mimeType: audio.mimeType,
               },
               {
                 type: 'text',

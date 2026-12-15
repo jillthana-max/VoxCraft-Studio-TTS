@@ -31,9 +31,13 @@ tools ที่มี:
 
 | Tool | ทำอะไร |
 |---|---|
-| `generate_speech` | สร้างเสียงจากข้อความ (ตรวจเจ้าของเสียง + หักเครดิต/เพดาน; รองรับแท็กเสียงธรรมชาติ `<breath>` `<laugh>` `<sigh>` `<gasp>` และ `[พัก X วิ]` สูงสุด 3 วิ; รับ `text` หรือ `segments` ที่ได้จาก `auto_direct_script` ได้ตรงๆ รวมถึงกันพลาดกรณีส่ง JSON string มาใน `text`) |
+| `generate_speech` | สร้างเสียงจากข้อความ (ตรวจเจ้าของเสียง + หักเครดิต/เพดาน; รองรับแท็กเสียงธรรมชาติ `<breath>` `<laugh>` `<sigh>` `<gasp>` และ `[พัก X วิ]` สูงสุด 3 วิ; รับ `text` หรือ `segments` ที่ได้จาก `auto_direct_script` ได้ตรงๆ รวมถึงกันพลาดกรณีส่ง JSON string มาใน `text`) — คืนบล็อกเสียงพร้อมสรุป JSON ที่มี `archiveId` และ `downloadPath` (`/api/bot/history/<id>/audio?download=1`) สำหรับดึงซ้ำเมื่อจำเป็น |
 | `auto_direct_script` | เพิ่มเสียงธรรมชาติให้บทแบบเดียวกับปุ่ม "เพิ่มเสียงธรรมชาติ" บนเว็บ — ใส่แท็กเสียงและ `[พัก X วิ]` (≤ 1 วิ) ลงในข้อความหรือ `segments` เดิม **ไม่แบ่งท่อนเพิ่ม ไม่เปลี่ยนคำ** เพื่อให้โทนเสียงต่อเนื่อง คืน `{ text, segments, unchanged, usage, reused }` ส่งต่อไป `generate_speech` ได้ทันที |
 | `list_voices` | รายชื่อเสียงที่ใช้ได้ (prebuilt + เสียงของเจ้าของคีย์/ผู้ใช้ปลายทางเท่านั้น) |
+| `list_recent_speech` | ดูรายการเสียงที่บอทสร้างล่าสุดของผู้เรียก (ใหม่สุดก่อน, `limit` 1–20 ค่าเริ่มต้น 10) คืน `archiveId`, `createdAt`, `durationSec`, `format`, `voiceUsed`, `textPreview` (60 ตัวอักษรแรก), `sizeBytes` — เห็นเฉพาะของเจ้าของคีย์หรือผู้ใช้ปลายทางตาม `X-On-Behalf-Of` เท่านั้น |
+| `get_speech` | ดึงไฟล์เสียงเดิมตาม `archiveId` กลับมาเป็นบล็อกเสียง MCP (ฟรี ไม่เรียก Gemini ไม่เสียเครดิต) — ใช้ขอบเขตสิทธิ์เดียวกับ `GET /api/bot/history/:id/audio` หากไม่พบ/หมดอายุ/เป็นของคนอื่น คืน error "not found or expired" |
+
+**แนวทางที่แนะนำสำหรับบอท (ป้องกันสร้างเสียงซ้ำเสียเงินฟรี):** หากเรียก `generate_speech` แล้วไม่ได้รับไฟล์เสียง ให้เรียก `get_speech` ด้วย `archiveId` ที่ได้ (หรือเรียก `list_recent_speech` เพื่อหา `archiveId` แล้วตามด้วย `get_speech`) **ห้ามเรียก `generate_speech` ซ้ำ เว้นแต่ผู้ใช้ขอเทคใหม่**
 
 ## การคิดเครดิตและต้นทุน
 - ผ่าน `withCharge` ชุดเดียวกับหน้าเว็บ (`quoteDirect` 7 เครดิต / 100 ตัวอักษร สำหรับ `auto_direct_script`, และ `quoteSpeak` นับแท็กพัก 1 วิ = 10 ตัวอักษร สูงสุด 3 วิต่อแท็ก + ความยาว `style` สำหรับ `generate_speech`)

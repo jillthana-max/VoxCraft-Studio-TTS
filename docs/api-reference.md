@@ -118,7 +118,7 @@ JSON-RPC 2.0 แบบ Streamable HTTP (MCP protocol `2025-03-26`) · ต้อ�
 
 **`generate_speech`** — arguments เหมือน REST (`text` หรือ `segments` จำเป็นอย่างน้อยหนึ่งอย่าง; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `format`, `forceNew`)
 รองรับแท็กเสียงธรรมชาติ (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และแท็กพัก (`[พัก X วิ]` สูงสุด 3 วิ, คิด 1 วิ = 10 ตัวอักษร), รับ `segments` จาก `auto_direct_script` ได้โดยตรง (และกันพลาดกรณีแปะ JSON string ลงใน `text`)
-ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …) — กันซ้ำและเพดานเหมือน REST
+ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`archiveId`, `downloadPath`, `hint`, `durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …; หากเก็บคลังไม่สำเร็จจะไม่ใส่ `archiveId`/`downloadPath`) — กันซ้ำและเพดานเหมือน REST
 
 **`auto_direct_script`** — ใช้การกำกับแบบเดียวกับปุ่ม "เพิ่มเสียงธรรมชาติ" บนเว็บ: ใส่แท็กเสียง (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และ `[พัก X วิ]` (≤ 1 วิ) ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**
 arguments: `text` (สคริปต์เดียว) หรือ `segments` (array ของข้อความ ≤ 30 ท่อน), `language` (`th`), `forceNew` (`false`) — บทเดิมได้ผลเดิมจาก cache ไม่คิดเงิน; มีเพดานรายวันของตัวเอง
@@ -126,6 +126,15 @@ arguments: `text` (สคริปต์เดียว) หรือ `segments`
 
 **`list_voices`** — `gender` (`all` | `female` | `male`), `search`, `includeCustom` (`true`)
 ผลลัพธ์: ข้อความ JSON `{ count, voices: [{ voiceRef, name, kind, gender, pitch, trait, description }] }`
+
+**`list_recent_speech`** — `limit` (ไม่บังคับ, 1–20 ค่าเริ่มต้น `10`)
+คืนรายการเสียงที่ผู้เรียกสร้างไว้ล่าสุด เรียงใหม่สุดก่อน เห็นเฉพาะของเจ้าของคีย์ (หรือผู้ใช้ปลายทาง `X-On-Behalf-Of` สำหรับ Service Key)
+ผลลัพธ์: ข้อความ JSON `{ count, recordings: [{ archiveId, createdAt, durationSec, format, voiceUsed, textPreview, sizeBytes }] }` (`textPreview` ตัดไม่เกิน 60 ตัวอักษร)
+
+**`get_speech`** — `archiveId` (จำเป็น)
+ดึงไฟล์เสียงที่เก็บไว้กลับมาอีกครั้งเป็น `content[0]` (`{ "type": "audio", "data": "<base64>", "mimeType": ... }`) + `content[1]` สรุป JSON (`archiveId`, `downloadPath`, `format`, `mimeType`, `fileSizeBytes`, `reused: true`) — ฟรี ไม่เรียก Gemini ไม่เสียเครดิต; หากไม่พบ/หมดอายุ/ไม่ใช่ของตัวเองคืน `isError: true` พร้อมข้อความ `Audio not found or expired.`
+
+> **คำแนะนำสำหรับบอท:** หากไม่ได้รับไฟล์เสียงจาก `generate_speech` ให้เรียก `get_speech` ด้วย `archiveId` (หรือเรียก `list_recent_speech` แล้วตามด้วย `get_speech`) แทนการเรียก `generate_speech` ซ้ำ เว้นแต่ผู้ใช้ขอเทคใหม่
 
 ### ตัวอย่าง
 ```bash
