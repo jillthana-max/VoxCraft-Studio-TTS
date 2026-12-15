@@ -918,7 +918,7 @@ async function startServer() {
           error:
             access.code === 'OWNER_AUTH_REQUIRED'
               ? 'Bot API keys cannot access owner management or bot history endpoints. Sign in with the owner Google account.'
-              : 'API keys cannot access account or admin management endpoints. Sign in with Google.',
+              : 'API keys are only allowed on /mcp, POST /api/bot/speak, and /api/bot/history.',
         });
         return;
       }

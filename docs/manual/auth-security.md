@@ -24,12 +24,12 @@
 ## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
 1. **API Key (`src/server/apiKeyAuth.ts`):** ตรวจ header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer`
    - `BOT_API_KEY` เดิม (ช่วงเปลี่ยนผ่าน) → ทำงานในนาม owner — ห้ามเข้า `/auth/me`, `/bot/history*`, `/bot/usage*`, `/admin/*`, `/credits/*`, `/keys/*` (403 `OWNER_AUTH_REQUIRED`)
-   - **Personal API Key (`vxk_...`):** เก็บเฉพาะ SHA-256 hash ใน Firestore server-only (`apiKeys`, `apiKeyHashes`) → ทำงานในนามเจ้าของคีย์ (role ปัจจุบันจาก `resolveRole()`), ใช้ได้เฉพาะเสียง/ประวัติของเจ้าของ, หักเครดิตตาม role และวงเงินต่อวัน — ห้ามเข้า `/auth/me`, `/admin/*`, `/credits/*`, `/keys/*`, `/bot/usage/*` (403 `SESSION_AUTH_REQUIRED`)
-   - **Service Key (`vxs_...`):** ต้องส่ง `X-On-Behalf-Of: line:<userId>` (ไม่มี/ผิดรูป → 400 `ON_BEHALF_OF_REQUIRED`); เสียงและประวัติแยกตาม `obo_line_<userId>` ด้วยสิทธิ์เสียงระดับ `user` (ไม่เห็นเสียง legacy ของ owner)
+   - **Personal API Key (`vxk_...`):** เก็บเฉพาะ SHA-256 hash ใน Firestore server-only (`apiKeys`, `apiKeyHashes`) → ทำงานในนามเจ้าของคีย์ (role ปัจจุบันจาก `resolveRole()`), ใช้ได้เฉพาะเสียง/ประวัติของเจ้าของ, หักเครดิตตาม role และวงเงินต่อวัน — **อนุญาตเฉพาะ allow-list:** `/mcp`, `POST /api/bot/speak`, `GET /api/bot/history[/:id/audio]`, `DELETE /api/bot/history/:id` (route `/api/*` อื่นทั้งหมด รวม `/api/tts/*`, `/api/voices/*`, `/api/admin/*`, `/api/credits/*`, `/api/keys/*`, `/api/auth/me` คืน 403 `KEY_NOT_ALLOWED_HERE`)
+   - **Service Key (`vxs_...`):** ต้องส่ง `X-On-Behalf-Of: line:<userId>` (ไม่มี/ผิดรูป → 400 `ON_BEHALF_OF_REQUIRED`); เสียงและประวัติแยกตาม `obo_line_<userId>` ด้วยสิทธิ์เสียงระดับ `user` (ไม่เห็นเสียง legacy ของ owner) และใช้ allow-list เดียวกับ Personal Key
    - คีย์ผิดหรือถูกยกเลิก → 401 `INVALID_API_KEY`
 2. **คน:** Firebase ID token ที่ `email_verified = true` → `resolveRole()`; ไม่ได้ role → 403; ทั้ง `OWNER_EMAILS` และ `ALLOWED_EMAILS` ว่าง → ไม่มีใครเข้าได้ (มีคำเตือนตอน start)
 
-ผลลัพธ์: ไม่มี token/คีย์ผิด → 401 `AUTH_REQUIRED` / `INVALID_API_KEY`; ไม่มี `X-On-Behalf-Of` → 400 `ON_BEHALF_OF_REQUIRED`; ไม่มีสิทธิ์ → 403 `EMAIL_NOT_ALLOWED` / `OWNER_ONLY` / `SESSION_AUTH_REQUIRED`; เครดิตไม่พอ → 402 `INSUFFICIENT_CREDITS`; เกินวงเงินต่อวัน/เพดานต้นทุน → 429 `KEY_DAILY_CREDIT_LIMIT` / `SERVICE_KEY_DAILY_CAP_REACHED`
+ผลลัพธ์: ไม่มี token/คีย์ผิด → 401 `AUTH_REQUIRED` / `INVALID_API_KEY`; ไม่มี `X-On-Behalf-Of` → 400 `ON_BEHALF_OF_REQUIRED`; ไม่มีสิทธิ์ → 403 `EMAIL_NOT_ALLOWED` / `OWNER_ONLY` / `KEY_NOT_ALLOWED_HERE`; เครดิตไม่พอ → 402 `INSUFFICIENT_CREDITS`; เกินวงเงินต่อวัน/เพดานต้นทุน → 429 `KEY_DAILY_CREDIT_LIMIT` / `SERVICE_KEY_DAILY_CAP_REACHED`
 
 ## กฎ Firestore / Storage (`firestore.rules`, `storage.rules`)
 - ไม่มีอีเมลในกฎ — ตรวจ `request.auth.uid == userId` + claim `vcRole` + email verified

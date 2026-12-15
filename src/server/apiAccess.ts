@@ -10,10 +10,14 @@ export type ApiAccess = { ok: true } | { ok: false; status: 401 | 402 | 403; cod
 
 export function classifyApiPath(path: string, method: string) {
   const p = path.toLowerCase().replace(/\/+$/, '') || '/';
+  const m = method.toUpperCase();
   const botHistory = p === '/bot/history' || p.startsWith('/bot/history/');
+  const botHistoryItem = p.startsWith('/bot/history/');
   const botUsage = p === '/bot/usage' || p.startsWith('/bot/usage/');
   return {
     botHistory,
+    botHistoryAllowedForKey:
+      (m === 'GET' && botHistory) || (m === 'DELETE' && botHistoryItem),
     botUsage,
     ownerOnly: botHistory || botUsage,
     admin: p === '/admin' || p.startsWith('/admin/'),
@@ -21,8 +25,9 @@ export function classifyApiPath(path: string, method: string) {
     keys: p === '/keys' || p.startsWith('/keys/'),
     session: p === '/auth/me',
     botSpeak: p === '/bot/speak',
+    botSpeakAllowedForKey: m === 'POST' && p === '/bot/speak',
     paid:
-      method.toUpperCase() === 'POST' &&
+      m === 'POST' &&
       (p.startsWith('/tts/') || p === '/bot/speak' || p === '/voices/replicate' || p === '/voices/design'),
   };
 }
@@ -40,9 +45,9 @@ export function authorizeApiRequest(req: {
       : { ok: true };
   }
   if (req.actor === 'personal_key' || req.actor === 'service_key') {
-    return c.botUsage || c.session || c.admin || c.account || c.keys
-      ? { ok: false, status: 403, code: 'SESSION_AUTH_REQUIRED' }
-      : { ok: true };
+    return c.botSpeakAllowedForKey || c.botHistoryAllowedForKey
+      ? { ok: true }
+      : { ok: false, status: 403, code: 'KEY_NOT_ALLOWED_HERE' };
   }
   // Owner-management routes and the bot endpoint (it uses the owner's voices and caps)
   if ((c.ownerOnly || c.botSpeak || c.admin) && req.role !== 'owner') return { ok: false, status: 403, code: 'OWNER_ONLY' };

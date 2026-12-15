@@ -10,7 +10,7 @@
 2. **Service Key (`vxs_...`) — สำหรับ LINE AutoCut (owner สร้างในหน้า แอดมิน → Service Key)**
    - ต้องส่ง header **`X-On-Behalf-Of: line:<userId>`** ทุกคำขอ (ไม่มีหรือรูปแบบผิด → 400 `ON_BEHALF_OF_REQUIRED`)
    - นับเป็นการใช้งานของ owner ไม่หักเครดิต แต่มี **เพดานต้นทุนต่อวันต่อคีย์** (ค่าเริ่มต้น ฿500/วัน แก้ได้ในแอดมิน) ถึงเพดาน → 429 `SERVICE_KEY_DAILY_CAP_REACHED`, แจ้งเตือนที่ 80% (log + ป้ายเตือนในแอดมิน)
-   - เสียงที่โคลนผ่าน service key (`POST /api/voices/replicate`, ยังต้องมี `consentAudioBase64`) จะผูกกับผู้ใช้ปลายทางนั้น (`obo_line_<userId>`) และใช้ได้เฉพาะผู้ใช้ปลายทางนั้นเท่านั้น (เข้าถึงเสียงของคนอื่นหรือเสียง legacy ของเจ้าของไม่ได้)
+   - เสียงและประวัติของผู้ใช้ปลายทางแยกตาม `obo_line_<userId>` (สิทธิ์เสียงระดับ `user`, ไม่เห็นเสียงของคนอื่นหรือเสียง legacy ของเจ้าของ); ทั้ง Personal Key และ Service Key ใช้ได้เฉพาะ `/mcp`, `POST /api/bot/speak` และ `/api/bot/history` ของตัวเองเท่านั้น (เส้นทางเว็บแอปอื่นๆ เช่น `/api/tts/*`, `/api/voices/*` คืน 403 `KEY_NOT_ALLOWED_HERE`)
 3. **`BOT_API_KEY` เดิม (ช่วงเปลี่ยนผ่าน)**
    - ยังคงใช้งานได้ในนาม owner จนกว่าเจ้าของจะย้าย OpenBot ไปใช้ API Key ส่วนตัวแล้วลบออก (BL-032)
 

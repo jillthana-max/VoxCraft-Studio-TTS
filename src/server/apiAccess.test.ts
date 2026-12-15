@@ -67,16 +67,36 @@ test('bot key is refused on /keys, while signed-in users of any role may manage 
   }
 });
 
-test('personal_key and service_key may use /bot/speak, /bot/history, /voices, /tts, but not /admin, /credits, /keys, /auth/me, /bot/usage', () => {
+test('personal_key and service_key are allow-listed to POST /bot/speak and /bot/history only', () => {
   for (const actor of ['personal_key', 'service_key'] as const) {
-    for (const allowed of ['/bot/speak', '/bot/history', '/bot/history/abc/audio', '/tts/speak', '/voices', '/voices/replicate']) {
-      assert.deepEqual(authorizeApiRequest({ path: allowed, method: 'POST', actor, role: 'user' }), { ok: true }, `${actor} ${allowed}`);
-    }
-    for (const denied of ['/admin/service-keys', '/credits', '/keys', '/auth/me', '/bot/usage/reset']) {
+    assert.deepEqual(authorizeApiRequest({ path: '/bot/speak', method: 'POST', actor, role: 'user' }), { ok: true }, `${actor} POST /bot/speak`);
+    assert.deepEqual(authorizeApiRequest({ path: '/BOT/Speak', method: 'POST', actor, role: 'user' }), { ok: true }, `${actor} POST /BOT/Speak`);
+    assert.deepEqual(authorizeApiRequest({ path: '/bot/history', method: 'GET', actor, role: 'user' }), { ok: true }, `${actor} GET /bot/history`);
+    assert.deepEqual(authorizeApiRequest({ path: '/bot/history/abc/audio', method: 'GET', actor, role: 'user' }), { ok: true }, `${actor} GET audio`);
+    assert.deepEqual(authorizeApiRequest({ path: '/bot/history/abc', method: 'DELETE', actor, role: 'user' }), { ok: true }, `${actor} DELETE item`);
+
+    const deniedCases: Array<[string, string]> = [
+      ['DELETE', '/voices/voice_abc'],
+      ['GET', '/voices'],
+      ['GET', '/voices/preview'],
+      ['POST', '/voices/replicate'],
+      ['POST', '/voices/design'],
+      ['POST', '/tts/speak'],
+      ['POST', '/tts/naturalize'],
+      ['POST', '/tts/transcribe'],
+      ['DELETE', '/bot/history'],
+      ['GET', '/bot/speak'],
+      ['POST', '/bot/usage/reset'],
+      ['GET', '/admin/service-keys'],
+      ['GET', '/credits'],
+      ['GET', '/keys'],
+      ['GET', '/auth/me'],
+    ];
+    for (const [method, path] of deniedCases) {
       assert.deepEqual(
-        authorizeApiRequest({ path: denied, method: 'GET', actor, role: 'owner' }),
-        { ok: false, status: 403, code: 'SESSION_AUTH_REQUIRED' },
-        `${actor} ${denied}`,
+        authorizeApiRequest({ path, method, actor, role: 'owner' }),
+        { ok: false, status: 403, code: 'KEY_NOT_ALLOWED_HERE' },
+        `${actor} ${method} ${path}`,
       );
     }
   }

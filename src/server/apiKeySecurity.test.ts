@@ -322,6 +322,24 @@ test('personal key daily limit and service key daily cap are enforced through wi
   );
 });
 
+test('personal and service keys are restricted to allow-listed bot routes (web routes return 403 KEY_NOT_ALLOWED_HERE)', () => {
+  // Personal key → DELETE /api/voices/x → 403
+  assert.deepEqual(
+    authorizeApiRequest({ path: '/voices/voice_x', method: 'DELETE', actor: 'personal_key', role: 'owner' }),
+    { ok: false, status: 403, code: 'KEY_NOT_ALLOWED_HERE' },
+  );
+  // Service key → POST /api/tts/speak → 403
+  assert.deepEqual(
+    authorizeApiRequest({ path: '/tts/speak', method: 'POST', actor: 'service_key', role: 'owner' }),
+    { ok: false, status: 403, code: 'KEY_NOT_ALLOWED_HERE' },
+  );
+  // Personal key → POST /api/bot/speak → allowed
+  assert.deepEqual(
+    authorizeApiRequest({ path: '/bot/speak', method: 'POST', actor: 'personal_key', role: 'user' }),
+    { ok: true },
+  );
+});
+
 test('transitional BOT_API_KEY continues to authenticate and stays blocked from owner/account/keys routes', async () => {
   const apiKeys = createMemoryApiKeyStore();
   const res = await authenticateApiKeyRequest(
