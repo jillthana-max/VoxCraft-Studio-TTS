@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, Plus, Trash2, AlertTriangle } from 'lucide-react';
+import { Check, Copy, KeyRound, Pencil, Plus, Trash2, AlertTriangle, X } from 'lucide-react';
 import { authFetch } from '../utils/firebase';
 import { formatCredits } from '../utils/creditFormat';
+import { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag } from '../shared/pauseTags';
 import type { ClientRole } from '../shared/types';
 
 interface PersonalApiKey {
@@ -13,6 +14,28 @@ interface PersonalApiKey {
   revokedAtMs: number | null;
   dailyCreditLimit: number | null;
   dayCreditsUsed: number;
+  naturalVoiceTags?: NaturalVoiceTag[];
+}
+
+const VOCAL_TAG_OPTIONS: ReadonlyArray<{ id: NaturalVoiceTag; label: string }> = [
+  { id: 'breath', label: 'ลมหายใจ' },
+  { id: 'sigh', label: 'ถอนหายใจ' },
+  { id: 'laugh', label: 'หัวเราะ' },
+  { id: 'gasp', label: 'ตกใจ' },
+];
+
+function toggleVocalTag(list: NaturalVoiceTag[], tag: NaturalVoiceTag): NaturalVoiceTag[] {
+  const next = list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag];
+  return ALL_NATURAL_VOICE_TAGS.filter((t) => next.includes(t));
+}
+
+function formatVocalTagsSummary(tags?: NaturalVoiceTag[]): string {
+  const active = tags ?? [...ALL_NATURAL_VOICE_TAGS];
+  if (active.length === 0) return 'เฉพาะแท็กพัก (ไม่มีเสียงธรรมชาติ)';
+  if (active.length === ALL_NATURAL_VOICE_TAGS.length) return 'ทั้งหมด (ลมหายใจ, ถอนหายใจ, หัวเราะ, ตกใจ)';
+  return VOCAL_TAG_OPTIONS.filter((o) => active.includes(o.id))
+    .map((o) => o.label)
+    .join(', ');
 }
 
 const card = 'rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4';
@@ -32,8 +55,12 @@ export function ApiKeysView({ role }: { role: ClientRole | null }) {
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [dailyLimit, setDailyLimit] = useState('');
+  const [createTags, setCreateTags] = useState<NaturalVoiceTag[]>([...ALL_NATURAL_VOICE_TAGS]);
   const [busy, setBusy] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTags, setEditTags] = useState<NaturalVoiceTag[]>([...ALL_NATURAL_VOICE_TAGS]);
+  const [savingTagsId, setSavingTagsId] = useState<string | null>(null);
   const [newSecret, setNewSecret] = useState<{ secret: string; name: string } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -80,19 +107,51 @@ export function ApiKeysView({ role }: { role: ClientRole | null }) {
       const resp = await authFetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), dailyCreditLimit: limitVal }),
+        body: JSON.stringify({
+          name: name.trim(),
+          dailyCreditLimit: limitVal,
+          naturalVoiceTags: createTags,
+        }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       setNewSecret({ secret: data.secret, name: data.key?.name ?? name.trim() });
       setName('');
       setDailyLimit('');
+      setCreateTags([...ALL_NATURAL_VOICE_TAGS]);
       setMsg({ ok: true, text: 'สร้าง API Key สำเร็จแล้ว กรุณาคัดลอกเก็บไว้ตอนนี้' });
       await load();
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : 'สร้างคีย์ไม่สำเร็จ' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const startEditTags = (k: PersonalApiKey) => {
+    setEditingId(k.id);
+    setEditTags(k.naturalVoiceTags ? [...k.naturalVoiceTags] : [...ALL_NATURAL_VOICE_TAGS]);
+    setMsg(null);
+  };
+
+  const handleSaveTags = async (k: PersonalApiKey) => {
+    setSavingTagsId(k.id);
+    setMsg(null);
+    try {
+      const resp = await authFetch(`/api/keys/${encodeURIComponent(k.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ naturalVoiceTags: editTags }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      setEditingId(null);
+      setMsg({ ok: true, text: `บันทึกเสียงธรรมชาติของคีย์ "${k.name}" แล้ว` });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'บันทึกการตั้งค่าไม่สำเร็จ' });
+    } finally {
+      setSavingTagsId(null);
     }
   };
 
@@ -192,6 +251,25 @@ export function ApiKeysView({ role }: { role: ClientRole | null }) {
             <span>{busy ? 'กำลังสร้าง...' : 'สร้างคีย์'}</span>
           </button>
         </div>
+        <fieldset className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2.5">
+          <legend className="text-xs font-medium text-[var(--text-secondary)]">
+            เสียงธรรมชาติที่อนุญาต <span className="font-normal text-[var(--text-muted)]">(ค่าเริ่มต้นสำหรับคีย์นี้ — ไม่ติ๊กเลยจะใช้เฉพาะแท็กพัก)</span>
+          </legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+            {VOCAL_TAG_OPTIONS.map((opt) => (
+              <label key={opt.id} className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  checked={createTags.includes(opt.id)}
+                  onChange={() => setCreateTags((prev) => toggleVocalTag(prev, opt.id))}
+                />
+                <span>{opt.label}</span>
+                <code className="font-mono text-[10px] text-[var(--text-muted)]">({opt.id})</code>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         {msg && (
           <p role="status" className={`text-xs ${msg.ok ? 'text-[var(--accent)]' : 'text-[var(--status-danger)]'}`}>
             {msg.text}
@@ -214,47 +292,106 @@ export function ApiKeysView({ role }: { role: ClientRole | null }) {
           <div className="divide-y divide-[var(--border-hairline)]">
             {keys.map((k) => {
               const revoked = Boolean(k.revokedAtMs);
+              const isEditing = editingId === k.id;
               return (
-                <div key={k.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1">
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`text-sm font-semibold ${revoked ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}`}>
-                        {k.name}
-                      </span>
-                      <code className="rounded bg-[var(--bg-surface-alt)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-secondary)]">
-                        {k.prefix}…
-                      </code>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          revoked
-                            ? 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]'
-                            : 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                        }`}
-                      >
-                        {revoked ? 'ยกเลิกแล้ว' : 'ใช้งานอยู่'}
-                      </span>
+                <div key={k.id} className="space-y-2 py-3 first:pt-1 last:pb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`text-sm font-semibold ${revoked ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}`}>
+                          {k.name}
+                        </span>
+                        <code className="rounded bg-[var(--bg-surface-alt)] px-1.5 py-0.5 font-mono text-xs text-[var(--text-secondary)]">
+                          {k.prefix}…
+                        </code>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            revoked
+                              ? 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]'
+                              : 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                          }`}
+                        >
+                          {revoked ? 'ยกเลิกแล้ว' : 'ใช้งานอยู่'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                        <span>สร้างเมื่อ: {fmtDate(k.createdAtMs)}</span>
+                        <span>ใช้ล่าสุด: {fmtDate(k.lastUsedAtMs)}</span>
+                        <span>
+                          วงเงินต่อวัน:{' '}
+                          {k.dailyCreditLimit !== null
+                            ? `${formatCredits(k.dayCreditsUsed)} / ${formatCredits(k.dailyCreditLimit)} เครดิต`
+                            : 'ไม่จำกัด'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        เสียงธรรมชาติที่อนุญาต: <span className="text-[var(--text-primary)]">{formatVocalTagsSummary(k.naturalVoiceTags)}</span>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-[var(--text-muted)]">
-                      <span>สร้างเมื่อ: {fmtDate(k.createdAtMs)}</span>
-                      <span>ใช้ล่าสุด: {fmtDate(k.lastUsedAtMs)}</span>
-                      <span>
-                        วงเงินต่อวัน:{' '}
-                        {k.dailyCreditLimit !== null
-                          ? `${formatCredits(k.dayCreditsUsed)} / ${formatCredits(k.dailyCreditLimit)} เครดิต`
-                          : 'ไม่จำกัด'}
-                      </span>
-                    </div>
+                    {!revoked && (
+                      <div className="flex items-center gap-2">
+                        {!isEditing && (
+                          <button
+                            type="button"
+                            onClick={() => startEditTags(k)}
+                            className={btnGhost}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>แก้ไขเสียง</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={revokingId === k.id}
+                          onClick={() => void handleRevoke(k)}
+                          className={`${btnGhost} text-[var(--status-danger)] hover:border-[var(--status-danger)]`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{revokingId === k.id ? 'กำลังยกเลิก...' : 'ยกเลิกคีย์'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {!revoked && (
-                    <button
-                      type="button"
-                      disabled={revokingId === k.id}
-                      onClick={() => void handleRevoke(k)}
-                      className={`${btnGhost} text-[var(--status-danger)] hover:border-[var(--status-danger)]`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{revokingId === k.id ? 'กำลังยกเลิก...' : 'ยกเลิกคีย์'}</span>
-                    </button>
+                  {!revoked && isEditing && (
+                    <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-3 space-y-2.5">
+                      <div className="text-xs font-medium text-[var(--text-secondary)]">
+                        เสียงธรรมชาติที่อนุญาต (ค่าเริ่มต้นของคีย์นี้)
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                        {VOCAL_TAG_OPTIONS.map((opt) => (
+                          <label key={opt.id} className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 accent-[var(--accent)]"
+                              checked={editTags.includes(opt.id)}
+                              onChange={() => setEditTags((prev) => toggleVocalTag(prev, opt.id))}
+                            />
+                            <span>{opt.label}</span>
+                            <code className="font-mono text-[10px] text-[var(--text-muted)]">({opt.id})</code>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savingTagsId === k.id}
+                          onClick={() => void handleSaveTags(k)}
+                          className={btnPrimary}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{savingTagsId === k.id ? 'กำลังบันทึก...' : 'บันทึก'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingTagsId === k.id}
+                          onClick={() => setEditingId(null)}
+                          className={btnGhost}
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>ยกเลิก</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               );

@@ -17,6 +17,7 @@ import {
   NATURALIZE_MAX_SEGMENTS,
   validateNaturalizeRequest,
   validateNaturalVoiceTags,
+  type NaturalVoiceTagsSource,
 } from './naturalVoice.ts';
 
 const VALID_MODELS = new Set<GeminiTtsModelId>([
@@ -30,6 +31,7 @@ export interface NaturalVoiceStatus {
   applied: boolean;
   skippedReason?: 'disabled' | 'already_tagged' | 'unchanged' | 'failed';
   tags?: NaturalVoiceTag[];
+  tagsSource?: NaturalVoiceTagsSource;
 }
 
 export interface BotSpeakInput {
@@ -163,10 +165,22 @@ export function validateBotDirectPayload(
     return { ok: false, error: 'Total script length exceeds the 15,000 character limit.' };
   }
 
-  const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
-  if (!tagsCheck.ok) return tagsCheck;
+  let naturalVoiceTags: NaturalVoiceTag[] | undefined;
+  if (obj.naturalVoiceTags !== undefined) {
+    const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
+    if (!tagsCheck.ok) return tagsCheck;
+    naturalVoiceTags = tagsCheck.tags;
+  }
 
-  return { ok: true, data: { segments, language, forceNew, naturalVoiceTags: tagsCheck.tags } };
+  return {
+    ok: true,
+    data: {
+      segments,
+      language,
+      forceNew,
+      ...(naturalVoiceTags !== undefined ? { naturalVoiceTags } : {}),
+    },
+  };
 }
 
 export function validateBotSpeakPayload(
@@ -211,8 +225,12 @@ export function validateBotSpeakPayload(
 
   const ultraHuman = obj.ultraHuman === undefined ? true : Boolean(obj.ultraHuman);
   const naturalVoice = obj.naturalVoice === undefined ? true : Boolean(obj.naturalVoice);
-  const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
-  if (!tagsCheck.ok) return tagsCheck;
+  let naturalVoiceTags: NaturalVoiceTag[] | undefined;
+  if (obj.naturalVoiceTags !== undefined) {
+    const tagsCheck = validateNaturalVoiceTags(obj.naturalVoiceTags);
+    if (!tagsCheck.ok) return tagsCheck;
+    naturalVoiceTags = tagsCheck.tags;
+  }
 
   const rawFormat = typeof obj.format === 'string' ? obj.format.trim().toLowerCase() : 'mp3';
   if (rawFormat !== 'mp3' && rawFormat !== 'wav') {
@@ -236,7 +254,7 @@ export function validateBotSpeakPayload(
       model,
       ultraHuman,
       naturalVoice,
-      naturalVoiceTags: tagsCheck.tags,
+      ...(naturalVoiceTags !== undefined ? { naturalVoiceTags } : {}),
       format: rawFormat,
       responseType,
       forceNew: obj.forceNew === true,
@@ -311,7 +329,7 @@ export const MCP_TOOLS = [
             enum: [...ALL_NATURAL_VOICE_TAGS],
           },
           description:
-            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to all four).',
+            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to the API key setting, or all four).',
         },
         format: {
           type: 'string',
@@ -354,7 +372,7 @@ export const MCP_TOOLS = [
             enum: [...ALL_NATURAL_VOICE_TAGS],
           },
           description:
-            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to all four).',
+            'Use naturalVoiceTags to limit which vocal tags may be added, e.g. ["breath","sigh"] to avoid laughing, or [] for pauses only. If the user did not ask for specific sounds, omit it (defaults to the API key setting, or all four).',
         },
         forceNew: {
           type: 'boolean',

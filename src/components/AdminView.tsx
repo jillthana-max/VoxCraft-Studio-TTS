@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ttsCostPer100CharsThb, type CreditPack, type PricingTable } from '../shared/pricing';
+import { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag } from '../shared/pauseTags';
 import { authFetch } from '../utils/firebase';
 import { formatCredits } from '../utils/creditFormat';
 import type { LedgerRow, PaymentInfo } from '../utils/creditsApi';
@@ -22,6 +23,19 @@ interface AdminServiceKey {
   monthCalls: number;
   dayCostPct: number;
   alert80: boolean;
+  naturalVoiceTags?: NaturalVoiceTag[];
+}
+
+const SERVICE_KEY_VOCAL_TAGS: ReadonlyArray<{ id: NaturalVoiceTag; label: string }> = [
+  { id: 'breath', label: 'ลมหายใจ' },
+  { id: 'sigh', label: 'ถอนหายใจ' },
+  { id: 'laugh', label: 'หัวเราะ' },
+  { id: 'gasp', label: 'ตกใจ' },
+];
+
+function toggleServiceVocalTag(list: NaturalVoiceTag[], tag: NaturalVoiceTag): NaturalVoiceTag[] {
+  const next = list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag];
+  return ALL_NATURAL_VOICE_TAGS.filter((t) => next.includes(t));
 }
 
 interface AdminSlip {
@@ -607,7 +621,9 @@ function ServiceKeysTab() {
   const [keys, setKeys] = useState<AdminServiceKey[]>([]);
   const [name, setName] = useState('');
   const [cap, setCap] = useState('500');
+  const [createTags, setCreateTags] = useState<NaturalVoiceTag[]>([...ALL_NATURAL_VOICE_TAGS]);
   const [edits, setEdits] = useState<Record<string, string>>({});
+  const [tagEdits, setTagEdits] = useState<Record<string, NaturalVoiceTag[]>>({});
   const [newSecret, setNewSecret] = useState<{ secret: string; name: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -618,8 +634,13 @@ function ServiceKeysTab() {
       const r = await api<{ keys: AdminServiceKey[] }>('/service-keys');
       setKeys(r.keys);
       const nextEdits: Record<string, string> = {};
-      for (const k of r.keys) nextEdits[k.id] = String(k.dailyCostCapThb);
+      const nextTagEdits: Record<string, NaturalVoiceTag[]> = {};
+      for (const k of r.keys) {
+        nextEdits[k.id] = String(k.dailyCostCapThb);
+        nextTagEdits[k.id] = k.naturalVoiceTags ? [...k.naturalVoiceTags] : [...ALL_NATURAL_VOICE_TAGS];
+      }
       setEdits(nextEdits);
+      setTagEdits(nextTagEdits);
     } catch (err) {
       setMsg({ ok: false, text: String((err as Error).message) });
     }
@@ -640,11 +661,12 @@ function ServiceKeysTab() {
     try {
       const created = await api<{ key: AdminServiceKey; secret: string }>('/service-keys', {
         method: 'POST',
-        json: { name: name.trim(), dailyCostCapThb: Number(cap) },
+        json: { name: name.trim(), dailyCostCapThb: Number(cap), naturalVoiceTags: createTags },
       });
       setNewSecret({ secret: created.secret, name: created.key.name });
       setName('');
       setCap('500');
+      setCreateTags([...ALL_NATURAL_VOICE_TAGS]);
       setMsg({ ok: true, text: 'สร้าง Service Key แล้ว กรุณาคัดลอกเก็บไว้ตอนนี้' });
       await load();
     } catch (err) {
@@ -654,14 +676,17 @@ function ServiceKeysTab() {
     }
   };
 
-  const saveCap = async (id: string) => {
+  const saveKeySettings = async (id: string) => {
     setMsg(null);
     try {
       await api(`/service-keys/${encodeURIComponent(id)}`, {
         method: 'PATCH',
-        json: { dailyCostCapThb: Number(edits[id]) },
+        json: {
+          dailyCostCapThb: Number(edits[id]),
+          naturalVoiceTags: tagEdits[id] ?? [...ALL_NATURAL_VOICE_TAGS],
+        },
       });
-      setMsg({ ok: true, text: 'อัปเดตเพดานต้นทุนรายวันแล้ว' });
+      setMsg({ ok: true, text: 'อัปเดตการตั้งค่า Service Key แล้ว' });
       await load();
     } catch (err) {
       setMsg({ ok: false, text: String((err as Error).message) });
@@ -714,32 +739,53 @@ function ServiceKeysTab() {
         </div>
       )}
 
-      <form onSubmit={create} className={`${card} grid gap-3 sm:grid-cols-[1fr_180px_auto] sm:items-end`}>
-        <label className="space-y-1 text-xs text-[var(--text-secondary)]">
-          <span>ชื่อ Service Key</span>
-          <input
-            className={`${input} w-full`}
-            placeholder="เช่น LINE AutoCut Prod"
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label className="space-y-1 text-xs text-[var(--text-secondary)]">
-          <span>เพดานต้นทุน/วัน (บาท)</span>
-          <input
-            type="number"
-            min={1}
-            step={1}
-            className={`${input} w-full font-mono-num`}
-            value={cap}
-            onChange={(e) => setCap(e.target.value)}
-          />
-        </label>
-        <button type="submit" disabled={busy} className={btnPrimary}>
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>สร้าง Service Key</span>
-        </button>
+      <form onSubmit={create} className={`${card} space-y-3`}>
+        <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto] sm:items-end">
+          <label className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <span>ชื่อ Service Key</span>
+            <input
+              className={`${input} w-full`}
+              placeholder="เช่น LINE AutoCut Prod"
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label className="space-y-1 text-xs text-[var(--text-secondary)]">
+            <span>เพดานต้นทุน/วัน (บาท)</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              className={`${input} w-full font-mono-num`}
+              value={cap}
+              onChange={(e) => setCap(e.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={busy} className={btnPrimary}>
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>สร้าง Service Key</span>
+          </button>
+        </div>
+        <fieldset className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2.5">
+          <legend className="text-xs font-medium text-[var(--text-secondary)]">
+            เสียงธรรมชาติที่อนุญาต <span className="font-normal text-[var(--text-muted)]">(ค่าเริ่มต้นสำหรับคีย์นี้ — ไม่ติ๊กเลยจะใช้เฉพาะแท็กพัก)</span>
+          </legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+            {SERVICE_KEY_VOCAL_TAGS.map((opt) => (
+              <label key={opt.id} className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  checked={createTags.includes(opt.id)}
+                  onChange={() => setCreateTags((prev) => toggleServiceVocalTag(prev, opt.id))}
+                />
+                <span>{opt.label}</span>
+                <code className="font-mono text-[10px] text-[var(--text-muted)]">({opt.id})</code>
+              </label>
+            ))}
+          </div>
+        </fieldset>
       </form>
 
       <div className="flex items-center justify-between">
@@ -833,9 +879,47 @@ function ServiceKeysTab() {
                           onChange={(e) => setEdits((prev) => ({ ...prev, [k.id]: e.target.value }))}
                         />
                       </label>
-                      <button type="button" onClick={() => void saveCap(k.id)} className={btnPrimary}>
+                      <button type="button" onClick={() => void saveKeySettings(k.id)} className={btnPrimary}>
                         บันทึก
                       </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t border-[var(--border-hairline)] pt-2.5 text-xs">
+                  <div className="mb-1.5 text-[var(--text-muted)]">เสียงธรรมชาติที่อนุญาต</div>
+                  {revoked ? (
+                    <div className="text-[var(--text-secondary)]">
+                      {(() => {
+                        const active = k.naturalVoiceTags ?? [...ALL_NATURAL_VOICE_TAGS];
+                        if (active.length === 0) return 'เฉพาะแท็กพัก (ไม่มีเสียงธรรมชาติ)';
+                        return SERVICE_KEY_VOCAL_TAGS.filter((o) => active.includes(o.id))
+                          .map((o) => o.label)
+                          .join(', ');
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                      {SERVICE_KEY_VOCAL_TAGS.map((opt) => {
+                        const current = tagEdits[k.id] ?? k.naturalVoiceTags ?? [...ALL_NATURAL_VOICE_TAGS];
+                        return (
+                          <label key={opt.id} className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-primary)]">
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 accent-[var(--accent)]"
+                              checked={current.includes(opt.id)}
+                              onChange={() =>
+                                setTagEdits((prev) => ({
+                                  ...prev,
+                                  [k.id]: toggleServiceVocalTag(prev[k.id] ?? current, opt.id),
+                                }))
+                              }
+                            />
+                            <span>{opt.label}</span>
+                            <code className="font-mono text-[10px] text-[var(--text-muted)]">({opt.id})</code>
+                          </label>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
