@@ -12,6 +12,7 @@
 | **เกิดเหตุฉุกเฉิน** (key หลุด, เว็บล่ม, deploy พัง, rollback) | [runbook.md](runbook.md) |
 | เชื่อม bot (REST/MCP): request/response/error | [api-reference.md](api-reference.md) |
 | เก็บข้อมูลส่วนบุคคลอะไร ที่ไหน นานเท่าไร (PDPA) | [privacy-data.md](privacy-data.md) |
+| รายงานตรวจสอบความปลอดภัย (Security Audit) | [security/audit-2026-12-15.md](security/audit-2026-12-15.md) |
 | กติกาสำหรับ AI ผู้ช่วย (อ่านอัตโนมัติทุก session) | [../CLAUDE.md](../CLAUDE.md) |
 | วิธี deploy, ตั้งค่า Google Cloud, rollback | [deploy.md](deploy.md) |
 | เริ่มรันในเครื่อง | [../README.md](../README.md) |
