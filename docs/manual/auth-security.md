@@ -24,8 +24,8 @@
 ## ด่านตรวจ `/api` (ทุก route ยกเว้น `/api/health`)
 1. **API Key (`src/server/apiKeyAuth.ts`):** ตรวจ header `X-Bot-Api-Key` / `X-Api-Key` / `Authorization: Bearer`
    - `BOT_API_KEY` เดิม — เลิกใช้แล้ว (BL-032) ส่งมาจะได้ 401
-   - **Personal API Key (`vxk_...`):** เก็บเฉพาะ SHA-256 hash ใน Firestore server-only (`apiKeys`, `apiKeyHashes`) → ทำงานในนามเจ้าของคีย์ (role ปัจจุบันจาก `resolveRole()`), ใช้ได้เฉพาะเสียง/ประวัติของเจ้าของ, หักเครดิตตาม role และวงเงินต่อวัน — **อนุญาตเฉพาะ allow-list:** `/mcp`, `POST /api/bot/speak`, `GET /api/bot/history[/:id/audio]`, `DELETE /api/bot/history/:id` (route `/api/*` อื่นทั้งหมด รวม `/api/tts/*`, `/api/voices/*`, `/api/admin/*`, `/api/credits/*`, `/api/keys/*`, `/api/legal/*`, `/api/account`, `/api/auth/me` คืน 403 `KEY_NOT_ALLOWED_HERE`)
-   - **Service Key (`vxs_...`):** ต้องส่ง `X-On-Behalf-Of: line:<userId>` (ไม่มี/ผิดรูป → 400 `ON_BEHALF_OF_REQUIRED`); เสียงและประวัติแยกตาม `obo_line_<userId>` ด้วยสิทธิ์เสียงระดับ `user` (ไม่เห็นเสียง legacy ของ owner) และใช้ allow-list เดียวกับ Personal Key
+   - **Personal API Key (`vxk_...`):** เก็บเฉพาะ SHA-256 hash ใน Firestore server-only (`apiKeys`, `apiKeyHashes`) พร้อมค่าตั้งต้นของคีย์ (`dailyCreditLimit`, `naturalVoiceTags?: ("breath"|"sigh"|"laugh"|"gasp")[]` ค่าเริ่มต้นทั้ง 4 ชนิด, คีย์เก่าที่ไม่มีฟิลด์นี้ทำงานเหมือนทั้ง 4 ชนิด) → ทำงานในนามเจ้าของคีย์ (role ปัจจุบันจาก `resolveRole()`), ใช้ได้เฉพาะเสียง/ประวัติของเจ้าของ, หักเครดิตตาม role และวงเงินต่อวัน, และส่ง `identity.apiKey.naturalVoiceTags` ไปใช้เป็นค่าเริ่มต้นเมื่อคำขอไม่ระบุ `naturalVoiceTags` — **อนุญาตเฉพาะ allow-list:** `/mcp`, `POST /api/bot/speak`, `GET /api/bot/history[/:id/audio]`, `DELETE /api/bot/history/:id` (route `/api/*` อื่นทั้งหมด รวม `/api/tts/*`, `/api/voices/*`, `/api/admin/*`, `/api/credits/*`, `/api/keys/*`, `/api/legal/*`, `/api/account`, `/api/auth/me` คืน 403 `KEY_NOT_ALLOWED_HERE`)
+   - **Service Key (`vxs_...`):** ต้องส่ง `X-On-Behalf-Of: line:<userId>` (ไม่มี/ผิดรูป → 400 `ON_BEHALF_OF_REQUIRED`); เก็บ `dailyCostCapThb` และ `naturalVoiceTags` เช่นเดียวกัน; เสียงและประวัติแยกตาม `obo_line_<userId>` ด้วยสิทธิ์เสียงระดับ `user` (ไม่เห็นเสียง legacy ของ owner) และใช้ allow-list เดียวกับ Personal Key
    - คีย์ผิดหรือถูกยกเลิก → 401 `INVALID_API_KEY`
 2. **คน:** Firebase ID token ที่ `email_verified = true` → `resolveRole()`; ไม่ได้ role → 403; ทั้ง `OWNER_EMAILS` และ `ALLOWED_EMAILS` ว่าง → ไม่มีใครเข้าได้ (มีคำเตือนตอน start)
 3. **การยอมรับเงื่อนไขและนโยบาย (BL-040):** ผู้ใช้ที่เป็นคนต้องยอมรับเงื่อนไขการใช้งานและนโยบายความเป็นส่วนตัวเวอร์ชันปัจจุบัน (`src/shared/legal/versions.ts`) ก่อนใช้งาน route อื่นๆ (ยกเว้น `/api/health`, `/api/auth/me`, `/api/legal/*`, และ `DELETE /api/account`) มิฉะนั้นจะได้ 403 `LEGAL_ACCEPTANCE_REQUIRED`; การยอมรับเก็บฝั่งเซิร์ฟเวอร์ใน `legalAcceptances/{uid}` พร้อมเวอร์ชันและเวลา หากเวอร์ชันเปลี่ยน ระบบจะให้ยอมรับใหม่โดยอัตโนมัติ
@@ -42,12 +42,20 @@
 - Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `config`, `apiKeys`, `apiKeyHashes`, `legalAcceptances` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
 - deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
-## Rate limit (ต่อผู้ใช้/ต่อ bot, หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
+## Rate limit (หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
+
+### ด่านก่อนยืนยันตัวตน (Pre-auth ต่อ IP — `src/server/floodGuards.ts`)
+ครอบคลุม `/api/*` (ยกเว้น `/api/health`), `POST /mcp`, และ `DELETE /mcp` โดยใช้ `req.ip` (เปิด `trust proxy = 1` บน Cloud Run แล้ว):
+- **Pre-auth IP limiter:** ค่าเริ่มต้น **300 ครั้ง/นาที/IP** (`PREAUTH_LIMIT_PER_MIN`) — สูงพอสำหรับผู้ใช้หลายคนหลัง NAT เดียวกัน
+- **Failed-auth limiter:** ค่าเริ่มต้น **10 ครั้ง/นาที/IP** (`AUTH_FAIL_LIMIT_PER_MIN`) — เมื่อยืนยันตัวตนล้มเหลวครบเกณฑ์ คำขอถัดไปจาก IP นั้นจะโดน 429 `AUTH_RATE_LIMITED` + header `Retry-After` ทันที **ก่อน** เรียก Firestore หรือ Firebase Auth
+- **Negative API key cache (`src/server/apiKeyStore.ts`):** คีย์รูปแบบ `vxk_`/`vxs_` ที่ไม่พบหรือถูกยกเลิกจะถูกแคชผลลบไว้ชั่วคราว (10 วินาที, จำกัดขนาดสูงสุด 2,000 รายการ) เพื่อกัน Firestore read amplification
+
+### ด่านหลังยืนยันตัวตน (ต่อผู้ใช้/ต่อ bot)
 
 | กลุ่ม | ทั่วไป | endpoint ที่คิดเงิน |
 |---|---|---|
 | คน | 60 ครั้ง | 20 ครั้ง |
-| bot | 60 ครั้ง | 20 ครั้ง |
+| bot (`/api/*`, `POST /mcp`, `DELETE /mcp`) | 60 ครั้ง (MCP batch นับตามจำนวนรายการใน batch) | 20 ครั้ง |
 
 เกิน → 429 + header `Retry-After` · ตัวนับหายเมื่อ restart และไม่แชร์ข้ามเครื่องบน Cloud Run
 
@@ -55,7 +63,7 @@
 - promise ที่ไม่มีใครดัก → log แล้วทำงานต่อ; exception ที่หลุด → log แล้ว exit (Cloud Run เปิดใหม่)
 - error ใน route → 500 `Internal server error` ไม่เปิดเผยรายละเอียด; JSON ผิดรูป → 400; body ใหญ่เกิน → 413
 - header ความปลอดภัย (`src/server/httpHardening.ts`): HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, CSP แบบ **report-only** (ยังไม่บังคับ — backlog), ปิด `X-Powered-By`
-- ขนาด body: 1MB ทุก route ยกเว้น `/api/tts/transcribe` และ `/api/voices/replicate` = 35MB
+- ขนาด body (`src/server/httpHardening.ts`, `src/server/floodGuards.ts`): route ทั่วไปจำกัด **1MB**; route อัปโหลดขนาดใหญ่ (`/api/tts/transcribe` 35MB, `/api/voices/replicate` 35MB, `/api/credits/slips` 12MB) จะ **parse body หลังผ่านด่าน auth, rate limit และเงื่อนไขการใช้งานแล้วเท่านั้น** — ผู้ที่ยังไม่ยืนยันตัวตนไม่สามารถทำให้เซิร์ฟเวอร์อ่านหรือ buffer เกิน 1MB ได้
 - `trust proxy` เปิด → `req.ip` เป็น IP จริงของผู้ใช้บน Cloud Run (rate limit แยกคนได้ถูก)
 
 ## ความลับ

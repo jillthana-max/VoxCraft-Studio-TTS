@@ -30,7 +30,7 @@ import {
 } from './botGuard.ts';
 import type { BotSpeakInput, NaturalVoiceStatus } from './botMcp.ts';
 import { InsufficientCreditsError } from './creditStore.ts';
-import { NATURALIZE_MAX_SEGMENTS } from './naturalVoice.ts';
+import { NATURALIZE_MAX_SEGMENTS, resolveNaturalVoiceTags } from './naturalVoice.ts';
 
 export interface GeneratedSpeech {
   buffer: Buffer;
@@ -61,6 +61,8 @@ export interface BotRequestContext {
   scopeUid?: string;
   /** ID of the API key that initiated the request, if any. */
   apiKeyId?: string;
+  /** Per-API-key default allowed vocal tags (applied when the request omits naturalVoiceTags). */
+  defaultNaturalVoiceTags?: readonly NaturalVoiceTag[];
   /** Billing actor passed to synthesize/direct for single-path charging via withCharge. */
   payer?: BillingActor;
   /** Runs BEFORE cache lookup to ensure voice ownership cannot be bypassed via dedup cache. */
@@ -204,7 +206,9 @@ export function createBotService(deps: BotServiceDeps) {
       onCharged?: (rollback: () => Promise<void>) => void;
     },
   ): Promise<DirectServiceResult> {
-    const { forceNew, ...request } = input;
+    const { forceNew, ...rawRequest } = input;
+    const { tags: resolvedTags } = resolveNaturalVoiceTags(rawRequest.naturalVoiceTags, ctx?.defaultNaturalVoiceTags);
+    const request: Omit<DirectInput, 'forceNew'> = { ...rawRequest, naturalVoiceTags: resolvedTags };
     const hash = buildDirectFingerprint(request, ctx?.scopeUid);
 
     if (!forceNew) {
@@ -247,9 +251,10 @@ export function createBotService(deps: BotServiceDeps) {
       // Check voice access BEFORE cache lookup so custom voices cannot be accessed via dedup cache
       if (ctx?.checkVoice) await ctx.checkVoice();
 
-      const allowedTags: NaturalVoiceTag[] = input.naturalVoiceTags
-        ? ALL_NATURAL_VOICE_TAGS.filter((t) => input.naturalVoiceTags!.includes(t))
-        : [...ALL_NATURAL_VOICE_TAGS];
+      const { tags: allowedTags, source: tagsSource } = resolveNaturalVoiceTags(
+        input.naturalVoiceTags,
+        ctx?.defaultNaturalVoiceTags,
+      );
 
       let finalText = input.text;
       let naturalVoice: NaturalVoiceStatus;
@@ -257,13 +262,13 @@ export function createBotService(deps: BotServiceDeps) {
       const directorState: { rollback: (() => Promise<void>) | null } = { rollback: null };
 
       if (input.naturalVoice === false) {
-        if (input.naturalVoiceTags !== undefined) {
+        if (allowedTags.length < ALL_NATURAL_VOICE_TAGS.length) {
           finalText = stripDisallowedVocalTags(input.text, allowedTags);
         }
-        naturalVoice = { applied: false, skippedReason: 'disabled', tags: allowedTags };
+        naturalVoice = { applied: false, skippedReason: 'disabled', tags: allowedTags, tagsSource };
       } else if (hasNaturalVoiceTags(input.text)) {
         finalText = stripDisallowedVocalTags(input.text, allowedTags);
-        naturalVoice = { applied: false, skippedReason: 'already_tagged', tags: allowedTags };
+        naturalVoice = { applied: false, skippedReason: 'already_tagged', tags: allowedTags, tagsSource };
       } else {
         const origSegments =
           input.segments && input.segments.length > 0 && input.segments.length <= NATURALIZE_MAX_SEGMENTS
@@ -299,16 +304,16 @@ export function createBotService(deps: BotServiceDeps) {
             sanitizedText !== input.text
           ) {
             finalText = sanitizedText;
-            naturalVoice = { applied: true, tags: allowedTags };
+            naturalVoice = { applied: true, tags: allowedTags, tagsSource };
           } else {
-            naturalVoice = { applied: false, skippedReason: 'unchanged', tags: allowedTags };
+            naturalVoice = { applied: false, skippedReason: 'unchanged', tags: allowedTags, tagsSource };
           }
         } catch (err) {
           // Never swallow hard credit / cap / limit errors (SEC-002, SEC-010)
           if (isHardGuardError(err)) throw err;
           // Director failure must not fail speech synthesis (withCharge already refunded if charged)
           finalText = stripDisallowedVocalTags(input.text, allowedTags);
-          naturalVoice = { applied: false, skippedReason: 'failed', tags: allowedTags };
+          naturalVoice = { applied: false, skippedReason: 'failed', tags: allowedTags, tagsSource };
         }
       }
 

@@ -6,11 +6,14 @@ import path from 'node:path';
 import {
   botSpeakBillableChars,
   handleMcpJsonRpc,
+  MAX_MCP_BATCH_SIZE,
+  MAX_MCP_TOOL_CALLS_PER_POST,
   MCP_TOOLS,
   mcpHistoryScope,
   validateBotDirectPayload,
   validateBotSpeakPayload,
 } from './botMcp.ts';
+import { createSlidingWindowLimiter } from './authGuard.ts';
 import { DEFAULT_PRICING, quoteSpeak } from '../shared/pricing.ts';
 
 test('validateBotSpeakPayload enforces required text and normalizes defaults', () => {
@@ -213,10 +216,14 @@ test('validateBotSpeakPayload defaults naturalVoice to true, honors false, and p
   }
 });
 
-test('validateBotSpeakPayload and validateBotDirectPayload validate naturalVoiceTags (default all 4, empty ok, dupes ok, unknown rejected)', () => {
+test('validateBotSpeakPayload and validateBotDirectPayload keep omitted naturalVoiceTags undefined (empty ok, dupes ok, unknown rejected)', () => {
   const defSpeak = validateBotSpeakPayload({ text: 'สวัสดี' });
   assert.equal(defSpeak.ok, true);
-  if (defSpeak.ok) assert.deepEqual(defSpeak.data.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+  if (defSpeak.ok) assert.equal(defSpeak.data.naturalVoiceTags, undefined);
+
+  const defDirect = validateBotDirectPayload({ text: 'สวัสดี' });
+  assert.equal(defDirect.ok, true);
+  if (defDirect.ok) assert.equal(defDirect.data.naturalVoiceTags, undefined);
 
   const subsetSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['sigh', 'breath', 'breath'] });
   assert.equal(subsetSpeak.ok, true);
@@ -837,4 +844,153 @@ test('MCP list_recent_speech and get_speech enforce scope isolation between two 
   assert.equal(Buffer.from(aliceGetResult.content[0].data as string, 'base64').toString(), 'audio-user-a');
 
   await store.clearAllBotRecords();
+});
+
+test('SEC-006: handleMcpJsonRpc rejects batch larger than MAX_MCP_BATCH_SIZE (10) with -32600', async () => {
+  let listVoicesCalls = 0;
+  const handlers = {
+    generateSpeech: async () => {
+      throw new Error('unused');
+    },
+    autoDirectScript: async () => {
+      throw new Error('unused');
+    },
+    listCustomVoices: async () => {
+      listVoicesCalls += 1;
+      return [];
+    },
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
+  };
+
+  const batch11 = Array.from({ length: MAX_MCP_BATCH_SIZE + 1 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i + 1,
+    method: 'ping',
+  }));
+  const res = await handleMcpJsonRpc(batch11, handlers);
+  assert.equal(res.status, 400);
+  const body = res.body as { error: { code: number; message: string } };
+  assert.equal(body.error.code, -32600);
+  assert.equal(listVoicesCalls, 0);
+});
+
+test('SEC-006: handleMcpJsonRpc bounds total tools/call items per POST batch', async () => {
+  let listVoicesCalls = 0;
+  const handlers = {
+    generateSpeech: async () => {
+      throw new Error('unused');
+    },
+    autoDirectScript: async () => {
+      throw new Error('unused');
+    },
+    listCustomVoices: async () => {
+      listVoicesCalls += 1;
+      return [];
+    },
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
+  };
+
+  const tooManyTools = Array.from({ length: MAX_MCP_TOOL_CALLS_PER_POST + 1 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i + 1,
+    method: 'tools/call',
+    params: { name: 'list_voices', arguments: {} },
+  }));
+  const res = await handleMcpJsonRpc(tooManyTools, handlers);
+  assert.equal(res.status, 400);
+  const body = res.body as { error: { code: number; message: string } };
+  assert.equal(body.error.code, -32600);
+  assert.equal(listVoicesCalls, 0);
+});
+
+test('SEC-006: batch items consume general and paid limiter budget per item while single calls remain unaffected', async () => {
+  const generalLimiter = createSlidingWindowLimiter({ windowMs: 60_000, maxRequests: 8 });
+  const paidLimiter = createSlidingWindowLimiter({ windowMs: 60_000, maxRequests: 2 });
+  const usage = {
+    action: 'generate' as const,
+    timestamp: 1_000,
+    inputTokens: 1,
+    outputTokens: 1,
+    estimatedCostUsd: 0.001,
+    estimatedCostThb: 0.035,
+    model: 'gemini-3.8-flash-tts',
+  };
+  let paidCalls = 0;
+  const handlers = {
+    generateSpeech: async () => {
+      const paidCheck = paidLimiter.check('bot-1', 1_000);
+      if (!paidCheck.allowed) {
+        throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
+      }
+      paidCalls += 1;
+      return {
+        archiveId: `bot_test_${paidCalls}`,
+        audioBase64: Buffer.from('ok').toString('base64'),
+        mimeType: 'audio/mpeg',
+        format: 'mp3' as const,
+        durationSec: 1,
+        fileSizeBytes: 2,
+        modelUsed: 'gemini-3.8-flash-tts',
+        voiceUsed: 'Zephyr',
+        usage,
+        reused: false,
+      };
+    },
+    autoDirectScript: async () => {
+      throw new Error('unused');
+    },
+    listCustomVoices: async () => [],
+    listRecentSpeech: async () => [],
+    getSpeech: async () => null,
+  };
+
+  const opts = {
+    checkGeneralRateLimit: (cost: number) => generalLimiter.check('bot-1', 1_000, cost),
+  };
+
+  // Single call consumes 1 unit (7 remaining)
+  const single = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 1, method: 'ping' }, handlers, opts);
+  assert.equal(single.status, 200);
+
+  // Batch of 5 items consumes 5 units (2 remaining)
+  const batch5 = Array.from({ length: 5 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i + 10,
+    method: 'ping',
+  }));
+  const resBatch5 = await handleMcpJsonRpc(batch5, handlers, opts);
+  assert.equal(resBatch5.status, 200);
+  assert.equal((resBatch5.body as unknown[]).length, 5);
+
+  // Another batch of 3 items exceeds remaining budget of 2 -> 429 with retryAfterSec
+  const batch3 = Array.from({ length: 3 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i + 20,
+    method: 'ping',
+  }));
+  const resBlocked = await handleMcpJsonRpc(batch3, handlers, opts);
+  assert.equal(resBlocked.status, 429);
+  assert.ok(resBlocked.retryAfterSec && resBlocked.retryAfterSec > 0);
+  assert.equal((resBlocked.body as { error: { code: number } }).error.code, -32029);
+
+  // Paid limiter still counts each paid tool call inside a batch
+  const paidLimiter2 = createSlidingWindowLimiter({ windowMs: 60_000, maxRequests: 10 });
+  const batchPaid = Array.from({ length: 3 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i + 30,
+    method: 'tools/call',
+    params: { name: 'generate_speech', arguments: { text: `hello ${i}` } },
+  }));
+  const resPaid = await handleMcpJsonRpc(batchPaid, handlers, {
+    checkGeneralRateLimit: (cost) => paidLimiter2.check('bot-2', 1_000, cost),
+  });
+  assert.equal(resPaid.status, 200);
+  const items = resPaid.body as Array<{ result: { isError: boolean; content: Array<{ text?: string }> } }>;
+  assert.equal(items[0].result.isError, false);
+  assert.equal(items[1].result.isError, false);
+  assert.equal(items[2].result.isError, true);
+  assert.match(items[2].result.content[0].text ?? '', /rate limit/i);
+  assert.equal(paidCalls, 2);
 });

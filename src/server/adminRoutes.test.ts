@@ -154,3 +154,37 @@ test('service-keys routes create, list, update cap, and revoke service keys', as
     t.close();
   }
 });
+
+test('service-keys routes accept and update naturalVoiceTags and reject invalid tags', async () => {
+  const t = await startApp();
+  try {
+    const createRes = await post(`${t.base}/service-keys`, {
+      name: 'LINE AutoCut Quiet',
+      naturalVoiceTags: ['breath', 'sigh'],
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      secret: string;
+      key: { id: string; dailyCostCapThb: number; naturalVoiceTags: string[] };
+    };
+    assert.deepEqual(created.key.naturalVoiceTags, ['breath', 'sigh']);
+
+    const badCreate = await post(`${t.base}/service-keys`, {
+      name: 'Bad',
+      naturalVoiceTags: ['nope'],
+    });
+    assert.equal(badCreate.status, 400);
+
+    const patchRes = await fetch(`${t.base}/service-keys/${created.key.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ naturalVoiceTags: ['breath'] }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = (await patchRes.json()) as { key: { dailyCostCapThb: number; naturalVoiceTags: string[] } };
+    assert.deepEqual(patched.key.naturalVoiceTags, ['breath']);
+    assert.equal(patched.key.dailyCostCapThb, 500);
+  } finally {
+    t.close();
+  }
+});

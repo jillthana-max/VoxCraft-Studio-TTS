@@ -10,6 +10,11 @@ export function bodyLimitFor(path: string): '1mb' | '12mb' | '35mb' {
   return path === SLIP_UPLOAD_PATH ? '12mb' : '1mb';
 }
 
+/** True for routes whose JSON body parser (> 1 MB) must only run after authentication. */
+export function isLargeBodyPath(path: string): boolean {
+  return bodyLimitFor(path) !== '1mb';
+}
+
 // Report-only for now (backlog: enforce once no violations are reported), so the
 // Firebase sign-in popup and Google services cannot break.
 const CSP = [

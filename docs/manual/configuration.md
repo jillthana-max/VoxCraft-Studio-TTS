@@ -16,6 +16,8 @@
 | `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของการใช้งาน bot ของ owner/free role (ค่าเริ่มต้น 300 / 300) |
 | `BOT_LIMIT_DAILY_THB` / `BOT_LIMIT_MONTHLY_THB` | | `.env` | env ของ Cloud Run | เพดานค่าใช้จ่าย bot ต่อวัน/เดือนของ owner/free role (ค่าเริ่มต้น ฿100 / ฿1,500) |
 | `API_KEY_LIMIT_DAILY_SPEAK` | | `.env` | env ของ Cloud Run | เพดานจำนวนคำขอสร้างเสียง/กำกับสคริปต์ต่อวันต่อคีย์ (และต่อบัญชี) สำหรับ Personal API Key ที่จ่ายเครดิต (ค่าเริ่มต้น 500; รีเซ็ตเที่ยงคืนเวลาไทย) |
+| `PREAUTH_LIMIT_PER_MIN` | | `.env` | env ของ Cloud Run | เพดานคำขอ pre-auth ต่อ IP ต่อนาทีสำหรับ `/api/*` (ยกเว้น `/api/health`) และ `/mcp` (ค่าเริ่มต้น 300; สูงพอสำหรับผู้ใช้หลัง NAT เดียวกัน) |
+| `AUTH_FAIL_LIMIT_PER_MIN` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งที่ยืนยันตัวตนล้มเหลวต่อ IP ต่อนาที ก่อนติดคูลดาวน์ 429 + `Retry-After` (ค่าเริ่มต้น 10) |
 | `PORT` | | `.env` (ตอนนี้ 6060) | Cloud Run ตั้งให้ (8080) | พอร์ตเซิร์ฟเวอร์ |
 | `APP_URL` | | `.env` | GitHub variable `APP_URL` | URL ของแอป |
 | `FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` / `FIREBASE_STORAGE_BUCKET` | | ไม่ต้อง | ไม่ต้อง | override ค่าใน `firebase-applet-config.json` |

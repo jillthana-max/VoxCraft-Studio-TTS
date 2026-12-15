@@ -14,9 +14,36 @@ import {
 } from '../shared/pauseTags.ts';
 
 export { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag };
+export type NaturalVoiceTagsSource = 'argument' | 'key_default' | 'all';
 export const NATURALIZE_MAX_SEGMENTS = 30;
 
 const ALLOWED_TAG_SET = new Set<string>(ALL_NATURAL_VOICE_TAGS);
+
+/**
+ * Resolves effective allowed vocal tags at request time in one place:
+ * explicit argument > API key default > all four tags.
+ */
+export function resolveNaturalVoiceTags(
+  argumentTags: readonly NaturalVoiceTag[] | undefined,
+  keyDefaultTags: readonly NaturalVoiceTag[] | undefined,
+): { tags: NaturalVoiceTag[]; source: NaturalVoiceTagsSource } {
+  if (argumentTags !== undefined) {
+    return {
+      tags: ALL_NATURAL_VOICE_TAGS.filter((t) => argumentTags.includes(t)),
+      source: 'argument',
+    };
+  }
+  if (keyDefaultTags !== undefined) {
+    return {
+      tags: ALL_NATURAL_VOICE_TAGS.filter((t) => keyDefaultTags.includes(t)),
+      source: 'key_default',
+    };
+  }
+  return {
+    tags: [...ALL_NATURAL_VOICE_TAGS],
+    source: 'all',
+  };
+}
 
 /** Validates optional `naturalVoiceTags` array (omitted -> all 4, [] -> pauses only, duplicates deduped). */
 export function validateNaturalVoiceTags(
