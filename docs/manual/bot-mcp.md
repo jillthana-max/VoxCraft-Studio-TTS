@@ -11,8 +11,7 @@
    - ต้องส่ง header **`X-On-Behalf-Of: line:<userId>`** ทุกคำขอ (ไม่มีหรือรูปแบบผิด → 400 `ON_BEHALF_OF_REQUIRED`)
    - นับเป็นการใช้งานของ owner ไม่หักเครดิต แต่มี **เพดานต้นทุนต่อวันต่อคีย์** (ค่าเริ่มต้น ฿500/วัน แก้ได้ในแอดมิน) ถึงเพดาน → 429 `SERVICE_KEY_DAILY_CAP_REACHED`, แจ้งเตือนที่ 80% (log + ป้ายเตือนในแอดมิน)
    - เสียงและประวัติของผู้ใช้ปลายทางแยกตาม `obo_line_<userId>` (สิทธิ์เสียงระดับ `user`, ไม่เห็นเสียงของคนอื่นหรือเสียง legacy ของเจ้าของ); ทั้ง Personal Key และ Service Key ใช้ได้เฉพาะ `/mcp`, `POST /api/bot/speak` และ `/api/bot/history` ของตัวเองเท่านั้น (เส้นทางเว็บแอปอื่นๆ เช่น `/api/tts/*`, `/api/voices/*` คืน 403 `KEY_NOT_ALLOWED_HERE`)
-3. **`BOT_API_KEY` เดิม (ช่วงเปลี่ยนผ่าน)**
-   - ยังคงใช้งานได้ในนาม owner จนกว่าเจ้าของจะย้าย OpenBot ไปใช้ API Key ส่วนตัวแล้วลบออก (BL-032)
+3. **`BOT_API_KEY` เดิม — เลิกใช้แล้ว (BL-032, 2026-12-15)** ส่งมาจะได้ 401 `INVALID_API_KEY`; ใช้ API Key ส่วนตัวแทน
 
 ## วิธีตั้งค่า OpenBot (สำหรับผู้ใช้)
 1. เปิดแท็บ **API Key** ใน VoxCraft Studio → สร้างคีย์ใหม่แล้วคัดลอกเก็บไว้ (`vxk_...`)
@@ -22,12 +21,12 @@
 
 ## REST
 - `POST /api/bot/speak` — รับ JSON (ข้อความ, เสียง, ภาษา, อารมณ์ ฯลฯ) → คืนเสียงเป็น JSON (base64) หรือไฟล์ MP3/WAV ตรงๆ (`responseType: "audio"`) และบันทึกลงคลัง bot — รายละเอียด field: [../api-reference.md](../api-reference.md)
-- `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history/:id` — owner (Google Sign-In) เห็นของตัวเอง+legacy; API Key ส่วนตัว/Service Key เห็นและจัดการได้เฉพาะประวัติของตัวเอง (`BOT_API_KEY` เดิมยังถูกปฏิเสธ 403)
+- `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history/:id` — owner (Google Sign-In) เห็นของตัวเอง+legacy; API Key ส่วนตัว/Service Key เห็นและจัดการได้เฉพาะประวัติของตัวเอง
 - `DELETE /api/bot/history`, `POST /api/bot/usage/reset` — **เจ้าของเท่านั้น** (Google Sign-In)
 - `GET / POST / DELETE /api/keys` — จัดการ API Key ส่วนตัว (เฉพาะ Google Sign-In; API key ใช้ไม่ได้)
 
 ## MCP (`/mcp`, JSON-RPC แบบ Streamable HTTP)
-อยู่นอก `/api` จึงตรวจเฉพาะ API Key (Personal `vxk_`, Service `vxs_` + `X-On-Behalf-Of`, หรือ `BOT_API_KEY` เดิม) — ล็อกอิน Google ใช้กับ `/mcp` ไม่ได้
+อยู่นอก `/api` จึงตรวจเฉพาะ API Key (Personal `vxk_` หรือ Service `vxs_` + `X-On-Behalf-Of`) — ล็อกอิน Google ใช้กับ `/mcp` ไม่ได้
 tools ที่มี:
 
 | Tool | ทำอะไร |
@@ -38,7 +37,7 @@ tools ที่มี:
 
 ## การคิดเครดิตและต้นทุน
 - ผ่าน `withCharge` ชุดเดียวกับหน้าเว็บ (`quoteDirect` 7 เครดิต / 100 ตัวอักษร สำหรับ `auto_direct_script`, และ `quoteSpeak` นับแท็กพัก 1 วิ = 10 ตัวอักษร สูงสุด 3 วิต่อแท็ก + ความยาว `style` สำหรับ `generate_speech`)
-- `BOT_API_KEY` (เจ้าของ) ฟรี (0 เครดิต) และยังใช้เพดานรายวัน/รายเดือนของ bot ตามเดิม; ผู้ใช้แบบจ่ายเครดิต (API key ส่วนตัว) จะถูกหักเครดิตตรงตามเว็บ และคำขอที่ได้จาก cache (`reused: true`) ไม่เสียเครดิตซ้ำ
+- API Key ส่วนตัวของเจ้าของ (owner) ฟรี (0 เครดิต) และยังใช้เพดานรายวัน/รายเดือนของ bot ตามเดิม; ผู้ใช้แบบจ่ายเครดิต (API key ส่วนตัว) จะถูกหักเครดิตตรงตามเว็บ และคำขอที่ได้จาก cache (`reused: true`) ไม่เสียเครดิตซ้ำ
 
 ## กันสร้างซ้ำและเพดาน (`src/server/botService.ts`, `src/server/botGuard.ts`)
 ทุกคำขอจาก bot/คีย์ (REST และ MCP) ผ่านขั้นตอนเดียวกัน:
@@ -56,4 +55,3 @@ tools ที่มี:
 - สรุปค่าใช้จ่ายของ bot เก็บแยกใน `botArchive/summary`
 
 ## ข้อควรระวัง
-- ควรย้าย OpenBot มาใช้ API Key ส่วนตัวแทน `BOT_API_KEY` เพื่อให้ตั้งวงเงินรายวันและยกเลิกทีละเครื่องได้ (BL-032)

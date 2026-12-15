@@ -1,6 +1,6 @@
 /**
  * Unified API key authentication for `/api/*` and `/mcp`:
- * supports legacy `BOT_API_KEY` (transitional), Personal API Keys (`vxk_...`),
+ * supports Personal API Keys (`vxk_...`),
  * and LINE AutoCut Service Keys (`vxs_...` with mandatory `X-On-Behalf-Of: line:<userId>`).
  */
 import type { ApiActor } from './apiAccess.ts';
@@ -10,7 +10,7 @@ import {
   type ApiKeyKind,
   type ApiKeyStore,
 } from './apiKeyStore.ts';
-import { extractBotApiKey, verifyBotApiKey, type StudioRole } from './authGuard.ts';
+import { extractBotApiKey, type StudioRole } from './authGuard.ts';
 
 export interface ResolvedApiKeyIdentity {
   actor: Extract<ApiActor, 'bot' | 'personal_key' | 'service_key'>;
@@ -45,7 +45,6 @@ export async function authenticateApiKeyRequest(
   },
   deps: {
     apiKeys: ApiKeyStore;
-    legacyBotApiKey?: string;
     roleOfEmail: (email: string) => StudioRole | null;
     ip?: string;
   },
@@ -53,22 +52,7 @@ export async function authenticateApiKeyRequest(
   const providedKey = extractBotApiKey(headers);
   if (!providedKey) return { matched: false };
 
-  // 1. Transitional legacy BOT_API_KEY (kept until BL-032)
-  if (verifyBotApiKey(providedKey, deps.legacyBotApiKey)) {
-    return {
-      matched: true,
-      ok: true,
-      identity: {
-        actor: 'bot',
-        uid: 'bot',
-        email: 'bot@internal',
-        role: 'owner',
-        limiterKey: `bot:${deps.ip || 'default'}`,
-      },
-    };
-  }
-
-  // 2. Managed Personal (`vxk_`) or Service (`vxs_`) API key
+  // 1. Managed Personal (`vxk_`) or Service (`vxs_`) API key
   if (isManagedApiKeyFormat(providedKey)) {
     const rec = await deps.apiKeys.verifyKey(providedKey);
     if (!rec) {
@@ -145,7 +129,7 @@ export async function authenticateApiKeyRequest(
     };
   }
 
-  // 3. Explicit X-Api-Key / X-Bot-Api-Key header that matched neither legacy nor managed key → 401
+  // 2. Explicit X-Api-Key / X-Bot-Api-Key header that is not a managed key (incl. the retired BOT_API_KEY) → 401
   if (headers['x-bot-api-key'] || headers['x-api-key']) {
     return {
       matched: true,

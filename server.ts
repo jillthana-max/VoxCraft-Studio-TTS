@@ -14,7 +14,6 @@ import {
   parsePublicSignup,
   resolveRole,
   type StudioRole,
-  verifyBotApiKey,
 } from './src/server/authGuard.ts';
 import {
   botSpeakBillableChars,
@@ -596,7 +595,7 @@ async function startServer() {
     // The FIRST address in OWNER_EMAILS is the primary owner: the bot acts as this account,
     // and only this account claims legacy (unregistered) voices.
     const firstOwner = [...parseEmailList(process.env.OWNER_EMAILS)][0];
-    if (!firstOwner) throw new Error('OWNER_EMAILS is empty: no owner account for BOT_API_KEY.');
+    if (!firstOwner) throw new Error('OWNER_EMAILS is empty: no owner account for the bot.');
     botOwnerUidCache = (await getFirebaseAdminAuth().getUserByEmail(firstOwner)).uid; // throws → no fake uid
     return botOwnerUidCache;
   }
@@ -892,7 +891,7 @@ async function startServer() {
   }
 
   // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
-  // a verified Firebase ID token, a personal/service API key, OR the transitional BOT_API_KEY.
+  // a verified Firebase ID token, OR a personal/service API key.
   app.use('/api', async (req, res, next) => {
     if (req.path === '/health') {
       next();
@@ -903,10 +902,9 @@ async function startServer() {
     const route = classifyApiPath(req.path, req.method);
     const isPaidEndpoint = route.paid;
 
-    // Path A: API Key authentication (legacy BOT_API_KEY, personal vxk_ key, or service vxs_ key)
+    // Path A: API Key authentication (personal vxk_ key or service vxs_ key)
     const keyAuth = await authenticateApiKeyRequest(req.headers, {
       apiKeys: apiKeyStore,
-      legacyBotApiKey: process.env.BOT_API_KEY,
       roleOfEmail,
       ip: req.ip,
     });
@@ -1412,7 +1410,6 @@ async function startServer() {
   app.delete('/mcp', asyncRoute(async (req, res) => {
     const keyAuth = await authenticateApiKeyRequest(req.headers, {
       apiKeys: apiKeyStore,
-      legacyBotApiKey: process.env.BOT_API_KEY,
       roleOfEmail,
       ip: req.ip,
     });
@@ -1430,7 +1427,6 @@ async function startServer() {
   app.post('/mcp', asyncRoute(async (req, res) => {
     const keyAuth = await authenticateApiKeyRequest(req.headers, {
       apiKeys: apiKeyStore,
-      legacyBotApiKey: process.env.BOT_API_KEY,
       roleOfEmail,
       ip: req.ip,
     });
