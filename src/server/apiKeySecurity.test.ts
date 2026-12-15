@@ -381,3 +381,36 @@ test('retired BOT_API_KEY no longer authenticates (BL-032)', async () => {
     if (res.matched && !res.ok) assert.equal(res.status, 401);
   }
 });
+
+test('authenticateApiKeyRequest exposes per-key naturalVoiceTags on personal and service identities', async () => {
+  const apiKeys = createMemoryApiKeyStore();
+  const pKey = await apiKeys.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'OpenBot Quiet',
+    naturalVoiceTags: ['breath', 'sigh'],
+  });
+  const pRes = await authenticateApiKeyRequest(
+    { authorization: `Bearer ${pKey.secret}` },
+    { apiKeys, roleOfEmail },
+  );
+  assert.equal(pRes.matched && pRes.ok, true);
+  if (pRes.matched && pRes.ok) {
+    assert.deepEqual(pRes.identity.apiKey?.naturalVoiceTags, ['breath', 'sigh']);
+  }
+
+  const sKey = await apiKeys.createServiceKey({
+    ownerUid: 'uid-owner',
+    ownerEmail: 'owner@example.com',
+    name: 'LINE AutoCut Quiet',
+    naturalVoiceTags: ['breath'],
+  });
+  const sRes = await authenticateApiKeyRequest(
+    { 'x-api-key': sKey.secret, 'x-on-behalf-of': 'line:U999' },
+    { apiKeys, roleOfEmail },
+  );
+  assert.equal(sRes.matched && sRes.ok, true);
+  if (sRes.matched && sRes.ok) {
+    assert.deepEqual(sRes.identity.apiKey?.naturalVoiceTags, ['breath']);
+  }
+});

@@ -284,7 +284,7 @@ test('naturalVoice default (true) directs script, bills director + final speech 
   });
   assert.equal(calls.direct, 1);
   assert.equal(calls.synth, 1);
-  assert.deepEqual(first.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  assert.deepEqual(first.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'], tagsSource: 'all' });
   assert.equal(synthTexts[0], `<breath> ${plain100} [พัก 1 วิ]`);
   const expectedDirectCredits = quoteDirect(DEFAULT_PRICING, 100);
   const expectedSpeakCredits = quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', botSpeakBillableChars({ text: synthTexts[0], style: '' }));
@@ -298,7 +298,7 @@ test('naturalVoice default (true) directs script, bills director + final speech 
   assert.equal(calls.direct, 1);
   assert.equal(calls.synth, 1);
   assert.equal(second.reused, true);
-  assert.deepEqual(second.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  assert.deepEqual(second.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'], tagsSource: 'all' });
   assert.equal(await store.getBalance('u_pay'), 500 - expectedDirectCredits - expectedSpeakCredits);
 });
 
@@ -312,6 +312,7 @@ test('naturalVoice skips director when already tagged or disabled', async () => 
     applied: false,
     skippedReason: 'already_tagged',
     tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
   });
 
   const pauseTagged = await service.speak({ ...input, text: 'สวัสดีครับ [พัก 0.5 วิ]', naturalVoice: true }, 'mcp');
@@ -320,6 +321,7 @@ test('naturalVoice skips director when already tagged or disabled', async () => 
     applied: false,
     skippedReason: 'already_tagged',
     tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
   });
 
   const disabled = await service.speak({ ...input, text: 'ข้อความธรรมดา', naturalVoice: false }, 'mcp');
@@ -328,6 +330,7 @@ test('naturalVoice skips director when already tagged or disabled', async () => 
     applied: false,
     skippedReason: 'disabled',
     tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
   });
 });
 
@@ -381,6 +384,7 @@ test('naturalVoice falls back to original text and refunds director charge when 
     applied: false,
     skippedReason: 'failed',
     tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
   });
   // Only speak was charged; director charge was refunded
   const expectedSpeakCredits = quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', 100);
@@ -414,13 +418,14 @@ test('naturalVoice directs each segment separately when input came as segments, 
   );
   assert.deepEqual(seenDirectSegments[0], ['ท่อนหนึ่ง', 'ท่อนสอง']);
   assert.equal(synthTexts[0], '<breath> ท่อนหนึ่ง\n<breath> ท่อนสอง');
-  assert.deepEqual(segRes.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'] });
+  assert.deepEqual(segRes.naturalVoice, { applied: true, tags: ['breath', 'sigh', 'laugh', 'gasp'], tagsSource: 'all' });
 
   const unchangedRes = await service.speak({ ...input, text: 'ไม่เปลี่ยน', naturalVoice: true }, 'mcp');
   assert.deepEqual(unchangedRes.naturalVoice, {
     applied: false,
     skippedReason: 'unchanged',
     tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
   });
 });
 
@@ -458,6 +463,7 @@ test('naturalVoiceTags strips disallowed tags on pre-tagged scripts, keeps pause
     applied: false,
     skippedReason: 'already_tagged',
     tags: ['breath', 'sigh'],
+    tagsSource: 'argument',
   });
 
   // 2. Empty naturalVoiceTags on pre-tagged script -> all vocal tags stripped, pauses kept
@@ -495,4 +501,83 @@ test('naturalVoiceTags strips disallowed tags on pre-tagged scripts, keeps pause
   await service.speak({ ...input, text: 'บทเดียวกัน', naturalVoice: true, naturalVoiceTags: ['breath', 'sigh'] }, 'mcp');
   await service.speak({ ...input, text: 'บทเดียวกัน', naturalVoice: true, naturalVoiceTags: [] }, 'mcp');
   assert.equal(calls.direct, 2);
+});
+
+test('per-key defaultNaturalVoiceTags applies when argument omitted, is overridden by explicit argument, and falls back to all four for legacy keys', async () => {
+  const seenDirectorTags: Array<readonly string[] | undefined> = [];
+  const synthTexts: string[] = [];
+  const { deps, calls } = fakeDeps();
+  const rawSynth = deps.synthesize;
+  const service = createBotService({
+    ...deps,
+    direct: async (req) => {
+      calls.direct += 1;
+      seenDirectorTags.push(req.naturalVoiceTags);
+      // Simulate a misbehaving director that tries to insert <laugh> alongside <breath>
+      const out = req.segments.map((s) => `<breath> ${s} <laugh>`);
+      return { text: out.join('\n'), segments: out, unchanged: 0, usage };
+    },
+    synthesize: async (i) => {
+      synthTexts.push(i.text);
+      return rawSynth(i);
+    },
+  });
+
+  // 1. Key default ["breath", "sigh"] + omitted argument -> director receives ["breath", "sigh"], <laugh> stripped, tagsSource: 'key_default'
+  const keyDefRes = await service.speak(
+    { ...input, text: 'สวัสดีจากบอท', naturalVoice: true },
+    'mcp',
+    { scopeUid: 'u1', defaultNaturalVoiceTags: ['breath', 'sigh'] },
+  );
+  assert.deepEqual(seenDirectorTags[0], ['breath', 'sigh']);
+  assert.equal(synthTexts[0], '<breath> สวัสดีจากบอท');
+  assert.deepEqual(keyDefRes.naturalVoice, {
+    applied: true,
+    tags: ['breath', 'sigh'],
+    tagsSource: 'key_default',
+  });
+
+  // 2. Explicit argument overrides key default (e.g. asks for laugh even when key default is breath+sigh)
+  const overrideRes = await service.speak(
+    { ...input, text: 'สวัสดีจากบอท', naturalVoice: true, naturalVoiceTags: ['breath', 'laugh'] },
+    'mcp',
+    { scopeUid: 'u1', defaultNaturalVoiceTags: ['breath', 'sigh'] },
+  );
+  assert.deepEqual(seenDirectorTags[1], ['breath', 'laugh']);
+  assert.equal(synthTexts[1], '<breath> สวัสดีจากบอท <laugh>');
+  assert.deepEqual(overrideRes.naturalVoice, {
+    applied: true,
+    tags: ['breath', 'laugh'],
+    tagsSource: 'argument',
+  });
+
+  // 3. Legacy key (defaultNaturalVoiceTags undefined) + omitted argument -> all four, tagsSource: 'all'
+  const legacyRes = await service.speak(
+    { ...input, text: 'สวัสดีจากคีย์เก่า', naturalVoice: true },
+    'mcp',
+    { scopeUid: 'u1' },
+  );
+  assert.deepEqual(seenDirectorTags[2], ['breath', 'sigh', 'laugh', 'gasp']);
+  assert.equal(synthTexts[2], '<breath> สวัสดีจากคีย์เก่า <laugh>');
+  assert.deepEqual(legacyRes.naturalVoice, {
+    applied: true,
+    tags: ['breath', 'sigh', 'laugh', 'gasp'],
+    tagsSource: 'all',
+  });
+
+  // 4. auto_direct_script (service.direct) also applies key default when omitted, and caches separately by tag set
+  await service.direct(
+    { segments: ['สคริปต์ตัวอย่าง'], language: 'th', forceNew: false },
+    'mcp',
+    { scopeUid: 'u1', defaultNaturalVoiceTags: ['breath', 'sigh'] },
+  );
+  assert.deepEqual(seenDirectorTags[3], ['breath', 'sigh']);
+
+  await service.direct(
+    { segments: ['สคริปต์ตัวอย่าง'], language: 'th', forceNew: false },
+    'mcp',
+    { scopeUid: 'u1', defaultNaturalVoiceTags: ['breath'] },
+  );
+  assert.deepEqual(seenDirectorTags[4], ['breath']);
+  assert.equal(calls.direct, 5);
 });

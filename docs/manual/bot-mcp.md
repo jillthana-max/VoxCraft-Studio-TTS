@@ -5,11 +5,11 @@
 ## วิธีเชื่อมต่อและยืนยันตัวตน (3 แบบ)
 
 1. **API Key ส่วนตัว (`vxk_...`) — สำหรับผู้ใช้ทุกคน (OpenBot / สคริปต์ส่วนตัว)**
-   - สร้างและยกเลิกได้ในแท็บ **API Key** ในเว็บแอป (สร้างได้หลายคีย์, แสดงคีย์เต็มครั้งเดียว, เซิร์ฟเวอร์เก็บเฉพาะ SHA-256 hash, ตั้งวงเงินเครดิตต่อวันต่อคีย์ได้)
+   - สร้าง แก้ไขเสียงธรรมชาติที่อนุญาต (`naturalVoiceTags`) และยกเลิกได้ในแท็บ **API Key** ในเว็บแอป (สร้างได้หลายคีย์, แสดงคีย์เต็มครั้งเดียว, เซิร์ฟเวอร์เก็บเฉพาะ SHA-256 hash, ตั้งวงเงินเครดิตต่อวันต่อคีย์ และตั้งค่าเริ่มต้นของแท็กเสียงธรรมชาติ `breath`/`sigh`/`laugh`/`gasp` ต่อคีย์ได้ เช่น ให้คีย์ OpenBot ใช้เฉพาะลมหายใจ+ถอนหายใจโดยไม่หัวเราะ)
    - ทำงานในนามเจ้าของคีย์: หักเครดิตจากกระเป๋าเจ้าของแบบหักก่อนเรียก/คืนเมื่อพัง (owner/trusted ใช้ฟรี), ใช้ได้เฉพาะเสียงของเจ้าของ, เห็นและลบได้เฉพาะประวัติบอทของเจ้าของ
 2. **Service Key (`vxs_...`) — สำหรับ LINE AutoCut (owner สร้างในหน้า แอดมิน → Service Key)**
    - ต้องส่ง header **`X-On-Behalf-Of: line:<userId>`** ทุกคำขอ (ไม่มีหรือรูปแบบผิด → 400 `ON_BEHALF_OF_REQUIRED`)
-   - นับเป็นการใช้งานของ owner ไม่หักเครดิต แต่มี **เพดานต้นทุนต่อวันต่อคีย์** (ค่าเริ่มต้น ฿500/วัน แก้ได้ในแอดมิน) ถึงเพดาน → 429 `SERVICE_KEY_DAILY_CAP_REACHED`, แจ้งเตือนที่ 80% (log + ป้ายเตือนในแอดมิน)
+   - นับเป็นการใช้งานของ owner ไม่หักเครดิต แต่มี **เพดานต้นทุนต่อวันต่อคีย์** (ค่าเริ่มต้น ฿500/วัน แก้ได้ในแอดมิน) และตั้งค่าเริ่มต้น `naturalVoiceTags` ต่อคีย์ได้เหมือนคีย์ส่วนตัว ถึงเพดาน → 429 `SERVICE_KEY_DAILY_CAP_REACHED`, แจ้งเตือนที่ 80% (log + ป้ายเตือนในแอดมิน)
    - เสียงและประวัติของผู้ใช้ปลายทางแยกตาม `obo_line_<userId>` (สิทธิ์เสียงระดับ `user`, ไม่เห็นเสียงของคนอื่นหรือเสียง legacy ของเจ้าของ); ทั้ง Personal Key และ Service Key ใช้ได้เฉพาะ `/mcp`, `POST /api/bot/speak` และ `/api/bot/history` ของตัวเองเท่านั้น (เส้นทางเว็บแอปอื่นๆ เช่น `/api/tts/*`, `/api/voices/*` คืน 403 `KEY_NOT_ALLOWED_HERE`)
 3. **`BOT_API_KEY` เดิม — เลิกใช้แล้ว (BL-032, 2026-12-15)** ส่งมาจะได้ 401 `INVALID_API_KEY`; ใช้ API Key ส่วนตัวแทน
 
@@ -23,7 +23,7 @@
 - `POST /api/bot/speak` — รับ JSON (ข้อความ, เสียง, ภาษา, อารมณ์ ฯลฯ) → คืนเสียงเป็น JSON (base64) หรือไฟล์ MP3/WAV ตรงๆ (`responseType: "audio"`) และบันทึกลงคลัง bot — รายละเอียด field: [../api-reference.md](../api-reference.md)
 - `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history/:id` — owner (Google Sign-In) เห็นของตัวเอง+legacy; API Key ส่วนตัว/Service Key เห็นและจัดการได้เฉพาะประวัติของตัวเอง
 - `DELETE /api/bot/history`, `POST /api/bot/usage/reset` — **เจ้าของเท่านั้น** (Google Sign-In)
-- `GET / POST / DELETE /api/keys` — จัดการ API Key ส่วนตัว (เฉพาะ Google Sign-In; API key ใช้ไม่ได้)
+- `GET / POST / PATCH / DELETE /api/keys` — จัดการ API Key ส่วนตัว (เฉพาะ Google Sign-In; API key ใช้ไม่ได้; `PATCH /api/keys/:id` แก้ไข `naturalVoiceTags` ของคีย์ตัวเองเท่านั้นและไม่คืน secret)
 
 ## MCP (`/mcp`, JSON-RPC แบบ Streamable HTTP)
 อยู่นอก `/api` จึงตรวจเฉพาะ API Key (Personal `vxk_` หรือ Service `vxs_` + `X-On-Behalf-Of`) — ล็อกอิน Google ใช้กับ `/mcp` ไม่ได้
@@ -31,8 +31,8 @@ tools ที่มี:
 
 | Tool | ทำอะไร |
 |---|---|
-| `generate_speech` | สร้างเสียงจากข้อความ (ตรวจเจ้าของเสียง + หักเครดิต/เพดาน; **เปิด `naturalVoice: true` เป็นค่าเริ่มต้น** — ใส่แท็กเสียง `<breath>` `<laugh>` `<sigh>` `<gasp>` และ `[พัก X วิ]` ≤ 1 วิให้อัตโนมัติโดยไม่เปลี่ยนคำ ข้ามเองหากมีแท็กอยู่แล้ว ส่ง `naturalVoice: false` เมื่ออยากอ่านแบบดิบ; กำหนด `naturalVoiceTags` เพื่อจำกัดชนิดแท็กเสียงที่อนุญาตได้ เช่น `["breath","sigh"]` เพื่อไม่ให้หัวเราะ หรือ `[]` เพื่อใช้เฉพาะแท็กพัก; รองรับ `text` หรือ `segments` โดยตรง) — คืนบล็อกเสียงพร้อมสรุป JSON ที่มี `archiveId`, `downloadPath` (`/api/bot/history/<id>/audio?download=1`) และ `naturalVoice: { applied, skippedReason?, tags }` |
-| `auto_direct_script` | ดูตัวอย่างหรือเตรียมสคริปต์เสียงธรรมชาติก่อนพูด (ใส่แท็กเสียงและ `[พัก X วิ]` ≤ 1 วิ ลงในข้อความหรือ `segments` เดิม **ไม่แบ่งท่อนเพิ่ม ไม่เปลี่ยนคำ**, รองรับ `naturalVoiceTags`) — เนื่องจาก `generate_speech` เปิด `naturalVoice` อัตโนมัติอยู่แล้ว จึงเรียกใช้เฉพาะเมื่อต้องการให้ผู้ใช้ดูหรือแก้ไขสคริปต์ก่อนสร้างเสียง |
+| `generate_speech` | สร้างเสียงจากข้อความ (ตรวจเจ้าของเสียง + หักเครดิต/เพดาน; **เปิด `naturalVoice: true` เป็นค่าเริ่มต้น** — ใส่แท็กเสียง `<breath>` `<laugh>` `<sigh>` `<gasp>` และ `[พัก X วิ]` ≤ 1 วิให้อัตโนมัติโดยไม่เปลี่ยนคำ ข้ามเองหากมีแท็กอยู่แล้ว ส่ง `naturalVoice: false` เมื่ออยากอ่านแบบดิบ; กำหนด `naturalVoiceTags` เพื่อจำกัดชนิดแท็กเสียงที่อนุญาตได้ เช่น `["breath","sigh"]` เพื่อไม่ให้หัวเราะ หรือ `[]` เพื่อใช้เฉพาะแท็กพัก หากไม่ส่งจะใช้ค่าเริ่มต้นของ API Key และหากคีย์เก่าไม่มีค่าตั้งไว้จะใช้ทั้ง 4 ชนิด; รองรับ `text` หรือ `segments` โดยตรง) — คืนบล็อกเสียงพร้อมสรุป JSON ที่มี `archiveId`, `downloadPath` (`/api/bot/history/<id>/audio?download=1`) และ `naturalVoice: { applied, skippedReason?, tags, tagsSource }` (`tagsSource`: `'argument' \| 'key_default' \| 'all'`) |
+| `auto_direct_script` | ดูตัวอย่างหรือเตรียมสคริปต์เสียงธรรมชาติก่อนพูด (ใส่แท็กเสียงและ `[พัก X วิ]` ≤ 1 วิ ลงในข้อความหรือ `segments` เดิม **ไม่แบ่งท่อนเพิ่ม ไม่เปลี่ยนคำ**, รองรับ `naturalVoiceTags` ตามลำดับ `argument > ค่าเริ่มต้นของคีย์ > ทั้ง 4 ชนิด`) — เนื่องจาก `generate_speech` เปิด `naturalVoice` อัตโนมัติอยู่แล้ว จึงเรียกใช้เฉพาะเมื่อต้องการให้ผู้ใช้ดูหรือแก้ไขสคริปต์ก่อนสร้างเสียง |
 | `list_voices` | รายชื่อเสียงที่ใช้ได้ (prebuilt + เสียงของเจ้าของคีย์/ผู้ใช้ปลายทางเท่านั้น) |
 | `list_recent_speech` | ดูรายการเสียงที่บอทสร้างล่าสุดของผู้เรียก (ใหม่สุดก่อน, `limit` 1–20 ค่าเริ่มต้น 10) คืน `archiveId`, `createdAt`, `durationSec`, `format`, `voiceUsed`, `textPreview` (60 ตัวอักษรแรก), `sizeBytes` — เห็นเฉพาะของเจ้าของคีย์หรือผู้ใช้ปลายทางตาม `X-On-Behalf-Of` เท่านั้น |
 | `get_speech` | ดึงไฟล์เสียงเดิมตาม `archiveId` กลับมาเป็นบล็อกเสียง MCP (ฟรี ไม่เรียก Gemini ไม่เสียเครดิต) — ใช้ขอบเขตสิทธิ์เดียวกับ `GET /api/bot/history/:id/audio` หากไม่พบ/หมดอายุ/เป็นของคนอื่น คืน error "not found or expired" |

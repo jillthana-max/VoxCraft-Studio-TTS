@@ -26,16 +26,40 @@ export function createApiKeyRouter(deps: { keys: ApiKeyStore; getMcpUrl?: (req: 
 
   router.post('/', asyncRoute(async (req, res) => {
     const u = me(res);
-    const { name, dailyCreditLimit } = req.body ?? {};
+    const { name, dailyCreditLimit, naturalVoiceTags } = req.body ?? {};
     try {
       const created = await deps.keys.createPersonalKey({
         ownerUid: u.uid,
         ownerEmail: u.email,
         name,
         dailyCreditLimit,
+        naturalVoiceTags,
       });
       res.setHeader('Cache-Control', 'no-store');
       res.status(201).json(created);
+    } catch (err) {
+      if (err instanceof KeyInputError) {
+        res.status(400).json({ code: 'BAD_INPUT', error: err.message });
+        return;
+      }
+      throw err;
+    }
+  }));
+
+  router.patch('/:id', asyncRoute(async (req, res) => {
+    const u = me(res);
+    try {
+      const updated = await deps.keys.updatePersonalKeyTags(
+        req.params.id,
+        { uid: u.uid, isOwner: false },
+        req.body?.naturalVoiceTags,
+      );
+      if (!updated) {
+        res.status(404).json({ code: 'NOT_FOUND', error: 'API key not found.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ key: updated });
     } catch (err) {
       if (err instanceof KeyInputError) {
         res.status(400).json({ code: 'BAD_INPUT', error: err.message });

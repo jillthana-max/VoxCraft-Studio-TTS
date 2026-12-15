@@ -195,12 +195,13 @@ export function createAdminRouter(deps: AdminDeps) {
       return;
     }
     const authUser = res.locals.authUser as { uid: string; email?: string };
-    const { name, dailyCostCapThb } = req.body ?? {};
+    const { name, dailyCostCapThb, naturalVoiceTags } = req.body ?? {};
     const created = await deps.apiKeys.createServiceKey({
       ownerUid: authUser.uid,
       ownerEmail: authUser.email || '',
       name,
       dailyCostCapThb,
+      naturalVoiceTags,
     });
     res.status(201).json(created);
   }));
@@ -209,7 +210,10 @@ export function createAdminRouter(deps: AdminDeps) {
       res.status(503).json({ error: 'API key store is not configured.' });
       return;
     }
-    const key = await deps.apiKeys.updateServiceKeyCap(req.params.id, req.body?.dailyCostCapThb);
+    const key = await deps.apiKeys.updateServiceKey(req.params.id, {
+      dailyCostCapThb: req.body?.dailyCostCapThb,
+      naturalVoiceTags: req.body?.naturalVoiceTags,
+    });
     res.json({ key });
   }));
   router.delete('/service-keys/:id', route(async (req, res) => {

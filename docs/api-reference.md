@@ -33,7 +33,7 @@
 | `model` | string | `"gemini-3.8-flash-tts"` | `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-flash-preview-tts`, `gemini-2.5-pro-preview-tts` |
 | `ultraHuman` | boolean | `true` | ใส่จังหวะหายใจ/ความเป็นธรรมชาติ |
 | `naturalVoice` | boolean | `true` | กำกับเสียงธรรมชาติอัตโนมัติก่อนสร้างเสียง (`<breath>`/`<laugh>`/`<sigh>`/`<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ไม่เปลี่ยนคำ) — ข้ามอัตโนมัติถ้ามีแท็กอยู่แล้ว; ส่ง `false` เมื่อต้องการอ่านแบบดิบ |
-| `naturalVoiceTags` | `("breath" \| "sigh" \| "laugh" \| "gasp")[]` | ทั้ง 4 ชนิด | จำกัดชนิดแท็กเสียงที่อนุญาต เช่น `["breath","sigh"]` (ห้ามหัวเราะ) หรือ `[]` (ใช้เฉพาะแท็กพัก ไม่มีแท็กเสียง); ตัดแท็กที่ไม่อนุญาตออกทั้งผลจากโมเดลและสคริปต์ที่ติดแท็กมาแล้ว (ค่าไม่รู้จัก → 400) |
+| `naturalVoiceTags` | `("breath" \| "sigh" \| "laugh" \| "gasp")[]` | ค่าเริ่มต้นของ API Key (หรือทั้ง 4 ชนิด) | จำกัดชนิดแท็กเสียงที่อนุญาต เช่น `["breath","sigh"]` (ห้ามหัวเราะ) หรือ `[]` (ใช้เฉพาะแท็กพัก ไม่มีแท็กเสียง); ลำดับความสำคัญ: ค่าที่ส่งมาในคำขอ > ค่าเริ่มต้นของ API Key > ทั้ง 4 ชนิด; ตัดแท็กที่ไม่อนุญาตออกทั้งผลจากโมเดลและสคริปต์ที่ติดแท็กมาแล้ว (ค่าไม่รู้จัก → 400) |
 | `format` | `"mp3"` \| `"wav"` | `"mp3"` | ค่าอื่น → 400 |
 | `responseType` | `"json"` \| `"audio"` | `"json"` | `audio` = ได้ไฟล์เสียงตรงๆ |
 | `forceNew` | boolean | `false` | ขอ "เทคใหม่" แม้เคยสร้างคำขอเดียวกันไว้แล้ว (คิดเงินปกติ) |
@@ -68,7 +68,7 @@ curl -X POST "$APP_URL/api/bot/speak" \
 {
   "archiveId": "a1b2c3…",
   "reused": false,
-  "naturalVoice": { "applied": true, "tags": ["breath", "sigh", "laugh", "gasp"] },
+  "naturalVoice": { "applied": true, "tags": ["breath", "sigh", "laugh", "gasp"], "tagsSource": "key_default" },
   "audioBase64": "SUQzBAAAAA…",
   "mimeType": "audio/mpeg",
   "format": "mp3",
@@ -121,9 +121,9 @@ JSON-RPC 2.0 แบบ Streamable HTTP (MCP protocol `2025-03-26`) · ต้อ�
 
 **`generate_speech`** — arguments เหมือน REST (`text` หรือ `segments` จำเป็นอย่างน้อยหนึ่งอย่าง; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `naturalVoice`, `naturalVoiceTags`, `format`, `forceNew`)
 เปิด `naturalVoice: true` เป็นค่าเริ่มต้น (กำกับเสียงธรรมชาติอัตโนมัติก่อนสังเคราะห์ ไม่เปลี่ยนคำ ข้ามเองถ้ามีแท็กอยู่แล้ว; ตั้ง `naturalVoice: false` เฉพาะเมื่อผู้ใช้ขอให้อ่านแบบดิบ; ใช้ `naturalVoiceTags` จำกัดชนิดแท็กเสียง เช่น `["breath","sigh"]` หรือ `[]` สำหรับแท็กพักอย่างเดียว; ไม่ต้องเรียก `auto_direct_script` ก่อนเว้นแต่อยากให้ผู้ใช้ดูข้อความที่กำกับแล้ว) รองรับแท็กเสียงธรรมชาติ (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และแท็กพัก (`[พัก X วิ]` สูงสุด 3 วิ, คิด 1 วิ = 10 ตัวอักษร), รับ `segments` ได้โดยตรง (กำกับแยกทีละท่อน)
-ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`archiveId`, `downloadPath`, `hint`, `naturalVoice: { applied, skippedReason?, tags }`, `durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …; หากเก็บคลังไม่สำเร็จจะไม่ใส่ `archiveId`/`downloadPath`) — กันซ้ำและเพดานเหมือน REST
+ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`archiveId`, `downloadPath`, `hint`, `naturalVoice: { applied, skippedReason?, tags, tagsSource }`, `durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …; หากเก็บคลังไม่สำเร็จจะไม่ใส่ `archiveId`/`downloadPath`) — กันซ้ำและเพดานเหมือน REST
 
-**`auto_direct_script`** — ดูตัวอย่างหรือเตรียมสคริปต์เสียงธรรมชาติก่อนพูด (ใส่แท็กเสียง `<breath>`, `<laugh>`, `<sigh>`, `<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**, รองรับ `naturalVoiceTags`) — เนื่องจาก `generate_speech` เปิด `naturalVoice` อัตโนมัติอยู่แล้ว ใช้เมื่อต้องการให้ผู้ใช้ดู/แก้ไขสคริปต์ก่อนสร้างเสียงเท่านั้น
+**`auto_direct_script`** — ดูตัวอย่างหรือเตรียมสคริปต์เสียงธรรมชาติก่อนพูด (ใส่แท็กเสียง `<breath>`, `<laugh>`, `<sigh>`, `<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**, รองรับ `naturalVoiceTags` โดยใช้ค่าเริ่มต้นของ API Key หากไม่ส่งมา) — เนื่องจาก `generate_speech` เปิด `naturalVoice` อัตโนมัติอยู่แล้ว ใช้เมื่อต้องการให้ผู้ใช้ดู/แก้ไขสคริปต์ก่อนสร้างเสียงเท่านั้น
 arguments: `text` (สคริปต์เดียว) หรือ `segments` (array ของข้อความ ≤ 30 ท่อน), `language` (`th`), `forceNew` (`false`) — บทเดิมได้ผลเดิมจาก cache ไม่คิดเงิน; มีเพดานรายวันของตัวเอง
 ผลลัพธ์: ข้อความ JSON `{ text, segments, unchanged, usage, reused }` (ส่ง `text` หรือ `segments` ต่อไป `generate_speech` ได้ทันที)
 
@@ -150,3 +150,16 @@ curl -X POST "$APP_URL/mcp" -H "Content-Type: application/json" -H "X-Bot-Api-Ke
 - key ผิด → HTTP 401 + `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,…}}`
 - request ผิดรูป → `-32600`; tool ไม่รู้จัก → `-32602`
 - tool ทำงานล้มเหลว / argument ผิด / เกินเพดาน → HTTP 200 แต่ `result.isError: true` พร้อมข้อความใน `content`
+
+## REST: จัดการ API Key ส่วนตัว (เฉพาะ Google Sign-In)
+
+เส้นทาง `/api/keys` ใช้ได้เฉพาะผู้ใช้ที่ล็อกอินด้วย Firebase ID token (API key เรียกไม่ได้ → 403 `KEY_NOT_ALLOWED_HERE`) และทุกคำขอส่ง header `Cache-Control: no-store`
+
+| Method & Path | Body (JSON) | Response | หมายเหตุ |
+|---|---|---|---|
+| `GET /api/keys` | — | `{ keys: PublicApiKey[], mcpUrl }` | รายการคีย์ของตัวเอง (ไม่คืน `secret`/`keyHash`); แต่ละรายการมี `naturalVoiceTags` |
+| `POST /api/keys` | `{ name, dailyCreditLimit?, naturalVoiceTags? }` | `201 { key: PublicApiKey, secret }` | แสดง `secret` ครั้งเดียว; `naturalVoiceTags` ค่าเริ่มต้นทั้ง 4 ชนิด, แท็กไม่รู้จัก → `400` |
+| `PATCH /api/keys/:id` | `{ naturalVoiceTags }` | `200 { key: PublicApiKey }` | แก้ไขแท็กเสียงธรรมชาติเริ่มต้นของคีย์ตัวเองเท่านั้น (คีย์คนอื่น → `404`, คีย์ที่ยกเลิกแล้ว/แท็กผิด/ไม่ส่งฟิลด์ → `400`, **ไม่คืน `secret`**) |
+| `DELETE /api/keys/:id` | — | `200 { revoked: true, id }` | ยกเลิกคีย์ของตัวเอง (คีย์คนอื่น → `404`) |
+
+สำหรับ **Service Key (เฉพาะ Owner):** `POST /api/admin/service-keys` และ `PATCH /api/admin/service-keys/:id` รองรับฟิลด์ `naturalVoiceTags` แบบเดียวกัน (ร่วมกับ `dailyCostCapThb`)
