@@ -4,7 +4,9 @@
  * Note: All relative imports keep explicit `.ts` extensions for Node.js v22 production runtime.
  */
 import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES } from '../shared/catalog.ts';
+import { billableTextChars, formatPauseTag, MAX_PAUSE_SEC } from '../shared/pauseTags.ts';
 import type { GeminiTtsModelId, UsageCostSummary } from '../shared/types.ts';
+import { NATURALIZE_MAX_SEGMENTS, validateNaturalizeRequest } from './naturalVoice.ts';
 
 const VALID_MODELS = new Set<GeminiTtsModelId>([
   'gemini-3.8-flash-tts',
@@ -28,6 +30,118 @@ export interface BotSpeakInput {
   forceNew: boolean;
 }
 
+export interface BotDirectInput {
+  segments: string[];
+  language: string;
+  forceNew: boolean;
+}
+
+const TRAILING_PAUSE_RE = /(?:\[\s*(?:พัก|pause)\s*\d+(?:\.\d+)?\s*(?:วิ(?:นาที)?|s(?:ec(?:ond)?s?)?)?\s*\])$/i;
+
+function extractSegmentsToText(rawSegments: unknown): string {
+  if (!Array.isArray(rawSegments)) return '';
+  const parts: string[] = [];
+  for (const item of rawSegments) {
+    if (typeof item === 'string') {
+      const t = item.trim();
+      if (t) parts.push(t);
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      const t = typeof rec.text === 'string' ? rec.text.trim() : '';
+      if (!t) continue;
+      const pauseMs = Number(rec.pauseAfterMs);
+      if (Number.isFinite(pauseMs) && pauseMs >= 100 && !TRAILING_PAUSE_RE.test(t)) {
+        const sec = Math.min(MAX_PAUSE_SEC, Math.round((pauseMs / 1000) * 10) / 10);
+        if (sec > 0) {
+          parts.push(`${t} ${formatPauseTag(sec)}`);
+          continue;
+        }
+      }
+      parts.push(t);
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
+ * Extracts speakable text from `segments` (string[] or legacy segment objects) or `text`.
+ * Defensively unwraps JSON strings pasted from `auto_direct_script` output while leaving
+ * scripts that start with a pause tag (e.g. `[พัก 0.5 วิ] ...`) untouched.
+ */
+function extractSpeakText(rawText: unknown, rawSegments: unknown): string {
+  if (Array.isArray(rawSegments) && rawSegments.length > 0) {
+    const fromSegments = extractSegmentsToText(rawSegments);
+    if (fromSegments) return fromSegments;
+  }
+  if (typeof rawText === 'string') {
+    const trimmed = rawText.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          const fromArr = extractSegmentsToText(parsed);
+          if (fromArr) return fromArr;
+        } else if (parsed && typeof parsed === 'object') {
+          const rec = parsed as Record<string, unknown>;
+          if (typeof rec.text === 'string' && rec.text.trim()) {
+            return rec.text.trim();
+          }
+          if (Array.isArray(rec.segments)) {
+            const fromObjSegs = extractSegmentsToText(rec.segments);
+            if (fromObjSegs) return fromObjSegs;
+          }
+        }
+      } catch {
+        // Not valid JSON (e.g. a script starting with "[พัก 0.5 วิ] ...") — treat as plain text.
+      }
+    }
+    return trimmed;
+  }
+  return '';
+}
+
+/** Characters billed for a bot speak request: pauses at 10 chars/sec (max 3s/tag) + style length (matches web app). */
+export function botSpeakBillableChars(input: Pick<BotSpeakInput, 'text' | 'style'>): number {
+  return billableTextChars(input.text) + input.style.length;
+}
+
+export function validateBotDirectPayload(
+  raw: unknown,
+): { ok: true; data: BotDirectInput } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Request body must be a JSON object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const language =
+    typeof obj.language === 'string' && obj.language.trim()
+      ? obj.language.trim().slice(0, 16)
+      : 'th';
+  const forceNew = obj.forceNew === true;
+
+  let segments: string[];
+  if (obj.segments !== undefined) {
+    const validated = validateNaturalizeRequest({ segments: obj.segments, language });
+    if (!validated.ok) return validated;
+    segments = validated.data.segments;
+  } else {
+    const text = typeof obj.text === 'string' ? obj.text.trim() : '';
+    if (!text) {
+      return { ok: false, error: 'Either "text" or "segments" argument is required.' };
+    }
+    segments = [text];
+  }
+
+  const totalChars = segments.reduce((acc, s) => acc + s.length, 0);
+  if (totalChars > 15000) {
+    return { ok: false, error: 'Total script length exceeds the 15,000 character limit.' };
+  }
+
+  return { ok: true, data: { segments, language, forceNew } };
+}
+
 export function validateBotSpeakPayload(
   raw: unknown,
 ): { ok: true; data: BotSpeakInput } | { ok: false; error: string } {
@@ -35,9 +149,9 @@ export function validateBotSpeakPayload(
     return { ok: false, error: 'Request body must be a JSON object.' };
   }
   const obj = raw as Record<string, unknown>;
-  const text = typeof obj.text === 'string' ? obj.text.trim() : '';
+  const text = extractSpeakText(obj.text, obj.segments);
   if (!text) {
-    return { ok: false, error: 'Field "text" is required and cannot be empty.' };
+    return { ok: false, error: 'Field "text" (or "segments") is required and cannot be empty.' };
   }
   if (text.length > 15000) {
     return { ok: false, error: 'Field "text" exceeds the 15,000 character limit.' };
@@ -100,13 +214,32 @@ export const MCP_TOOLS = [
   {
     name: 'generate_speech',
     description:
-      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Returns MP3 or WAV audio (base64) with duration and estimated API cost.',
+      'Synthesize expressive, human-like speech audio from text using VoxCraft Studio Gemini TTS. Accepts plain text, text with natural vocal tags (<breath>, <laugh>, <sigh>, <gasp>) and pause markers ([พัก X วิ], max 3s each, billed at 10 chars/sec), or the "segments" array returned by auto_direct_script directly. Returns MP3 or WAV audio (base64) with duration and estimated API cost.',
     inputSchema: {
       type: 'object',
       properties: {
         text: {
           type: 'string',
-          description: 'The script text to convert into speech (Thai, English, or multilingual).',
+          description:
+            'The script text to convert into speech (Thai, English, or multilingual). May include <breath>, <laugh>, <sigh>, <gasp>, and [พัก X วิ] pause tags. Required unless "segments" is provided.',
+        },
+        segments: {
+          type: 'array',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  text: { type: 'string' },
+                  pauseAfterMs: { type: 'number' },
+                },
+                required: ['text'],
+              },
+            ],
+          },
+          description:
+            'Optional array of script segments (e.g. the "segments" output from auto_direct_script). Joined cleanly into one consistent-tone read.',
         },
         voice: {
           type: 'string',
@@ -155,39 +288,34 @@ export const MCP_TOOLS = [
             'An identical earlier request returns the stored file at no cost. Set true ONLY when the user explicitly asks for a new take (charged normally). Default false.',
         },
       },
-      required: ['text'],
     },
   },
   {
     name: 'auto_direct_script',
     description:
-      'Analyze a raw script and break it into emotionally directed segments with natural pauses, speed, and vocal cues (<breath>, <laugh>, <sigh>) ready for Gemini TTS.',
+      'Add natural-voice delivery tags (<breath>, <laugh>, <sigh>, <gasp>) and short pause markers ([พัก X วิ], max 1s each) INTO your existing script WITHOUT splitting into new segments or changing any words — keeps a consistent tone across the whole read. Pass either "text" (a single script) or "segments" (your own array of strings, max 30). Pass the returned "text" or "segments" directly to generate_speech.',
     inputSchema: {
       type: 'object',
       properties: {
         text: {
           type: 'string',
-          description: 'The raw script text to analyze and direct.',
+          description: 'Single raw script text to enrich with vocal tags and pauses (not split into new segments). Required unless "segments" is provided.',
+        },
+        segments: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: NATURALIZE_MAX_SEGMENTS,
+          description: `Optional pre-split array of script segments (1–${NATURALIZE_MAX_SEGMENTS}). Returns the exact same number of segments in the same order with tags inserted.`,
         },
         language: {
           type: 'string',
           description: 'Language code ("th", "en", "auto", etc.). Defaults to "th".',
         },
-        mode: {
-          type: 'string',
-          enum: ['segments', 'dual'],
-          description: 'Use "segments" for single narrator or "dual" for two-speaker dialogue.',
-        },
-        ultraHuman: {
-          type: 'boolean',
-          description: 'Insert organic human vocal burst cues when helpful (default true).',
-        },
         forceNew: {
           type: 'boolean',
-          description: 'Identical earlier scripts are returned from cache at no cost. Set true only to force a fresh analysis. Default false.',
+          description: 'Identical earlier scripts are returned from cache at no cost. Set true only to force a fresh pass. Default false.',
         },
       },
-      required: ['text'],
     },
   },
   {
@@ -228,23 +356,13 @@ export interface McpToolHandlers {
     /** true when an identical earlier result was returned without a new Gemini call. */
     reused?: boolean;
   }>;
-  autoDirectScript: (input: {
+  autoDirectScript: (input: BotDirectInput) => Promise<{
     text: string;
-    language: string;
-    mode: 'segments' | 'dual';
-    ultraHuman: boolean;
-    forceNew: boolean;
-  }) => Promise<{
-    directorNotes: string;
-    segments: Array<{
-      speaker: 'A' | 'B';
-      text: string;
-      emotion: string;
-      customStyle: string;
-      speed: number;
-      pauseAfterMs: number;
-    }>;
+    segments: string[];
+    unchanged: number;
     usage: UsageCostSummary;
+    /** true when an identical earlier result was returned from cache without a new Gemini call. */
+    reused?: boolean;
   }>;
   listCustomVoices: () => Promise<
     Array<{ voiceRef: string; name: string; kind: string; description: string }>
@@ -402,24 +520,18 @@ async function processSingleRpc(
       }
 
       if (toolName === 'auto_direct_script') {
-        const rawText = typeof args.text === 'string' ? args.text.trim() : '';
-        if (!rawText) {
+        const validated = validateBotDirectPayload(args);
+        if (!validated.ok) {
           return {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: 'Error: "text" argument is required.' }],
+              content: [{ type: 'text', text: `Validation error: ${validated.error}` }],
               isError: true,
             },
           };
         }
-        const directed = await handlers.autoDirectScript({
-          text: rawText,
-          language: typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'th',
-          mode: args.mode === 'dual' ? 'dual' : 'segments',
-          ultraHuman: args.ultraHuman !== false,
-          forceNew: args.forceNew === true,
-        });
+        const directed = await handlers.autoDirectScript(validated.data);
         return {
           jsonrpc: '2.0',
           id,
