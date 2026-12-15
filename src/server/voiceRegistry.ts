@@ -3,6 +3,7 @@
  * (in-memory when Google credentials are unavailable, e.g. local dev).
  */
 import { getAdminServices } from './botArchiveStore.ts';
+import { computePurgeAfterMs, isRetentionExpired } from './consentRetention.ts';
 import type { VoiceRecord } from './voiceOwnership.ts';
 
 const COLLECTION = 'voices';
@@ -18,6 +19,7 @@ function fromDoc(data: Record<string, unknown>): VoiceRecord {
     createdAtMs: Number(data.createdAtMs) || 0,
     ...(typeof data.consentStoragePath === 'string' ? { consentStoragePath: data.consentStoragePath } : {}),
     ...(Number(data.deletedAtMs) > 0 ? { deletedAtMs: Number(data.deletedAtMs) } : {}),
+    ...(Number(data.purgeAfterMs) > 0 ? { purgeAfterMs: Number(data.purgeAfterMs) } : {}),
   };
 }
 
@@ -68,14 +70,36 @@ export async function listVoicesOwnedBy(uid: string): Promise<VoiceRecord[]> {
   return all.filter((v) => !v.deletedAtMs);
 }
 
-export async function markVoiceDeleted(voiceRef: string): Promise<void> {
+export async function markVoiceDeleted(voiceRef: string, nowMs = Date.now()): Promise<void> {
   if (!SAFE_REF.test(voiceRef)) return;
-  const now = Date.now();
+  const purgeAfterMs = computePurgeAfterMs(nowMs);
   const services = getAdminServices();
   if (!services) {
     const rec = memory.get(voiceRef);
-    if (rec) memory.set(voiceRef, { ...rec, deletedAtMs: now });
+    if (rec) memory.set(voiceRef, { ...rec, deletedAtMs: nowMs, purgeAfterMs });
     return;
   }
-  await services.db.collection(COLLECTION).doc(voiceRef).set({ deletedAtMs: now }, { merge: true });
+  await services.db.collection(COLLECTION).doc(voiceRef).set({ deletedAtMs: nowMs, purgeAfterMs }, { merge: true });
+}
+
+export async function listExpiredDeletedVoices(nowMs = Date.now()): Promise<VoiceRecord[]> {
+  const services = getAdminServices();
+  if (!services) {
+    return [...memory.values()].filter((v) => isRetentionExpired(v, nowMs)).map((v) => ({ ...v }));
+  }
+  // Query soft-deleted records whose retention window has elapsed (supports legacy docs without purgeAfterMs too)
+  const snap = await services.db.collection(COLLECTION).where('deletedAtMs', '>', 0).limit(500).get();
+  return snap.docs
+    .map((d) => fromDoc(d.data() as Record<string, unknown>))
+    .filter((v) => isRetentionExpired(v, nowMs));
+}
+
+export async function hardDeleteVoice(voiceRef: string): Promise<void> {
+  if (!SAFE_REF.test(voiceRef)) return;
+  const services = getAdminServices();
+  if (!services) {
+    memory.delete(voiceRef);
+    return;
+  }
+  await services.db.collection(COLLECTION).doc(voiceRef).delete();
 }

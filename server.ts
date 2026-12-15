@@ -52,13 +52,28 @@ import {
 import {
   claimVoiceIfUnregistered,
   getVoice,
+  hardDeleteVoice,
+  listExpiredDeletedVoices,
   listVoicesOwnedBy,
   markVoiceDeleted,
   registerVoice,
 } from './src/server/voiceRegistry.ts';
+import { createLegalStore, validateLegalAcceptPayload } from './src/server/legalStore.ts';
+import {
+  computePurgeAfterMs,
+  runRetentionCleanup,
+  startRetentionCleanupScheduler,
+} from './src/server/consentRetention.ts';
+import { deleteUserAccount } from './src/server/accountDeletion.ts';
+import {
+  VOICE_CLONE_CONSENT_VERSION,
+  buildLegalStatus,
+  isAppLegalAccepted,
+  isVoiceCloneConsentAccepted,
+} from './src/shared/legal/versions.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
-import { authorizeApiRequest, classifyApiPath, needsTokenRefresh } from './src/server/apiAccess.ts';
+import { authorizeApiRequest, classifyApiPath, needsTokenRefresh, requiresAppLegalAcceptance } from './src/server/apiAccess.ts';
 import { BotLimitError, createBotService } from './src/server/botService.ts';
 import {
   buildStyleDirective,
@@ -652,6 +667,26 @@ async function startServer() {
   const configStore = createConfigStore(
     adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
   );
+  const legalStore = createLegalStore(adminServices?.db);
+  const executeRetentionCleanup = () =>
+    runRetentionCleanup({
+      listExpiredDeletedVoices,
+      deleteConsentFile: async (storagePath) => {
+        if (!storagePath.startsWith('consent/')) return false;
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket) return false;
+        try {
+          await bucket.file(storagePath).delete({ ignoreNotFound: true });
+          return true;
+        } catch (err) {
+          if ((err as { code?: number }).code === 404) return false;
+          throw err;
+        }
+      },
+      hardDeleteVoice,
+      listExpiredLegalAcceptances: (nowMs) => legalStore.listExpiredDeleted(nowMs),
+      hardDeleteLegalAcceptance: (uid) => legalStore.hardDelete(uid),
+    });
   const slipService = createSlipService({
     repo: (() => {
       if (adminServices?.bucket) return createFirestoreSlipRepo(adminServices.db, adminServices.bucket);
@@ -888,6 +923,20 @@ async function startServer() {
         role,
         tokenRole: (decoded as { vcRole?: unknown }).vcRole,
       };
+
+      // BL-040: Require acceptance of current Terms & Privacy before using studio/API routes
+      if (requiresAppLegalAcceptance(req.path, req.method)) {
+        const accepted = await legalStore.get(decoded.uid);
+        if (!isAppLegalAccepted(accepted)) {
+          res.status(403).json({
+            code: 'LEGAL_ACCEPTANCE_REQUIRED',
+            error: 'Please accept the current Terms of Service and Privacy Policy before continuing.',
+            legal: buildLegalStatus(accepted),
+          });
+          return;
+        }
+      }
+
       next();
     } catch {
       res.status(401).json({
@@ -931,6 +980,7 @@ async function startServer() {
           parseEmailList(process.env.USER_EMAILS),
           parsePublicSignup(process.env.PUBLIC_SIGNUP),
         ),
+      runRetentionCleanup: executeRetentionCleanup,
     }),
   );
 
@@ -949,6 +999,7 @@ async function startServer() {
         console.error('[auth] Could not sync vcRole claim:', err instanceof Error ? err.message : err);
       }
     }
+    const legalRec = authUser?.uid ? await legalStore.get(authUser.uid) : null;
     res.json({
       authorized: true,
       uid: authUser?.uid ?? '',
@@ -958,7 +1009,113 @@ async function startServer() {
       // true also for a second device whose cached token predates the claim
       refreshToken: authUser ? needsTokenRefresh(claimsUpdated, authUser.tokenRole, authUser.role) : false,
       claimSyncFailed,
+      legal: buildLegalStatus(legalRec),
     });
+  }));
+
+  // BL-040: Legal acceptance status & recording (server-side version + timestamp)
+  app.get('/api/legal/status', asyncRoute(async (_req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user') {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ legal: buildLegalStatus(await legalStore.get(authUser.uid)) });
+  }));
+
+  app.post('/api/legal/accept', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user') {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    const parsed = validateLegalAcceptPayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ code: 'LEGAL_VERSION_MISMATCH', error: parsed.error });
+      return;
+    }
+    const updated =
+      parsed.data.scope === 'app'
+        ? await legalStore.acceptApp(authUser.uid, parsed.data.termsVersion, parsed.data.privacyVersion)
+        : await legalStore.acceptVoiceClone(authUser.uid, parsed.data.voiceCloneVersion);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ legal: buildLegalStatus(updated) });
+  }));
+
+  // BL-044: Self-service full account & data deletion (strictly scoped to caller's own uid)
+  app.delete('/api/account', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user' || !authUser.uid) {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ code: 'CONFIRMATION_REQUIRED', error: 'Explicit confirmation ({ confirm: true }) is required.' });
+      return;
+    }
+    const summary = await deleteUserAccount(authUser.uid, {
+      deleteUserHistoryAndProfile: async (uid) => {
+        const services = getAdminServices();
+        let deletedDocs = 0;
+        let deletedAudioFiles = 0;
+        if (services?.db) {
+          const userDoc = services.db.collection('users').doc(uid);
+          for (const sub of ['recordings', 'meta', 'favorites', 'customVoices']) {
+            const snap = await userDoc.collection(sub).get();
+            for (const doc of snap.docs) {
+              await doc.ref.delete();
+              deletedDocs += 1;
+            }
+          }
+          const rootSnap = await userDoc.get();
+          if (rootSnap.exists) {
+            await userDoc.delete();
+            deletedDocs += 1;
+          }
+        }
+        if (services?.bucket) {
+          const [files] = await services.bucket.getFiles({ prefix: `users/${uid}/audio/` });
+          for (const f of files) {
+            await f.delete({ ignoreNotFound: true }).catch(() => undefined);
+            deletedAudioFiles += 1;
+          }
+        }
+        return { deletedDocs, deletedAudioFiles };
+      },
+      listVoicesOwnedBy,
+      deleteGeminiVoice: async (voiceRef) => {
+        if (!process.env.GEMINI_API_KEY) return;
+        const resp = await deleteGeminiVoice(voiceRef);
+        if (!resp.ok && resp.status !== 404) {
+          console.error(`[account-delete] Could not delete Gemini voice ${voiceRef}: HTTP ${resp.status}`);
+        }
+      },
+      deleteVoicePreviews: async (uid) => {
+        const bucket = getAdminServices()?.bucket;
+        if (!bucket) return;
+        await bucket
+          .deleteFiles({ prefix: `voice-previews/custom/${uid}/` })
+          .catch((err) => console.error('[account-delete] Could not delete voice previews:', err instanceof Error ? err.message : err));
+      },
+      markVoiceDeleted,
+      purgeUserSlips: (uid) => slipService.purgeUserSlips(uid),
+      deleteUserApiKeys: async (_uid) => {
+        // TODO(BL-030): delete user's personal API keys from the personal API key collection once feat/api-keys is merged to main.
+        return 0;
+      },
+      closeWallet: (uid) => creditStore.closeWallet(uid),
+      markLegalDeleted: (uid, nowMs) => legalStore.markAccountDeleted(uid, nowMs),
+      deleteAuthUser: async (uid) => {
+        try {
+          await getFirebaseAdminAuth().deleteUser(uid);
+        } catch (err) {
+          if ((err as { code?: string }).code !== 'auth/user-not-found') throw err;
+        }
+      },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ deleted: true, summary });
   }));
 
   // 0. Simplified Bot REST API Endpoint (supports JSON base64 or raw MP3/WAV binary)
@@ -1709,13 +1866,15 @@ async function startServer() {
       if (rec) {
         await markVoiceDeleted(voiceRef);
       } else {
+        const now = Date.now();
         await registerVoice({
           voiceRef,
           ownerUid: actor.uid,
           kind: 'replicated',
           displayName: '',
-          createdAtMs: Date.now(),
-          deletedAtMs: Date.now(),
+          createdAtMs: now,
+          deletedAtMs: now,
+          purgeAfterMs: computePurgeAfterMs(now),
         });
       }
       res.json({ deleted: true, voiceRef });
@@ -1940,8 +2099,15 @@ async function startServer() {
       return;
     }
 
-    const { displayName, sourceAudioBase64, sourceMimeType, consentAudioBase64, consentMimeType, store = true } =
-      req.body ?? {};
+    const {
+      displayName,
+      sourceAudioBase64,
+      sourceMimeType,
+      consentAudioBase64,
+      consentMimeType,
+      store = true,
+      acceptedVoiceCloneVersion,
+    } = req.body ?? {};
 
     if (!displayName || typeof displayName !== 'string' || !displayName.trim()) {
       res.status(400).json({ error: 'Voice display name is required.' });
@@ -1955,6 +2121,23 @@ async function startServer() {
     }
 
     const actor = await actorFrom(res);
+    // BL-040: Human users must accept the current voice-cloning consent version before cloning
+    const rawAuth = res.locals.authUser as { actor?: 'user' | 'bot' } | undefined;
+    if (rawAuth?.actor === 'user') {
+      const legalRec = await legalStore.get(actor.uid);
+      if (!isVoiceCloneConsentAccepted(legalRec)) {
+        if (acceptedVoiceCloneVersion === VOICE_CLONE_CONSENT_VERSION) {
+          await legalStore.acceptVoiceClone(actor.uid, VOICE_CLONE_CONSENT_VERSION);
+        } else {
+          res.status(403).json({
+            code: 'VOICE_CLONE_CONSENT_REQUIRED',
+            requiredVersion: VOICE_CLONE_CONSENT_VERSION,
+            error: 'Please accept the current voice-cloning consent terms before cloning a voice.',
+          });
+          return;
+        }
+      }
+    }
     if (!(await hasVoiceSlot(res, actor))) return;
 
     const payer = await billingActorFrom(res);
@@ -2134,6 +2317,7 @@ async function startServer() {
   app.use(expressErrorHandler);
 
   startBotCleanupScheduler();
+  startRetentionCleanupScheduler(executeRetentionCleanup);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`VoxCraft Studio server listening on port ${PORT} (${process.env.APP_URL || `http://localhost:${PORT}`})`);

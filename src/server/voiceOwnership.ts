@@ -14,6 +14,8 @@ export interface VoiceRecord {
   createdAtMs: number;
   consentStoragePath?: string;
   deletedAtMs?: number;
+  /** Timestamp after which consent evidence + record may be hard-deleted (1 year after deletedAtMs). */
+  purgeAfterMs?: number;
 }
 
 export function collectVoiceRefs(payload: { voiceRef?: string; secondaryVoiceRef?: string; mode?: string }): string[] {

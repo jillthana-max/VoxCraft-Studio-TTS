@@ -9,7 +9,7 @@ import type { PaidFeature } from '../shared/pricing.ts';
 import type { StudioRole } from './authGuard.ts';
 import { getBangkokDayKey } from './botArchiveUtils.ts';
 
-export type LedgerType = 'topup' | 'charge' | 'refund_failed_call' | 'admin_adjust';
+export type LedgerType = 'topup' | 'charge' | 'refund_failed_call' | 'admin_adjust' | 'account_deleted';
 
 export interface LedgerEntry {
   id: string;
@@ -80,6 +80,8 @@ export interface CreditStore {
   refund(uid: string, chargeEntryId: string): Promise<{ refunded: boolean; balanceAfter: number }>;
   topup(uid: string, credits: number, meta: TopupMeta, guard?: TopupGuard): Promise<{ entryId: string; balanceAfter: number }>;
   adjust(uid: string, amount: number, reason: string, adminUid: string): Promise<{ entryId: string; balanceAfter: number }>;
+  /** Zeroes any remaining balance with an append-only `account_deleted` ledger entry and marks the wallet closed. */
+  closeWallet(uid: string): Promise<{ forfeitedCredits: number }>;
   listLedger(uid: string, limit?: number): Promise<LedgerEntry[]>;
   recordUsage(u: UsageRecord): Promise<void>;
   getStats(fromDay: string, toDay: string): Promise<DayStats[]>;
@@ -196,6 +198,21 @@ export function createMemoryCreditStore(): CreditStore {
         return append(uid, { id: newEntryId(), type: 'admin_adjust', amount, reason: reason.trim(), adminUid });
       });
     },
+    closeWallet(uid) {
+      return serial(() => {
+        const balance = balances.get(uid) ?? 0;
+        if (balance > 0) {
+          append(uid, {
+            id: newEntryId(),
+            type: 'account_deleted',
+            amount: -balance,
+            reason: 'Account deleted by user',
+          });
+        }
+        balances.delete(uid);
+        return { forfeitedCredits: balance };
+      });
+    },
     async listLedger(uid, limit = 50) {
       return [...ledgerOf(uid)].reverse().slice(0, limit);
     },
@@ -308,6 +325,30 @@ export function createFirestoreCreditStore(db: Firestore): CreditStore {
       checkAdjust(amount, reason);
       const r = await mutate(uid, newEntryId(), () => ({ type: 'admin_adjust', amount, reason: reason.trim(), adminUid }));
       return { entryId: r.entryId, balanceAfter: r.balanceAfter };
+    },
+    async closeWallet(uid) {
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(wallet(uid));
+        if (!snap.exists) return { forfeitedCredits: 0 };
+        const balance = Number(snap.get('balance') ?? 0);
+        const at = new Date();
+        if (balance > 0) {
+          const entryId = newEntryId();
+          tx.create(
+            ledger(uid).doc(entryId),
+            stripUndefined({
+              type: 'account_deleted' as const,
+              amount: -balance,
+              balanceAfter: 0,
+              reason: 'Account deleted by user',
+              at,
+            }),
+          );
+        }
+        // Keep append-only ledger intact per docs/rules.md; zero balance and mark closed
+        tx.set(wallet(uid), { balance: 0, closedAt: at, updatedAt: at }, { merge: true });
+        return { forfeitedCredits: Math.max(0, balance) };
+      });
     },
     async listLedger(uid, limit = 50) {
       const snap = await ledger(uid).orderBy('at', 'desc').limit(limit).get();

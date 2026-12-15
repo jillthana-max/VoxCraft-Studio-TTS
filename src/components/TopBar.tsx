@@ -1,4 +1,4 @@
-import { Coins, Download, LogOut } from 'lucide-react';
+import { Coins, Download, LogOut, Settings } from 'lucide-react';
 import type { AppLocale, ClientRole, StudioTab } from '../shared/types';
 import { formatCredits } from '../utils/creditFormat';
 import { t } from '../utils/i18n';
@@ -15,6 +15,7 @@ interface TopBarProps {
   onDownloadLatest: () => void;
   userEmail?: string | null;
   onSignOut?: () => void;
+  onOpenSettings?: () => void;
   role?: ClientRole | null;
   /** Shown as a chip for paying users; null hides it. */
   creditBalance?: number | null;
@@ -31,6 +32,7 @@ export function TopBar({
   onDownloadLatest,
   userEmail,
   onSignOut,
+  onOpenSettings,
   role,
   creditBalance,
 }: TopBarProps) {
@@ -140,6 +142,20 @@ export function TopBar({
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">{t(locale, 'downloadLatest')}</span>
           </button>
+
+          {onOpenSettings && (
+            <button
+              type="button"
+              id="btn-header-settings"
+              onClick={onOpenSettings}
+              title={locale === 'th' ? 'ตั้งค่าบัญชีและความเป็นส่วนตัว' : 'Account & Privacy Settings'}
+              aria-label={locale === 'th' ? 'ตั้งค่า' : 'Settings'}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0"
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden lg:inline">{locale === 'th' ? 'ตั้งค่า' : 'Settings'}</span>
+            </button>
+          )}
 
           {onSignOut && (
             <button

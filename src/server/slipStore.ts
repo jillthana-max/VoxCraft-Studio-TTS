@@ -80,6 +80,12 @@ export interface SlipRepo {
   listByStatus(status: SlipStatus): Promise<SlipDoc[]>;
   /** Inside a transaction (tx null for memory): require pending + uid, then apply patch. */
   decide(tx: Transaction | null, id: string, uid: string, patch: Partial<SlipDoc>): Promise<void>;
+  /** Deletes a slip document (used for pending/rejected slips on account deletion). */
+  deleteDoc(id: string): Promise<void>;
+  /** Removes PII (email, imagePath) from an approved slip while keeping accounting totals. */
+  anonymizeApproved(id: string): Promise<void>;
+  /** Deletes a slip image from storage; ignores missing files. */
+  deleteImage(path: string): Promise<boolean>;
 }
 
 const newest = (a: SlipDoc, b: SlipDoc) => b.createdAt.getTime() - a.createdAt.getTime();
@@ -181,6 +187,35 @@ export function createSlipService(deps: {
       await repo.decide(null, slip.id, slip.uid, patch);
       return { ...slip, ...patch };
     },
+
+    /**
+     * Applies slip retention policy on account deletion (BL-044):
+     * - Delete all slip images in Storage for this user (removes bank/name PII in photos).
+     * - Delete pending & rejected slip docs.
+     * - Anonymize approved slip docs (remove email/imagePath, keep accounting totals).
+     * - Keep `slipRefs/{sha256}` hashes permanently to prevent slip reuse.
+     */
+    async purgeUserSlips(uid: string): Promise<{ deletedSlips: number; anonymizedSlips: number; deletedImages: number }> {
+      const userSlips = await repo.listByUid(uid);
+      let deletedSlips = 0;
+      let anonymizedSlips = 0;
+      let deletedImages = 0;
+      for (const slip of userSlips) {
+        if (slip.uid !== uid) continue;
+        if (slip.imagePath) {
+          const removed = await repo.deleteImage(slip.imagePath);
+          if (removed) deletedImages += 1;
+        }
+        if (slip.status === 'approved') {
+          await repo.anonymizeApproved(slip.id);
+          anonymizedSlips += 1;
+        } else {
+          await repo.deleteDoc(slip.id);
+          deletedSlips += 1;
+        }
+      }
+      return { deletedSlips, anonymizedSlips, deletedImages };
+    },
   };
 }
 
@@ -224,12 +259,27 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
       if (s.status !== 'pending') throw new SlipError('SLIP_NOT_PENDING', 'This slip was already decided.');
       slips.set(id, { ...s, ...patch });
     },
+    async deleteDoc(id) {
+      slips.delete(id);
+    },
+    async anonymizeApproved(id) {
+      const s = slips.get(id);
+      if (s) slips.set(id, { ...s, email: '[deleted]', imagePath: '' });
+    },
+    async deleteImage(path) {
+      return images.delete(path);
+    },
   };
 }
 
 // ---------------------------------------------------------------- Firestore + Storage repo
 
-type Bucket = { file(path: string): { save(data: Buffer, opts: object): Promise<unknown> } };
+type Bucket = {
+  file(path: string): {
+    save(data: Buffer, opts: object): Promise<unknown>;
+    delete?(opts?: { ignoreNotFound?: boolean }): Promise<unknown>;
+  };
+};
 
 function fromDoc(d: FirebaseFirestore.DocumentData): SlipDoc {
   const toDate = (v: unknown) => (v && typeof (v as { toDate?: () => Date }).toDate === 'function' ? (v as { toDate: () => Date }).toDate() : (v as Date));
@@ -283,6 +333,25 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
       };
       if (tx) await apply(tx);
       else await db.runTransaction(apply);
+    },
+    async deleteDoc(id) {
+      await slips.doc(id).delete();
+    },
+    async anonymizeApproved(id) {
+      await slips.doc(id).set({ email: '[deleted]', imagePath: '', anonymizedAt: new Date() }, { merge: true });
+    },
+    async deleteImage(path) {
+      if (!path.startsWith('slips/')) return false;
+      const f = bucket.file(path);
+      if (typeof f.delete !== 'function') return false;
+      try {
+        await f.delete({ ignoreNotFound: true });
+        return true;
+      } catch (err) {
+        const code = (err as { code?: number }).code;
+        if (code === 404) return false;
+        throw err;
+      }
     },
   };
 }
