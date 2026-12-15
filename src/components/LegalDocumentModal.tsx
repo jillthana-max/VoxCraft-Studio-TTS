@@ -1,6 +1,9 @@
+import { Fragment } from 'react';
 import { FileText, ShieldCheck, X } from 'lucide-react';
 import { TERMS_OF_SERVICE_TH } from '../shared/legal/terms';
 import { PRIVACY_POLICY_TH } from '../shared/legal/privacy';
+import { resolveLegalParagraphParts } from '../shared/legal/contact';
+import { useLegalContactEmail } from '../hooks/useLegalContactEmail';
 
 interface LegalDocumentModalProps {
   docId: 'terms' | 'privacy';
@@ -10,6 +13,7 @@ interface LegalDocumentModalProps {
 
 export function LegalDocumentModal({ docId, onSwitchDoc, onClose }: LegalDocumentModalProps) {
   const doc = docId === 'terms' ? TERMS_OF_SERVICE_TH : PRIVACY_POLICY_TH;
+  const contactEmail = useLegalContactEmail();
 
   return (
     <div
@@ -91,7 +95,19 @@ export function LegalDocumentModal({ docId, onSwitchDoc, onClose }: LegalDocumen
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">{section.heading}</h3>
                 {section.paragraphs.map((p, idx) => (
                   <p key={idx} className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                    {p}
+                    {resolveLegalParagraphParts(p, contactEmail).map((part, partIdx) =>
+                      part.type === 'email' ? (
+                        <a
+                          key={partIdx}
+                          href={`mailto:${part.email}`}
+                          className="font-mono-num text-[var(--accent)] underline underline-offset-2 hover:text-[var(--accent-hover)]"
+                        >
+                          {part.email}
+                        </a>
+                      ) : (
+                        <Fragment key={partIdx}>{part.text}</Fragment>
+                      ),
+                    )}
                   </p>
                 ))}
                 {section.bullets && section.bullets.length > 0 && (

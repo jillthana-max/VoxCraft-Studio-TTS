@@ -82,6 +82,7 @@ import {
   isAppLegalAccepted,
   isVoiceCloneConsentAccepted,
 } from './src/shared/legal/versions.ts';
+import { buildHealthPayload } from './src/shared/legal/contact.ts';
 import { saveUserRecording } from './src/server/historyStore.ts';
 import { bodyLimitFor, securityHeaders } from './src/server/httpHardening.ts';
 import {
@@ -425,11 +426,7 @@ async function startServer() {
 
   // Public health check for Cloud Run container readiness (exposes no secrets)
   app.get('/api/health', (_req, res) => {
-    res.json({
-      ok: true,
-      authRequired: true,
-      mcpPath: '/mcp',
-    });
+    res.json(buildHealthPayload(process.env));
   });
 
   // SEC-003: Pre-auth per-IP sliding-window limiter + stricter failed-auth cooldown
