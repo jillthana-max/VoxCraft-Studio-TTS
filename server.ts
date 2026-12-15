@@ -636,6 +636,7 @@ async function startServer() {
       name: string;
       kind: 'personal' | 'service';
       dailyCreditLimit: number | null;
+      naturalVoiceTags?: import('./src/shared/pauseTags.ts').NaturalVoiceTag[];
     };
   };
   function roleOfEmail(email: string): StudioRole | null {
@@ -879,6 +880,7 @@ async function startServer() {
     return {
       scopeUid: isManagedKey ? voiceActor.uid : undefined,
       apiKeyId: auth.apiKey?.id,
+      defaultNaturalVoiceTags: auth.apiKey?.naturalVoiceTags,
       payer,
       checkVoice: async () => {
         if (isCustomVoiceId(input.voice)) {
@@ -903,6 +905,7 @@ async function startServer() {
     return {
       scopeUid: isManagedKey ? voiceUid : undefined,
       apiKeyId: auth.apiKey?.id,
+      defaultNaturalVoiceTags: auth.apiKey?.naturalVoiceTags,
       payer,
     };
   }

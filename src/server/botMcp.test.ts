@@ -216,10 +216,14 @@ test('validateBotSpeakPayload defaults naturalVoice to true, honors false, and p
   }
 });
 
-test('validateBotSpeakPayload and validateBotDirectPayload validate naturalVoiceTags (default all 4, empty ok, dupes ok, unknown rejected)', () => {
+test('validateBotSpeakPayload and validateBotDirectPayload keep omitted naturalVoiceTags undefined (empty ok, dupes ok, unknown rejected)', () => {
   const defSpeak = validateBotSpeakPayload({ text: 'สวัสดี' });
   assert.equal(defSpeak.ok, true);
-  if (defSpeak.ok) assert.deepEqual(defSpeak.data.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+  if (defSpeak.ok) assert.equal(defSpeak.data.naturalVoiceTags, undefined);
+
+  const defDirect = validateBotDirectPayload({ text: 'สวัสดี' });
+  assert.equal(defDirect.ok, true);
+  if (defDirect.ok) assert.equal(defDirect.data.naturalVoiceTags, undefined);
 
   const subsetSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['sigh', 'breath', 'breath'] });
   assert.equal(subsetSpeak.ok, true);

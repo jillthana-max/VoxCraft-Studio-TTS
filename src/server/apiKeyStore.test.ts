@@ -185,6 +185,104 @@ test('publicApiKey never exposes keyHash', () => {
     Date.UTC(2026, 11, 15, 5, 0, 0),
   );
   assert.equal('keyHash' in dto, false);
+  assert.deepEqual(dto.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+});
+
+test('personal and service keys store, validate, default, and update naturalVoiceTags', async () => {
+  const store = createMemoryApiKeyStore();
+
+  // Default personal key -> all four tags
+  const defaultKey = await store.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'Default Tags Key',
+  });
+  assert.deepEqual(defaultKey.key.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+  const verifiedDefault = await store.verifyKey(defaultKey.secret);
+  assert.deepEqual(verifiedDefault?.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+
+  // Restricted personal key -> stores subset in canonical order
+  const restricted = await store.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'No Laugh Key',
+    naturalVoiceTags: ['sigh', 'breath', 'breath'],
+  });
+  assert.deepEqual(restricted.key.naturalVoiceTags, ['breath', 'sigh']);
+  const verifiedRestricted = await store.verifyKey(restricted.secret);
+  assert.deepEqual(verifiedRestricted?.naturalVoiceTags, ['breath', 'sigh']);
+
+  // Empty array (pauses only) is valid
+  const emptyTags = await store.createPersonalKey({
+    ownerUid: 'uid-alice',
+    ownerEmail: 'alice@example.com',
+    name: 'Pauses Only',
+    naturalVoiceTags: [],
+  });
+  assert.deepEqual(emptyTags.key.naturalVoiceTags, []);
+
+  // Invalid tag rejected on create
+  await assert.rejects(
+    () =>
+      store.createPersonalKey({
+        ownerUid: 'uid-alice',
+        ownerEmail: 'alice@example.com',
+        name: 'Bad Tags',
+        naturalVoiceTags: ['breath', 'scream'] as unknown as ('breath' | 'sigh' | 'laugh' | 'gasp')[],
+      }),
+    KeyInputError,
+  );
+
+  // Update personal key tags: owner succeeds, other user returns null, invalid tag rejects
+  const bobUpdate = await store.updatePersonalKeyTags(
+    restricted.key.id,
+    { uid: 'uid-bob', isOwner: false },
+    ['breath'],
+  );
+  assert.equal(bobUpdate, null);
+
+  const updated = await store.updatePersonalKeyTags(
+    restricted.key.id,
+    { uid: 'uid-alice', isOwner: false },
+    ['breath', 'gasp'],
+  );
+  assert.ok(updated);
+  assert.deepEqual(updated.naturalVoiceTags, ['breath', 'gasp']);
+  assert.equal('keyHash' in updated, false);
+  const verifiedAfterUpdate = await store.verifyKey(restricted.secret);
+  assert.deepEqual(verifiedAfterUpdate?.naturalVoiceTags, ['breath', 'gasp']);
+
+  await assert.rejects(
+    () => store.updatePersonalKeyTags(restricted.key.id, { uid: 'uid-alice', isOwner: false }, ['invalid']),
+    KeyInputError,
+  );
+
+  // Revoked key cannot be updated
+  await store.revokeKey(restricted.key.id, { uid: 'uid-alice', isOwner: false, expectedKind: 'personal' });
+  await assert.rejects(
+    () => store.updatePersonalKeyTags(restricted.key.id, { uid: 'uid-alice', isOwner: false }, ['breath']),
+    KeyInputError,
+  );
+
+  // Service key stores & updates naturalVoiceTags
+  const svc = await store.createServiceKey({
+    ownerUid: 'uid-owner',
+    ownerEmail: 'owner@example.com',
+    name: 'LINE AutoCut Quiet',
+    naturalVoiceTags: ['breath', 'sigh'],
+  });
+  assert.deepEqual(svc.key.naturalVoiceTags, ['breath', 'sigh']);
+  const verifiedSvc = await store.verifyKey(svc.secret);
+  assert.deepEqual(verifiedSvc?.naturalVoiceTags, ['breath', 'sigh']);
+
+  const updatedSvc = await store.updateServiceKey(svc.key.id, { naturalVoiceTags: ['breath'] });
+  assert.deepEqual(updatedSvc.naturalVoiceTags, ['breath']);
+  assert.equal(updatedSvc.dailyCostCapThb, DEFAULT_SERVICE_DAILY_CAP_THB);
+
+  await assert.rejects(
+    () => store.updateServiceKey(svc.key.id, { naturalVoiceTags: ['scream'] as unknown as ('breath' | 'sigh' | 'laugh' | 'gasp')[] }),
+    KeyInputError,
+  );
 });
 
 test('SEC-003: createFirestoreApiKeyStore caches negative lookups with TTL and bounded size', async () => {

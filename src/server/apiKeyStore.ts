@@ -6,6 +6,11 @@
 import crypto from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import { getBangkokDayKey } from './botArchiveUtils.ts';
+import {
+  ALL_NATURAL_VOICE_TAGS,
+  validateNaturalVoiceTags,
+  type NaturalVoiceTag,
+} from './naturalVoice.ts';
 
 export type ApiKeyKind = 'personal' | 'service';
 
@@ -43,6 +48,8 @@ export interface ApiKeyRecord {
   monthCostThb: number;
   monthCalls: number;
   alert80DayKey: string | null;
+  /** Default allowed vocal tags for this key (omitted on legacy keys -> treated as all four). */
+  naturalVoiceTags?: NaturalVoiceTag[];
 }
 
 export interface PublicApiKey {
@@ -63,6 +70,7 @@ export interface PublicApiKey {
   monthCalls: number;
   dayCostPct: number;
   alert80: boolean;
+  naturalVoiceTags: NaturalVoiceTag[];
 }
 
 export interface ParsedOnBehalfOf {
@@ -170,6 +178,17 @@ function normalizeDailyCostCapThb(raw: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
+function normalizeKeyNaturalVoiceTags(raw: unknown, required = false): NaturalVoiceTag[] {
+  if (required && raw === undefined) {
+    throw new KeyInputError('Field "naturalVoiceTags" is required.');
+  }
+  const checked = validateNaturalVoiceTags(raw);
+  if (!checked.ok) {
+    throw new KeyInputError(checked.error);
+  }
+  return checked.tags;
+}
+
 export function publicApiKey(rec: ApiKeyRecord, nowMs: number = Date.now()): PublicApiKey {
   const today = getBangkokDayKey(nowMs);
   const thisMonth = getBangkokMonthKey(nowMs);
@@ -202,6 +221,7 @@ export function publicApiKey(rec: ApiKeyRecord, nowMs: number = Date.now()): Pub
     monthCalls,
     dayCostPct,
     alert80,
+    naturalVoiceTags: rec.naturalVoiceTags ? [...rec.naturalVoiceTags] : [...ALL_NATURAL_VOICE_TAGS],
   };
 }
 
@@ -211,6 +231,7 @@ export interface ApiKeyStore {
     ownerEmail: string;
     name: string;
     dailyCreditLimit?: number | null;
+    naturalVoiceTags?: NaturalVoiceTag[];
     nowMs?: number;
   }): Promise<{ key: PublicApiKey; secret: string }>;
   createServiceKey(input: {
@@ -218,10 +239,17 @@ export interface ApiKeyStore {
     ownerEmail: string;
     name: string;
     dailyCostCapThb?: number;
+    naturalVoiceTags?: NaturalVoiceTag[];
     nowMs?: number;
   }): Promise<{ key: PublicApiKey; secret: string }>;
   listPersonalKeys(ownerUid: string, nowMs?: number): Promise<PublicApiKey[]>;
   listServiceKeys(nowMs?: number): Promise<PublicApiKey[]>;
+  updatePersonalKeyTags(
+    keyId: string,
+    requester: { uid: string; isOwner: boolean },
+    naturalVoiceTags: unknown,
+    nowMs?: number,
+  ): Promise<PublicApiKey | null>;
   revokeKey(
     keyId: string,
     requester: { uid: string; isOwner: boolean; expectedKind?: ApiKeyKind },
@@ -230,6 +258,11 @@ export interface ApiKeyStore {
   /** Permanently deletes all personal API keys owned by `ownerUid` (never touches service keys). */
   deletePersonalKeysForUser(ownerUid: string): Promise<number>;
   updateServiceKeyCap(keyId: string, dailyCostCapThb: number, nowMs?: number): Promise<PublicApiKey>;
+  updateServiceKey(
+    keyId: string,
+    patch: { dailyCostCapThb?: number; naturalVoiceTags?: unknown },
+    nowMs?: number,
+  ): Promise<PublicApiKey>;
   verifyKey(rawKey: string, nowMs?: number): Promise<ApiKeyRecord | null>;
   reserveDailyCredits(keyId: string, credits: number, nowMs?: number): Promise<{ dayKey: string; dayCreditsUsed: number }>;
   releaseDailyCredits(keyId: string, credits: number, dayKey: string): Promise<void>;
@@ -246,6 +279,11 @@ function newKeyId(): string {
 }
 
 function fromDoc(data: Record<string, unknown>): ApiKeyRecord {
+  let naturalVoiceTags: NaturalVoiceTag[] | undefined;
+  if (Array.isArray(data.naturalVoiceTags)) {
+    const checked = validateNaturalVoiceTags(data.naturalVoiceTags);
+    if (checked.ok) naturalVoiceTags = checked.tags;
+  }
   return {
     id: String(data.id ?? ''),
     kind: data.kind === 'service' ? 'service' : 'personal',
@@ -267,6 +305,7 @@ function fromDoc(data: Record<string, unknown>): ApiKeyRecord {
     monthCostThb: Number(data.monthCostThb) || 0,
     monthCalls: Number(data.monthCalls) || 0,
     alert80DayKey: typeof data.alert80DayKey === 'string' ? data.alert80DayKey : null,
+    ...(naturalVoiceTags !== undefined ? { naturalVoiceTags } : {}),
   };
 }
 
@@ -279,6 +318,7 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
       const nowMs = input.nowMs ?? Date.now();
       const name = normalizeName(input.name);
       const dailyCreditLimit = normalizeDailyCreditLimit(input.dailyCreditLimit);
+      const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
       const activeCount = [...byId.values()].filter(
         (k) => k.kind === 'personal' && k.ownerUid === input.ownerUid && !k.revokedAtMs,
       ).length;
@@ -307,6 +347,7 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
         monthCostThb: 0,
         monthCalls: 0,
         alert80DayKey: null,
+        naturalVoiceTags,
       };
       byId.set(rec.id, rec);
       byHash.set(hash, rec.id);
@@ -317,6 +358,7 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
       const nowMs = input.nowMs ?? Date.now();
       const name = normalizeName(input.name);
       const dailyCostCapThb = normalizeDailyCostCapThb(input.dailyCostCapThb);
+      const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
       const activeCount = [...byId.values()].filter((k) => k.kind === 'service' && !k.revokedAtMs).length;
       if (activeCount >= MAX_ACTIVE_SERVICE_KEYS) {
         throw new KeyInputError(`Active service key limit reached (${MAX_ACTIVE_SERVICE_KEYS}). Revoke an unused key first.`);
@@ -343,6 +385,7 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
         monthCostThb: 0,
         monthCalls: 0,
         alert80DayKey: null,
+        naturalVoiceTags,
       };
       byId.set(rec.id, rec);
       byHash.set(hash, rec.id);
@@ -361,6 +404,17 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
         .filter((k) => k.kind === 'service')
         .sort((a, b) => b.createdAtMs - a.createdAtMs)
         .map((k) => publicApiKey(k, nowMs));
+    },
+
+    async updatePersonalKeyTags(keyId, requester, naturalVoiceTags, nowMs = Date.now()) {
+      if (!SAFE_KEY_ID.test(keyId)) return null;
+      const rec = byId.get(keyId);
+      if (!rec || rec.kind !== 'personal') return null;
+      if (rec.ownerUid !== requester.uid && !requester.isOwner) return null;
+      if (rec.revokedAtMs !== null) throw new KeyInputError('Cannot update a revoked API key.');
+      const tags = normalizeKeyNaturalVoiceTags(naturalVoiceTags, true);
+      rec.naturalVoiceTags = tags;
+      return publicApiKey(rec, nowMs);
     },
 
     async revokeKey(keyId, requester, nowMs = Date.now()) {
@@ -386,11 +440,22 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
     },
 
     async updateServiceKeyCap(keyId, dailyCostCapThb, nowMs = Date.now()) {
+      return this.updateServiceKey(keyId, { dailyCostCapThb }, nowMs);
+    },
+
+    async updateServiceKey(keyId, patch, nowMs = Date.now()) {
       if (!SAFE_KEY_ID.test(keyId)) throw new KeyInputError('Invalid service key id.');
-      const cap = normalizeDailyCostCapThb(dailyCostCapThb);
+      const hasCap = patch.dailyCostCapThb !== undefined;
+      const hasTags = patch.naturalVoiceTags !== undefined;
+      if (!hasCap && !hasTags) {
+        throw new KeyInputError('At least one of dailyCostCapThb or naturalVoiceTags is required.');
+      }
+      const cap = hasCap ? normalizeDailyCostCapThb(patch.dailyCostCapThb) : undefined;
+      const tags = hasTags ? normalizeKeyNaturalVoiceTags(patch.naturalVoiceTags, true) : undefined;
       const rec = byId.get(keyId);
       if (!rec || rec.kind !== 'service') throw new KeyInputError('Service key not found.');
-      rec.dailyCostCapThb = cap;
+      if (cap !== undefined) rec.dailyCostCapThb = cap;
+      if (tags !== undefined) rec.naturalVoiceTags = tags;
       return publicApiKey(rec, nowMs);
     },
 
@@ -514,6 +579,7 @@ export function createFirestoreApiKeyStore(
       const nowMs = input.nowMs ?? Date.now();
       const name = normalizeName(input.name);
       const dailyCreditLimit = normalizeDailyCreditLimit(input.dailyCreditLimit);
+      const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
       const existing = await keysCol.where('ownerUid', '==', input.ownerUid).get();
       const activeCount = existing.docs
         .map((d) => fromDoc(d.data() as Record<string, unknown>))
@@ -543,6 +609,7 @@ export function createFirestoreApiKeyStore(
         monthCostThb: 0,
         monthCalls: 0,
         alert80DayKey: null,
+        naturalVoiceTags,
       };
       await db.runTransaction(async (tx) => {
         tx.create(keysCol.doc(rec.id), rec);
@@ -555,6 +622,7 @@ export function createFirestoreApiKeyStore(
       const nowMs = input.nowMs ?? Date.now();
       const name = normalizeName(input.name);
       const dailyCostCapThb = normalizeDailyCostCapThb(input.dailyCostCapThb);
+      const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
       const existing = await keysCol.where('kind', '==', 'service').get();
       const activeCount = existing.docs
         .map((d) => fromDoc(d.data() as Record<string, unknown>))
@@ -584,6 +652,7 @@ export function createFirestoreApiKeyStore(
         monthCostThb: 0,
         monthCalls: 0,
         alert80DayKey: null,
+        naturalVoiceTags,
       };
       await db.runTransaction(async (tx) => {
         tx.create(keysCol.doc(rec.id), rec);
@@ -607,6 +676,22 @@ export function createFirestoreApiKeyStore(
         .map((d) => fromDoc(d.data() as Record<string, unknown>))
         .sort((a, b) => b.createdAtMs - a.createdAtMs)
         .map((k) => publicApiKey(k, nowMs));
+    },
+
+    async updatePersonalKeyTags(keyId, requester, naturalVoiceTags, nowMs = Date.now()) {
+      if (!SAFE_KEY_ID.test(keyId)) return null;
+      const ref = keysCol.doc(keyId);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return null;
+        const rec = fromDoc(snap.data() as Record<string, unknown>);
+        if (rec.kind !== 'personal') return null;
+        if (rec.ownerUid !== requester.uid && !requester.isOwner) return null;
+        if (rec.revokedAtMs !== null) throw new KeyInputError('Cannot update a revoked API key.');
+        const tags = normalizeKeyNaturalVoiceTags(naturalVoiceTags, true);
+        tx.update(ref, { naturalVoiceTags: tags });
+        return publicApiKey({ ...rec, naturalVoiceTags: tags }, nowMs);
+      });
     },
 
     async revokeKey(keyId, requester, nowMs = Date.now()) {
@@ -640,16 +725,36 @@ export function createFirestoreApiKeyStore(
     },
 
     async updateServiceKeyCap(keyId, dailyCostCapThb, nowMs = Date.now()) {
+      return this.updateServiceKey(keyId, { dailyCostCapThb }, nowMs);
+    },
+
+    async updateServiceKey(keyId, patch, nowMs = Date.now()) {
       if (!SAFE_KEY_ID.test(keyId)) throw new KeyInputError('Invalid service key id.');
-      const cap = normalizeDailyCostCapThb(dailyCostCapThb);
+      const hasCap = patch.dailyCostCapThb !== undefined;
+      const hasTags = patch.naturalVoiceTags !== undefined;
+      if (!hasCap && !hasTags) {
+        throw new KeyInputError('At least one of dailyCostCapThb or naturalVoiceTags is required.');
+      }
+      const cap = hasCap ? normalizeDailyCostCapThb(patch.dailyCostCapThb) : undefined;
+      const tags = hasTags ? normalizeKeyNaturalVoiceTags(patch.naturalVoiceTags, true) : undefined;
       const ref = keysCol.doc(keyId);
       return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists) throw new KeyInputError('Service key not found.');
         const rec = fromDoc(snap.data() as Record<string, unknown>);
         if (rec.kind !== 'service') throw new KeyInputError('Service key not found.');
-        tx.update(ref, { dailyCostCapThb: cap });
-        return publicApiKey({ ...rec, dailyCostCapThb: cap }, nowMs);
+        const update: Record<string, unknown> = {};
+        if (cap !== undefined) update.dailyCostCapThb = cap;
+        if (tags !== undefined) update.naturalVoiceTags = tags;
+        tx.update(ref, update);
+        return publicApiKey(
+          {
+            ...rec,
+            ...(cap !== undefined ? { dailyCostCapThb: cap } : {}),
+            ...(tags !== undefined ? { naturalVoiceTags: tags } : {}),
+          },
+          nowMs,
+        );
       });
     },
 
