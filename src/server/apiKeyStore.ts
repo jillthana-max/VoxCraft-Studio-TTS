@@ -23,6 +23,9 @@ export const MAX_ACTIVE_SERVICE_KEYS = 20;
 const COLLECTION_KEYS = 'apiKeys';
 const COLLECTION_HASHES = 'apiKeyHashes';
 const COLLECTION_DAILY_USAGE = 'apiKeyDailyUsage';
+const COLLECTION_COUNTERS = 'apiKeyCounters';
+const SERVICE_COUNTER_DOC_ID = 'service_global';
+const personalCounterDocId = (ownerUid: string) => `personal_${ownerUid}`;
 const SAFE_KEY_ID = /^key_[a-zA-Z0-9_-]{8,64}$/;
 const ON_BEHALF_OF_RE = /^line:([a-zA-Z0-9_-]{1,120})$/;
 
@@ -545,6 +548,14 @@ export function createMemoryApiKeyStore(): ApiKeyStore {
       return { dayKey: today, keyDayCalls: rec.dayCalls, ownerDayCalls: ownerUsed + 1 };
     },
 
+    /**
+     * Soft daily THB safety cap for owner-operated service keys (e.g. LINE AutoCut).
+     * SEC-014 note: actual Gemini token cost is only known after synthesis, so concurrent requests
+     * arriving right before the ฿500/day cap can overshoot slightly by the in-flight burst.
+     * This is acceptable because service keys are owner-only, bounded by `botPaidLimiter` (20 req/min,
+     * typically ฿0.03–฿0.50/req), do not debit user wallets, and `recordServiceKeyCost` persists
+     * actual spend atomically inside a Firestore transaction.
+     */
     async checkServiceKeyCap(keyId, nowMs = Date.now()) {
       const rec = byId.get(keyId);
       if (!rec || rec.kind !== 'service' || rec.revokedAtMs !== null) {
@@ -600,6 +611,7 @@ export function createFirestoreApiKeyStore(
   const keysCol = db.collection(COLLECTION_KEYS);
   const hashesCol = db.collection(COLLECTION_HASHES);
   const dailyUsageCol = db.collection(COLLECTION_DAILY_USAGE);
+  const countersCol = db.collection(COLLECTION_COUNTERS);
   const negativeCacheTtlMs = Math.max(0, opts?.negativeCacheTtlMs ?? DEFAULT_NEGATIVE_KEY_CACHE_TTL_MS);
   const negativeCacheMaxEntries = Math.max(1, opts?.negativeCacheMaxEntries ?? DEFAULT_NEGATIVE_KEY_CACHE_MAX_ENTRIES);
   const negativeCache = new Map<string, number>();
@@ -636,13 +648,6 @@ export function createFirestoreApiKeyStore(
       const name = normalizeName(input.name);
       const dailyCreditLimit = normalizeDailyCreditLimit(input.dailyCreditLimit);
       const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
-      const existing = await keysCol.where('ownerUid', '==', input.ownerUid).get();
-      const activeCount = existing.docs
-        .map((d) => fromDoc(d.data() as Record<string, unknown>))
-        .filter((k) => k.kind === 'personal' && !k.revokedAtMs).length;
-      if (activeCount >= MAX_ACTIVE_PERSONAL_KEYS) {
-        throw new KeyInputError(`Active API key limit reached (${MAX_ACTIVE_PERSONAL_KEYS}). Revoke an unused key first.`);
-      }
       const { secret, prefix, hash } = generateApiKeySecret('personal');
       const rec: ApiKeyRecord = {
         id: newKeyId(),
@@ -667,7 +672,22 @@ export function createFirestoreApiKeyStore(
         alert80DayKey: null,
         naturalVoiceTags,
       };
+      const counterRef = countersCol.doc(personalCounterDocId(input.ownerUid));
       await db.runTransaction(async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        let activeCount: number;
+        if (counterSnap.exists) {
+          activeCount = Math.max(0, Number(counterSnap.get('activeCount') ?? 0));
+        } else {
+          const existing = await tx.get(keysCol.where('ownerUid', '==', input.ownerUid));
+          activeCount = existing.docs
+            .map((d) => fromDoc(d.data() as Record<string, unknown>))
+            .filter((k) => k.kind === 'personal' && !k.revokedAtMs).length;
+        }
+        if (activeCount >= MAX_ACTIVE_PERSONAL_KEYS) {
+          throw new KeyInputError(`Active API key limit reached (${MAX_ACTIVE_PERSONAL_KEYS}). Revoke an unused key first.`);
+        }
+        tx.set(counterRef, { activeCount: activeCount + 1, updatedAtMs: nowMs }, { merge: true });
         tx.create(keysCol.doc(rec.id), rec);
         tx.create(hashesCol.doc(hash), { keyId: rec.id, createdAtMs: nowMs });
       });
@@ -679,13 +699,6 @@ export function createFirestoreApiKeyStore(
       const name = normalizeName(input.name);
       const dailyCostCapThb = normalizeDailyCostCapThb(input.dailyCostCapThb);
       const naturalVoiceTags = normalizeKeyNaturalVoiceTags(input.naturalVoiceTags);
-      const existing = await keysCol.where('kind', '==', 'service').get();
-      const activeCount = existing.docs
-        .map((d) => fromDoc(d.data() as Record<string, unknown>))
-        .filter((k) => !k.revokedAtMs).length;
-      if (activeCount >= MAX_ACTIVE_SERVICE_KEYS) {
-        throw new KeyInputError(`Active service key limit reached (${MAX_ACTIVE_SERVICE_KEYS}). Revoke an unused key first.`);
-      }
       const { secret, prefix, hash } = generateApiKeySecret('service');
       const rec: ApiKeyRecord = {
         id: newKeyId(),
@@ -710,7 +723,22 @@ export function createFirestoreApiKeyStore(
         alert80DayKey: null,
         naturalVoiceTags,
       };
+      const counterRef = countersCol.doc(SERVICE_COUNTER_DOC_ID);
       await db.runTransaction(async (tx) => {
+        const counterSnap = await tx.get(counterRef);
+        let activeCount: number;
+        if (counterSnap.exists) {
+          activeCount = Math.max(0, Number(counterSnap.get('activeCount') ?? 0));
+        } else {
+          const existing = await tx.get(keysCol.where('kind', '==', 'service'));
+          activeCount = existing.docs
+            .map((d) => fromDoc(d.data() as Record<string, unknown>))
+            .filter((k) => !k.revokedAtMs).length;
+        }
+        if (activeCount >= MAX_ACTIVE_SERVICE_KEYS) {
+          throw new KeyInputError(`Active service key limit reached (${MAX_ACTIVE_SERVICE_KEYS}). Revoke an unused key first.`);
+        }
+        tx.set(counterRef, { activeCount: activeCount + 1, updatedAtMs: nowMs }, { merge: true });
         tx.create(keysCol.doc(rec.id), rec);
         tx.create(hashesCol.doc(hash), { keyId: rec.id, createdAtMs: nowMs });
       });
@@ -760,7 +788,17 @@ export function createFirestoreApiKeyStore(
         if (requester.expectedKind && rec.kind !== requester.expectedKind) return false;
         if (rec.kind === 'service' && !requester.isOwner) return false;
         if (rec.kind === 'personal' && rec.ownerUid !== requester.uid && !requester.isOwner) return false;
-        if (!rec.revokedAtMs) tx.update(ref, { revokedAtMs: nowMs });
+        if (!rec.revokedAtMs) {
+          const counterRef = countersCol.doc(
+            rec.kind === 'service' ? SERVICE_COUNTER_DOC_ID : personalCounterDocId(rec.ownerUid),
+          );
+          const counterSnap = await tx.get(counterRef);
+          tx.update(ref, { revokedAtMs: nowMs });
+          if (counterSnap.exists) {
+            const nextCount = Math.max(0, Number(counterSnap.get('activeCount') ?? 0) - 1);
+            tx.set(counterRef, { activeCount: nextCount, updatedAtMs: nowMs }, { merge: true });
+          }
+        }
         return true;
       });
     },
@@ -777,6 +815,7 @@ export function createFirestoreApiKeyStore(
         });
         deleted += 1;
       }
+      await countersCol.doc(personalCounterDocId(ownerUid)).delete().catch(() => undefined);
       return deleted;
     },
 
@@ -915,6 +954,14 @@ export function createFirestoreApiKeyStore(
       });
     },
 
+    /**
+     * Soft daily THB safety cap for owner-operated service keys (e.g. LINE AutoCut).
+     * SEC-014 note: actual Gemini token cost is only known after synthesis, so concurrent requests
+     * arriving right before the ฿500/day cap can overshoot slightly by the in-flight burst.
+     * This is acceptable because service keys are owner-only, bounded by `botPaidLimiter` (20 req/min,
+     * typically ฿0.03–฿0.50/req), do not debit user wallets, and `recordServiceKeyCost` persists
+     * actual spend atomically inside a Firestore transaction.
+     */
     async checkServiceKeyCap(keyId, nowMs = Date.now()) {
       const snap = await keysCol.doc(keyId).get();
       if (!snap.exists) throw new KeyInputError('Service key not found or revoked.');

@@ -39,7 +39,7 @@
 ## กฎ Firestore / Storage (`firestore.rules`, `storage.rules`)
 - ไม่มีอีเมลในกฎ — ตรวจ `request.auth.uid == userId` + claim `vcRole` + email verified
 - `users/{uid}/recordings` client **สร้างไม่ได้** (เซิร์ฟเวอร์เขียน), แก้ได้แค่ `title`, ลบได้
-- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `config`, `apiKeys`, `apiKeyHashes`, `legalAcceptances` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
+- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `voiceCounters`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `slipCounters`, `config`, `apiKeys`, `apiKeyHashes`, `apiKeyCounters`, `apiKeyDailyUsage`, `legalAcceptances` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
 - deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
 ## Rate limit (หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
@@ -61,8 +61,9 @@
 
 ## ความทนทานของเซิร์ฟเวอร์
 - promise ที่ไม่มีใครดัก → log แล้วทำงานต่อ; exception ที่หลุด → log แล้ว exit (Cloud Run เปิดใหม่)
-- error ใน route → 500 `Internal server error` ไม่เปิดเผยรายละเอียด; JSON ผิดรูป → 400; body ใหญ่เกิน → 413
-- header ความปลอดภัย (`src/server/httpHardening.ts`): HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, CSP แบบ **report-only** (ยังไม่บังคับ — backlog), ปิด `X-Powered-By`
+- error ใน route → 500 `Internal server error` ไม่เปิดเผยรายละเอียด; upstream error จาก Gemini/Google API ถูก map เป็นข้อความ generic + stable code (`src/server/upstreamErrors.ts`) โดย log ข้อความ raw ที่เซ็นเซอร์ secret แล้วไว้ฝั่งเซิร์ฟเวอร์เท่านั้น (SEC-016); JSON ผิดรูป → 400; body ใหญ่เกิน → 413
+- การโคลนเสียง (`/api/voices/replicate`): บังคับเก็บไฟล์เสียงยินยอมลง `consent/{uid}/{voiceRef}.audio` เสมอ (`src/server/voiceValidation.ts`, SEC-011) หากเก็บไม่สำเร็จจะลบเสียงที่ Gemini และคืนเครดิตทันที
+- header ความปลอดภัย (`src/server/httpHardening.ts`): HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, CSP แบบ **report-only** โดยถอด `'unsafe-inline'` ออกจาก `script-src` แล้ว (SEC-012; รอตรวจไม่พบ violation ก่อน enforce ตาม `BL-062`), ปิด `X-Powered-By`
 - ขนาด body (`src/server/httpHardening.ts`, `src/server/floodGuards.ts`): route ทั่วไปจำกัด **1MB**; route อัปโหลดขนาดใหญ่ (`/api/tts/transcribe` 35MB, `/api/voices/replicate` 35MB, `/api/credits/slips` 12MB) จะ **parse body หลังผ่านด่าน auth, rate limit และเงื่อนไขการใช้งานแล้วเท่านั้น** — ผู้ที่ยังไม่ยืนยันตัวตนไม่สามารถทำให้เซิร์ฟเวอร์อ่านหรือ buffer เกิน 1MB ได้
 - `trust proxy` เปิด → `req.ip` เป็น IP จริงของผู้ใช้บน Cloud Run (rate limit แยกคนได้ถูก)
 

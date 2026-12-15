@@ -34,4 +34,10 @@ test('securityHeaders sets HSTS, frame denial, nosniff, referrer policy and repo
     assert.ok(csp.includes(part), part);
   }
   assert.equal(headers['content-security-policy'], undefined, 'CSP is not enforced yet');
+  const scriptSrc = csp
+    .split(';')
+    .map((d) => d.trim())
+    .find((d) => d.startsWith('script-src '));
+  assert.ok(scriptSrc, 'script-src directive present');
+  assert.equal(scriptSrc.includes("'unsafe-inline'"), false, "script-src must not allow 'unsafe-inline' (SEC-012)");
 });

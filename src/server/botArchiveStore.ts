@@ -556,10 +556,52 @@ export async function saveBotDirect(params: {
   });
 }
 
+export function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 9 || code === 'FAILED_PRECONDITION' || code === 'failed-precondition') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('FAILED_PRECONDITION') || /requires an index/i.test(msg);
+}
+
+/**
+ * Queries `botArchive/summary/records` using an owner-scoped composite index when
+ * `ownerFilter` excludes legacy records, falling back to the global latest-200 scan
+ * with a warning if the Firestore composite index has not been deployed yet.
+ */
+export async function queryBotArchiveRecords(
+  db: Firestore,
+  ownerFilter?: BotOwnerFilter,
+  limit = 200,
+  warn: (msg: string) => void = (m) => console.warn(m),
+) {
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit) || 200));
+  const col = db.collection(BOT_RECORDS_COLLECTION_PATH);
+  if (ownerFilter && !ownerFilter.includeLegacy) {
+    try {
+      return await col
+        .where('ownerUid', '==', ownerFilter.ownerUid)
+        .orderBy('createdAtMs', 'desc')
+        .limit(safeLimit)
+        .get();
+    } catch (err) {
+      if (!isMissingIndexError(err)) throw err;
+      warn(
+        '[bot-archive] Missing Firestore composite index for botArchive/summary/records ' +
+          '(ownerUid ASC, createdAtMs DESC). Falling back to latest-200 global scan. ' +
+          'Deploy firestore.indexes.json to ensure owner-scoped history scales across users.',
+      );
+    }
+  }
+  return col.orderBy('createdAtMs', 'desc').limit(200).get();
+}
+
 export async function getBotArchiveSnapshot(options?: {
   forceCleanup?: boolean;
   ownerUid?: string;
   includeLegacy?: boolean;
+  /** Optional max records to fetch (1–200, default 200). */
+  limit?: number;
   /** When true (personal_key / service_key), never expose global ledger, storageBackend, lastPurgedCount, or allow forceCleanup. */
   scopedView?: boolean;
 }): Promise<BotHistoryResponse> {
@@ -576,11 +618,7 @@ export async function getBotArchiveSnapshot(options?: {
   try {
     const services = getAdminServices();
     if (services) {
-      const recordsPromise = services.db
-        .collection(BOT_RECORDS_COLLECTION_PATH)
-        .orderBy('createdAtMs', 'desc')
-        .limit(200)
-        .get();
+      const recordsPromise = queryBotArchiveRecords(services.db, ownerFilter, options?.limit ?? 200);
       const [summarySnap, recordsSnap] = scopedView
         ? [null, await recordsPromise]
         : await Promise.all([services.db.doc(BOT_SUMMARY_DOC_PATH).get(), recordsPromise]);
