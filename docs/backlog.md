@@ -40,7 +40,7 @@
 | ID | งาน | P |
 |---|---|---|
 | BL-042 | security audit เต็มรูปแบบ (OWASP Top 10) หลังเปลี่ยนระบบสิทธิ์ | P1 |
-| BL-045 | ให้ทนายตรวจประเด็น ⚖️ ใน [privacy-data.md](privacy-data.md) (เสียง = biometric?, ส่งข้อมูลต่างประเทศ, เก็บสลิปนานเท่าไร) และกำหนดช่องทางติดต่อเรื่องข้อมูล | P1 |
+| BL-045 | ให้ทนายตรวจประเด็น ⚖️ ใน [privacy-data.md](privacy-data.md) (เสียง = biometric?, ส่งข้อมูลต่างประเทศ, เก็บสลิปนานเท่าไร) และตั้งค่า `LEGAL_CONTACT_EMAIL` จริงก่อนเปิดสาธารณะ | P1 |
 
 ## 🔧 เรื่องเล็กจาก code review เฟส 1 (เลื่อนไว้)
 
@@ -58,6 +58,7 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| — | ดึงอีเมลติดต่อทางกฎหมายจาก `LEGAL_CONTACT_EMAIL` ผ่าน `GET /api/health` แทน placeholder ตอน render (ไม่เปลี่ยนเวอร์ชันเอกสาร) + ส่งต่อจาก GitHub variable ใน `deploy.yml` | branch `feat/legal-contact-env` |
 | SEC-005, 007, 008, 009 | ความปลอดภัยการคิดเงิน/ความเป็นส่วนตัว/สิทธิ์: วัดความยาวเสียง non-WAV ฝั่งเซิร์ฟเวอร์ (รวม WebM Cluster/Block) + `countTokens`/ประมาณขึ้นบนแบบปลอดภัย, ลบคลังบอทและสลิปแบบ batch ตอนลบบัญชี, บังคับด่านยอมรับเงื่อนไขสำหรับ Personal API Key (cache 60 วิ), ล้าง `vcRole` + `revokeRefreshTokens` เมื่อถอดสิทธิ์/ลดระดับ | branch `fix/sec-billing-privacy` |
 | SEC-001, SEC-002, SEC-010 | แก้ช่องโหว่ขอบเขตบอทจาก security audit (`BL-042`): `GET /api/bot/history` แยกสรุปยอด/ซ่อน global metadata และจำกัด `?cleanup=1` เฉพาะ owner, แยกเพดาน `BOT_LIMIT_*` เฉพาะ owner/free role + เพิ่ม `API_KEY_LIMIT_DAILY_SPEAK` (500/วันต่อคีย์และต่อบัญชี), และตรวจเครดิตรวมก่อนรัน `naturalVoice` director พร้อมคืนเงิน director เมื่อสังเคราะห์เสียงพัง | branch `fix/sec-bot-scope` |
 | SEC-003, SEC-004, SEC-006 | อุดช่องโหว่ flood/OOM/batch จาก security audit: เพิ่ม pre-auth per-IP limiter + failed-auth cooldown + negative API key cache + `DELETE /mcp` rate limit, ย้าย body parser 12/35 MB ไปหลัง auth gate, และจำกัด MCP JSON-RPC batch ≤ 10 รายการ (≤ 5 `tools/call`) พร้อมหัก rate limit ต่อรายการ | branch `fix/sec-flood-guards` |

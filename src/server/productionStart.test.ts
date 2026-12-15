@@ -28,7 +28,13 @@ test(
     const port = await freePort();
     const child = spawn(process.execPath, ['server.js'], {
       cwd: root,
-      env: { ...process.env, NODE_ENV: 'production', PORT: String(port), ALLOW_MEMORY_CREDIT_STORE: 'true' },
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        PORT: String(port),
+        ALLOW_MEMORY_CREDIT_STORE: 'true',
+        LEGAL_CONTACT_EMAIL: 'legal-contact@example.com',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     try {
@@ -45,7 +51,11 @@ test(
 
       const health = await fetch(`http://localhost:${port}/api/health`);
       assert.equal(health.status, 200);
-      assert.equal((await health.json()).ok, true);
+      const healthJson = await health.json();
+      assert.equal(healthJson.ok, true);
+      assert.equal(healthJson.authRequired, true);
+      assert.equal(healthJson.mcpPath, '/mcp');
+      assert.equal(healthJson.legalContactEmail, 'legal-contact@example.com');
 
       const spa = await fetch(`http://localhost:${port}/some/client/route`);
       assert.equal(spa.status, 200);

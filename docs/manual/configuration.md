@@ -20,6 +20,7 @@
 | `AUTH_FAIL_LIMIT_PER_MIN` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งที่ยืนยันตัวตนล้มเหลวต่อ IP ต่อนาที ก่อนติดคูลดาวน์ 429 + `Retry-After` (ค่าเริ่มต้น 10) |
 | `PORT` | | `.env` (ตอนนี้ 6060) | Cloud Run ตั้งให้ (8080) | พอร์ตเซิร์ฟเวอร์ |
 | `APP_URL` | | `.env` | GitHub variable `APP_URL` | URL ของแอป |
+| `LEGAL_CONTACT_EMAIL` | | `.env` | GitHub variable `LEGAL_CONTACT_EMAIL` (ไม่บังคับ) | อีเมลติดต่อสาธารณะสำหรับหน้าเงื่อนไขการใช้งานและนโยบายความเป็นส่วนตัว (เปิดเผยผ่าน `GET /api/health`; ไม่ใช่ความลับ; ว่างหรือผิดรูปแบบ = แสดงข้อความกลางแทน) |
 | `FIREBASE_PROJECT_ID` / `FIREBASE_DATABASE_ID` / `FIREBASE_STORAGE_BUCKET` | | ไม่ต้อง | ไม่ต้อง | override ค่าใน `firebase-applet-config.json` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | | ไม่แนะนำ | ไม่ต้อง | ไฟล์ service account; ใช้ `gcloud auth application-default login` แทนดีกว่า |
 | `NODE_ENV` | | — | `production` (ใน Docker) | production = เสิร์ฟ `dist/` แทน Vite |
@@ -30,4 +31,4 @@
 - server อ่าน `projectId`, `firestoreDatabaseId`, `storageBucket` จากไฟล์นี้ใน working directory (ถ้าไม่มี env override)
 
 ## GitHub repository variables (ตั้งโดย `scripts/gcp-bootstrap.sh`)
-`GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_RUNTIME_SA`, `GCP_BUILD_SA`, `APP_URL` — ไม่ใช่ความลับ (เป็นชื่อ/ตัวระบุ)
+`GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_RUNTIME_SA`, `GCP_BUILD_SA`, `APP_URL`, และ `LEGAL_CONTACT_EMAIL` (ไม่บังคับ — เจ้าของตั้งเองได้ใน Settings → Secrets and variables → Actions → Variables) — ไม่ใช่ความลับ (เป็นชื่อ/ตัวระบุ/ข้อมูลสาธารณะ)
