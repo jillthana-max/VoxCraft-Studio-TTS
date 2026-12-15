@@ -11,8 +11,8 @@ function sha256(prefix: string, value: unknown): string {
 }
 
 /** Same fingerprint ⇔ the generated audio would be requested with exactly the same inputs. */
-export function buildSpeakFingerprint(input: BotSpeakInput): string {
-  return sha256('speak', [
+export function buildSpeakFingerprint(input: BotSpeakInput, scopeUid?: string): string {
+  const fields: unknown[] = [
     input.text,
     input.voice,
     input.language,
@@ -22,15 +22,22 @@ export function buildSpeakFingerprint(input: BotSpeakInput): string {
     input.model,
     input.ultraHuman,
     input.format,
-  ]);
+  ];
+  if (scopeUid) fields.push(scopeUid);
+  return sha256('speak', fields);
 }
 
-export function buildDirectFingerprint(input: {
-  segments: string[];
-  language: string;
-}): string {
+export function buildDirectFingerprint(
+  input: {
+    segments: string[];
+    language: string;
+  },
+  scopeUid?: string,
+): string {
   // v2 prefix avoids colliding with legacy segment-splitting directCache entries
-  return sha256('direct2', [input.segments, input.language]);
+  const fields: unknown[] = [input.segments, input.language];
+  if (scopeUid) fields.push(scopeUid);
+  return sha256('direct2', fields);
 }
 
 /** Identical work started while the first copy is still running shares that copy's result. */

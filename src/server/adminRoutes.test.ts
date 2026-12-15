@@ -4,6 +4,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { DEFAULT_PACKS } from '../shared/pricing.ts';
 import { createAdminRouter, summarize } from './adminRoutes.ts';
+import { createMemoryApiKeyStore } from './apiKeyStore.ts';
 import { createConfigStore, createMemoryConfigBackend } from './configStore.ts';
 import { createMemoryCreditStore, type DayStats } from './creditStore.ts';
 import { createMemorySlipRepo, createSlipService } from './slipStore.ts';
@@ -41,6 +42,7 @@ async function startApp() {
   const credits = createMemoryCreditStore();
   const config = createConfigStore(createMemoryConfigBackend());
   const slips = createSlipService({ repo: createMemorySlipRepo(), credits, getPacks: async () => DEFAULT_PACKS });
+  const apiKeys = createMemoryApiKeyStore();
   const app = express();
   app.use(express.json());
   app.use((_req, res, next) => {
@@ -53,6 +55,7 @@ async function startApp() {
       credits,
       config,
       slips,
+      apiKeys,
       readSlipImage: async () => null,
       findUserByEmail: async (email) => (email === 'u@example.com' ? { uid: 'u1', email } : null),
       roleOfEmail: () => 'user',
@@ -60,7 +63,7 @@ async function startApp() {
   );
   const server = app.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/admin`;
-  return { credits, base, close: () => server.close() };
+  return { credits, apiKeys, base, close: () => server.close() };
 }
 
 const post = (url: string, body: unknown) =>
@@ -116,6 +119,37 @@ test('pricing and payment info validation errors answer 400', async () => {
       body: JSON.stringify({ bankName: 'x'.repeat(121) }),
     });
     assert.equal(pay.status, 400);
+  } finally {
+    t.close();
+  }
+});
+
+test('service-keys routes create, list, update cap, and revoke service keys', async () => {
+  const t = await startApp();
+  try {
+    const createRes = await post(`${t.base}/service-keys`, { name: 'LINE AutoCut' });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { secret: string; key: { id: string; dailyCostCapThb: number } };
+    assert.ok(created.secret.startsWith('vxs_'));
+    assert.equal(created.key.dailyCostCapThb, 500);
+
+    const patchRes = await fetch(`${t.base}/service-keys/${created.key.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyCostCapThb: 750 }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal((await patchRes.json()).key.dailyCostCapThb, 750);
+
+    const listRes = await fetch(`${t.base}/service-keys`);
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as { keys: Array<{ id: string; dailyCostCapThb: number }> };
+    assert.equal(listData.keys.length, 1);
+    assert.equal(listData.keys[0].dailyCostCapThb, 750);
+
+    const delRes = await fetch(`${t.base}/service-keys/${created.key.id}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    assert.equal(await t.apiKeys.verifyKey(created.secret), null);
   } finally {
     t.close();
   }

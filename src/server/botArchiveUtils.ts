@@ -48,6 +48,10 @@ export interface BotHistoryRecord {
   hasAudio: boolean;
   /** Fingerprint of the generation inputs; identical requests reuse this file. */
   requestHash?: string;
+  /** Account or virtual on-behalf-of owner who generated this record (absent for legacy owner records). */
+  ownerUid?: string;
+  /** ID of the personal or service API key that created this record, if any. */
+  apiKeyId?: string;
 }
 
 export interface BotHistoryResponse {

@@ -3,6 +3,7 @@
  * credit adjustments and revenue vs Gemini cost. The /api gate already restricts this to the owner.
  */
 import express from 'express';
+import { KeyInputError, type ApiKeyStore } from './apiKeyStore.ts';
 import type { StudioRole } from './authGuard.ts';
 import { ConfigValidationError, type ConfigStore } from './configStore.ts';
 import { CreditInputError, InsufficientCreditsError, type CreditStore, type DayStats } from './creditStore.ts';
@@ -15,6 +16,7 @@ export interface AdminDeps {
   credits: CreditStore;
   config: ConfigStore;
   slips: SlipService;
+  apiKeys?: ApiKeyStore;
   readSlipImage(path: string): Promise<Buffer | null>;
   findUserByEmail(email: string): Promise<{ uid: string; email: string } | null>;
   roleOfEmail(email: string): StudioRole | null;
@@ -53,7 +55,7 @@ function dayCount(from: string, to: string): number | null {
 
 function sendAdminError(res: express.Response, err: unknown): boolean {
   if (sendSlipError(res, err)) return true;
-  if (err instanceof ConfigValidationError || err instanceof CreditInputError) {
+  if (err instanceof ConfigValidationError || err instanceof CreditInputError || err instanceof KeyInputError) {
     res.status(400).json({ code: 'BAD_INPUT', error: err.message });
     return true;
   }
@@ -177,6 +179,54 @@ export function createAdminRouter(deps: AdminDeps) {
     }
     const days = await deps.credits.getStats(from, to);
     res.json({ days, totals: summarize(days) });
+  }));
+
+  // ---- service keys (LINE AutoCut, spec §5.12)
+  router.get('/service-keys', route(async (_req, res) => {
+    if (!deps.apiKeys) {
+      res.status(503).json({ error: 'API key store is not configured.' });
+      return;
+    }
+    res.json({ keys: await deps.apiKeys.listServiceKeys() });
+  }));
+  router.post('/service-keys', route(async (req, res) => {
+    if (!deps.apiKeys) {
+      res.status(503).json({ error: 'API key store is not configured.' });
+      return;
+    }
+    const authUser = res.locals.authUser as { uid: string; email?: string };
+    const { name, dailyCostCapThb } = req.body ?? {};
+    const created = await deps.apiKeys.createServiceKey({
+      ownerUid: authUser.uid,
+      ownerEmail: authUser.email || '',
+      name,
+      dailyCostCapThb,
+    });
+    res.status(201).json(created);
+  }));
+  router.patch('/service-keys/:id', route(async (req, res) => {
+    if (!deps.apiKeys) {
+      res.status(503).json({ error: 'API key store is not configured.' });
+      return;
+    }
+    const key = await deps.apiKeys.updateServiceKeyCap(req.params.id, req.body?.dailyCostCapThb);
+    res.json({ key });
+  }));
+  router.delete('/service-keys/:id', route(async (req, res) => {
+    if (!deps.apiKeys) {
+      res.status(503).json({ error: 'API key store is not configured.' });
+      return;
+    }
+    const revoked = await deps.apiKeys.revokeKey(req.params.id, {
+      uid: adminUid(res),
+      isOwner: true,
+      expectedKind: 'service',
+    });
+    if (!revoked) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'Service key not found.' });
+      return;
+    }
+    res.json({ revoked: true, id: req.params.id });
   }));
 
   // ---- retention cleanup (BL-041): purges expired 1-year voice consent & deleted legal records

@@ -42,15 +42,34 @@ export interface DirectResult {
   usage: UsageCostSummary;
 }
 
+export interface BotRequestContext {
+  /** Owner UID (or virtual on-behalf-of UID) for dedup and archive isolation. */
+  scopeUid?: string;
+  /** ID of the API key that initiated the request, if any. */
+  apiKeyId?: string;
+  /** Billing actor passed to synthesize/direct for single-path charging via withCharge. */
+  payer?: BillingActor;
+  /** Runs BEFORE cache lookup to ensure voice ownership cannot be bypassed via dedup cache. */
+  checkVoice?: () => Promise<void>;
+}
+
 export interface BotServiceDeps {
   limits: BotLimits;
   synthesize: (input: BotSpeakInput, payer?: BillingActor) => Promise<GeneratedSpeech>;
   direct: (input: Omit<DirectInput, 'forceNew'>, payer?: BillingActor) => Promise<DirectResult>;
   findReusableSpeech: (
     hash: string,
+    ownerUid?: string,
   ) => Promise<{ archiveId: string; buffer: Buffer; speech: Omit<GeneratedSpeech, 'buffer'> } | null>;
   /** Stores the audio and charges the usage ledger; returns the archive id ('' when archiving failed). */
-  archiveSpeech: (args: { hash: string; input: BotSpeakInput; speech: GeneratedSpeech; source: 'mcp' | 'api' }) => Promise<string>;
+  archiveSpeech: (args: {
+    hash: string;
+    input: BotSpeakInput;
+    speech: GeneratedSpeech;
+    source: 'mcp' | 'api';
+    ownerUid?: string;
+    apiKeyId?: string;
+  }) => Promise<string>;
   findCachedDirect: (hash: string) => Promise<DirectResult | null>;
   /** Caches the result and charges the usage ledger. */
   saveDirect: (args: { hash: string; result: DirectResult; source: 'mcp' | 'api' }) => Promise<void>;
@@ -90,12 +109,28 @@ export function createBotService(deps: BotServiceDeps) {
     if (!check.allowed) throw new BotLimitError(check.code, check.message);
   }
 
+  function normalizeContext(ctxOrPayer?: BotRequestContext | BillingActor): BotRequestContext | undefined {
+    if (!ctxOrPayer) return undefined;
+    if ('uid' in ctxOrPayer && 'role' in ctxOrPayer && 'actor' in ctxOrPayer) {
+      return { payer: ctxOrPayer };
+    }
+    return ctxOrPayer;
+  }
+
   return {
-    async speak(input: BotSpeakInput, source: 'mcp' | 'api', payer?: BillingActor): Promise<SpeakResult> {
-      const hash = buildSpeakFingerprint(input);
+    async speak(
+      input: BotSpeakInput,
+      source: 'mcp' | 'api',
+      ctxOrPayer?: BotRequestContext | BillingActor,
+    ): Promise<SpeakResult> {
+      const ctx = normalizeContext(ctxOrPayer);
+      // Check voice access BEFORE cache lookup so custom voices cannot be accessed via dedup cache
+      if (ctx?.checkVoice) await ctx.checkVoice();
+
+      const hash = buildSpeakFingerprint(input, ctx?.scopeUid);
 
       if (!input.forceNew) {
-        const hit = await deps.findReusableSpeech(hash);
+        const hit = await deps.findReusableSpeech(hash, ctx?.scopeUid);
         if (hit) {
           return { ...hit.speech, buffer: hit.buffer, archiveId: hit.archiveId, reused: true, usage: freeUsage(hit.speech.usage) };
         }
@@ -105,16 +140,28 @@ export function createBotService(deps: BotServiceDeps) {
 
       const key = input.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
       const { value, shared } = await speakInFlight.run(key, async () => {
-        const speech = await deps.synthesize(input, payer);
-        const archiveId = await deps.archiveSpeech({ hash, input, speech, source });
+        const speech = await deps.synthesize(input, ctx?.payer);
+        const archiveId = await deps.archiveSpeech({
+          hash,
+          input,
+          speech,
+          source,
+          ownerUid: ctx?.scopeUid,
+          apiKeyId: ctx?.apiKeyId,
+        });
         return { ...speech, archiveId, reused: false };
       });
       return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : value;
     },
 
-    async direct(input: DirectInput, source: 'mcp' | 'api', payer?: BillingActor): Promise<DirectServiceResult> {
+    async direct(
+      input: DirectInput,
+      source: 'mcp' | 'api',
+      ctxOrPayer?: BotRequestContext | BillingActor,
+    ): Promise<DirectServiceResult> {
+      const ctx = normalizeContext(ctxOrPayer);
       const { forceNew, ...request } = input;
-      const hash = buildDirectFingerprint(request);
+      const hash = buildDirectFingerprint(request, ctx?.scopeUid);
 
       if (!forceNew) {
         const hit = await deps.findCachedDirect(hash);
@@ -125,7 +172,7 @@ export function createBotService(deps: BotServiceDeps) {
 
       const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
       const { value, shared } = await directInFlight.run(key, async () => {
-        const result = await deps.direct(request, payer);
+        const result = await deps.direct(request, ctx?.payer);
         await deps.saveDirect({ hash, result, source });
         return result;
       });

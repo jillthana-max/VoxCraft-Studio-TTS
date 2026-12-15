@@ -50,6 +50,7 @@ export function TopBar({
       shortLabel: t(locale, 'navHistoryShort'),
       count: historyCount > 0 ? historyCount : undefined,
     },
+    { id: 'keys', label: t(locale, 'navKeys'), shortLabel: t(locale, 'navKeysShort') },
     ...(role === 'owner'
       ? [
           {

@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type { PaidFeature } from '../shared/pricing.ts';
+import type { ApiActor } from './apiAccess.ts';
 import type { StudioRole } from './authGuard.ts';
 import { getBangkokDayKey } from './botArchiveUtils.ts';
 
@@ -56,7 +57,7 @@ export interface DayStats {
 export interface UsageRecord {
   uid: string;
   role: StudioRole;
-  actor?: 'user' | 'bot';
+  actor?: ApiActor;
   source?: 'web' | 'api' | 'mcp';
   feature: PaidFeature;
   model: string;

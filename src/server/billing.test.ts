@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryCreditStore, InsufficientCreditsError } from './creditStore.ts';
+import { createMemoryApiKeyStore, KeyDailyLimitError, ServiceKeyCapError } from './apiKeyStore.ts';
 import { isFreeRole, withCharge } from './billing.ts';
 
 const quote = { credits: 40, feature: 'speak' as const, model: 'gemini-3.8-flash-tts', units: 100 };
@@ -82,4 +83,76 @@ test('a failing usage record does not fail a paid call', async () => {
   const r = await withCharge({ store }, userActor, quote, async () => ({ usage }));
   assert.equal(r.charged, 40);
   assert.equal(await store.getBalance('u1'), 60);
+});
+
+test('personal key charges owner wallet, enforces dailyCreditLimit, and refunds both on failure', async () => {
+  const { store } = await setup(200);
+  const apiKeys = createMemoryApiKeyStore();
+  const { key } = await apiKeys.createPersonalKey({
+    ownerUid: 'u1',
+    ownerEmail: 'u1@example.com',
+    name: 'Test Key',
+    dailyCreditLimit: 60,
+  });
+
+  const actor = {
+    uid: 'u1',
+    role: 'user' as const,
+    actor: 'personal_key' as const,
+    apiKey: { id: key.id, name: key.name, kind: 'personal' as const, dailyCreditLimit: 60 },
+  };
+
+  // First call: 40 credits OK
+  const r1 = await withCharge({ store, apiKeys }, actor, quote, async () => ({ usage }));
+  assert.equal(r1.charged, 40);
+  assert.equal(await store.getBalance('u1'), 160);
+
+  // Second call: 40 + 40 = 80 > 60 daily limit → rejected before charging wallet
+  await assert.rejects(() => withCharge({ store, apiKeys }, actor, quote, async () => ({ usage })), KeyDailyLimitError);
+  assert.equal(await store.getBalance('u1'), 160);
+
+  // Failed call with 20 credits: refunds both wallet and daily key quota
+  const smallQuote = { ...quote, credits: 20 };
+  await assert.rejects(
+    () =>
+      withCharge({ store, apiKeys }, actor, smallQuote, async () => {
+        throw new Error('upstream fail');
+      }),
+    /upstream fail/,
+  );
+  assert.equal(await store.getBalance('u1'), 160);
+  // Quota was released so 20 credits can still succeed
+  const r2 = await withCharge({ store, apiKeys }, actor, smallQuote, async () => ({ usage }));
+  assert.equal(r2.charged, 20);
+  assert.equal(await store.getBalance('u1'), 140);
+});
+
+test('service key is free for wallet, tracks cost, and blocks at daily THB cap', async () => {
+  const { store } = await setup(0);
+  const apiKeys = createMemoryApiKeyStore();
+  const { key } = await apiKeys.createServiceKey({
+    ownerUid: 'owner-1',
+    ownerEmail: 'owner@example.com',
+    name: 'LINE AutoCut',
+    dailyCostCapThb: 10,
+  });
+
+  const actor = {
+    uid: 'owner-1',
+    role: 'owner' as const,
+    actor: 'service_key' as const,
+    apiKey: { id: key.id, name: key.name, kind: 'service' as const, dailyCreditLimit: null },
+  };
+
+  // Call costing 10 THB succeeds with 0 credits charged
+  const r = await withCharge({ store, apiKeys }, actor, { ...quote, credits: 0 }, async () => ({
+    usage: { estimatedCostThb: 10 },
+  }));
+  assert.equal(r.charged, 0);
+
+  // Next call is rejected because 10 >= 10 cap
+  await assert.rejects(
+    () => withCharge({ store, apiKeys }, actor, { ...quote, credits: 0 }, async () => ({ usage: { estimatedCostThb: 1 } })),
+    ServiceKeyCapError,
+  );
 });

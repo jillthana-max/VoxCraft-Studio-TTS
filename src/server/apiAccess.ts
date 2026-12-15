@@ -5,12 +5,21 @@
  */
 import type { StudioRole } from './authGuard.ts';
 
+export type ApiActor = 'user' | 'bot' | 'personal_key' | 'service_key';
 export type ApiAccess = { ok: true } | { ok: false; status: 401 | 402 | 403; code: string };
 
 export function classifyApiPath(path: string, method: string) {
   const p = path.toLowerCase().replace(/\/+$/, '') || '/';
+  const m = method.toUpperCase();
+  const botHistory = p === '/bot/history' || p.startsWith('/bot/history/');
+  const botHistoryItem = p.startsWith('/bot/history/');
+  const botUsage = p === '/bot/usage' || p.startsWith('/bot/usage/');
   return {
-    ownerOnly: p.startsWith('/bot/history') || p.startsWith('/bot/usage'),
+    botHistory,
+    botHistoryAllowedForKey:
+      (m === 'GET' && botHistory) || (m === 'DELETE' && botHistoryItem),
+    botUsage,
+    ownerOnly: botHistory || botUsage,
     admin: p === '/admin' || p.startsWith('/admin/'),
     account:
       p === '/credits' ||
@@ -19,12 +28,14 @@ export function classifyApiPath(path: string, method: string) {
       p.startsWith('/account/') ||
       p === '/legal' ||
       p.startsWith('/legal/'),
+    keys: p === '/keys' || p.startsWith('/keys/'),
     session: p === '/auth/me',
     legal: p === '/legal' || p.startsWith('/legal/'),
     accountDelete: p === '/account' && method.toUpperCase() === 'DELETE',
     botSpeak: p === '/bot/speak',
+    botSpeakAllowedForKey: m === 'POST' && p === '/bot/speak',
     paid:
-      method.toUpperCase() === 'POST' &&
+      m === 'POST' &&
       (p.startsWith('/tts/') || p === '/bot/speak' || p === '/voices/replicate' || p === '/voices/design'),
   };
 }
@@ -44,12 +55,19 @@ export function requiresAppLegalAcceptance(path: string, method: string): boolea
 export function authorizeApiRequest(req: {
   path: string;
   method: string;
-  actor: 'user' | 'bot';
+  actor: ApiActor;
   role: StudioRole;
 }): ApiAccess {
   const c = classifyApiPath(req.path, req.method);
   if (req.actor === 'bot') {
-    return c.ownerOnly || c.session || c.admin || c.account ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' } : { ok: true };
+    return c.ownerOnly || c.session || c.admin || c.account || c.keys
+      ? { ok: false, status: 403, code: 'OWNER_AUTH_REQUIRED' }
+      : { ok: true };
+  }
+  if (req.actor === 'personal_key' || req.actor === 'service_key') {
+    return c.botSpeakAllowedForKey || c.botHistoryAllowedForKey
+      ? { ok: true }
+      : { ok: false, status: 403, code: 'KEY_NOT_ALLOWED_HERE' };
   }
   // Owner-management routes and the bot endpoint (it uses the owner's voices and caps)
   if ((c.ownerOnly || c.botSpeak || c.admin) && req.role !== 'owner') return { ok: false, status: 403, code: 'OWNER_ONLY' };

@@ -9,6 +9,7 @@ import { StudioPlayerBar } from './components/StudioPlayerBar';
 import { StudioView, type StudioState } from './components/StudioView';
 import { TopBar } from './components/TopBar';
 import { CreditsView } from './components/CreditsView';
+import { ApiKeysView } from './components/ApiKeysView';
 import { InsufficientCreditsModal } from './components/InsufficientCreditsModal';
 import { AdminView } from './components/AdminView';
 import { LegalDocumentModal } from './components/LegalDocumentModal';
@@ -1240,6 +1241,8 @@ export default function App() {
             onGoToStudio={() => setActiveTab('studio')}
           />
         )}
+
+        {activeTab === 'keys' && <ApiKeysView role={role} />}
 
         {activeTab === 'credits' && <CreditsView credits={credits} onReload={reloadCredits} />}
 
