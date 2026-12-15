@@ -80,7 +80,7 @@ export interface BotServiceDeps {
   }) => Promise<string>;
   findCachedDirect: (hash: string) => Promise<DirectResult | null>;
   /** Caches the result and charges the usage ledger. */
-  saveDirect: (args: { hash: string; result: DirectResult; source: 'mcp' | 'api' }) => Promise<void>;
+  saveDirect: (args: { hash: string; result: DirectResult; source: 'mcp' | 'api'; ownerUid?: string }) => Promise<void>;
   /** Ledger normalized to the current day / month. */
   getLedger: () => Promise<BotUsageLedger>;
 }
@@ -144,7 +144,7 @@ export function createBotService(deps: BotServiceDeps) {
     const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
     const { value, shared } = await directInFlight.run(key, async () => {
       const result = await deps.direct(request, ctx?.payer);
-      await deps.saveDirect({ hash, result, source });
+      await deps.saveDirect({ hash, result, source, ownerUid: ctx?.scopeUid });
       return result;
     });
     return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : { ...value, reused: false };

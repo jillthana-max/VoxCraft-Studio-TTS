@@ -25,6 +25,7 @@ import {
 import {
   clearAllBotRecords,
   deleteBotRecord,
+  deleteUserBotArchive,
   findCachedBotDirect,
   findReusableBotSpeech,
   getAdminServices,
@@ -42,7 +43,8 @@ import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
 import { asyncRoute, expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits } from './src/server/botGuard.ts';
-import { syncRoleClaim } from './src/server/roleClaims.ts';
+import { createRoleClaimRevoker, syncRoleClaim } from './src/server/roleClaims.ts';
+import { measureAudioDuration } from './src/server/audioDuration.ts';
 import {
   checkVoiceAccess,
   collectVoiceRefs,
@@ -62,7 +64,12 @@ import {
   registerVoice,
   registerVoiceWithLimit,
 } from './src/server/voiceRegistry.ts';
-import { createLegalStore, validateLegalAcceptPayload } from './src/server/legalStore.ts';
+import {
+  checkApiKeyLegalAcceptance,
+  createCachedLegalStore,
+  createLegalStore,
+  validateLegalAcceptPayload,
+} from './src/server/legalStore.ts';
 import {
   computePurgeAfterMs,
   runRetentionCleanup,
@@ -667,7 +674,8 @@ async function startServer() {
   const configStore = createConfigStore(
     adminServices ? createFirestoreConfigBackend(adminServices.db) : createMemoryConfigBackend(),
   );
-  const legalStore = createLegalStore(adminServices?.db);
+  const legalStore = createCachedLegalStore(createLegalStore(adminServices?.db));
+  const roleClaimRevoker = createRoleClaimRevoker();
   const executeRetentionCleanup = () =>
     runRetentionCleanup({
       listExpiredDeletedVoices,
@@ -936,6 +944,19 @@ async function startServer() {
         });
         return;
       }
+      // SEC-008: Personal API keys must pass the same current Terms/Privacy acceptance gate (service keys exempt)
+      const keyLegal = await checkApiKeyLegalAcceptance(identity, legalStore, {
+        path: req.path,
+        method: req.method,
+      });
+      if (!keyLegal.allowed) {
+        res.status(keyLegal.status).json({
+          code: keyLegal.code,
+          error: keyLegal.error,
+          legal: keyLegal.legal,
+        });
+        return;
+      }
       const generalCheck = botGeneralLimiter.check(identity.limiterKey);
       if (!generalCheck.allowed) {
         res.setHeader('Retry-After', String(generalCheck.retryAfterSec));
@@ -980,13 +1001,30 @@ async function startServer() {
         parseEmailList(process.env.USER_EMAILS),
         parsePublicSignup(process.env.PUBLIC_SIGNUP),
       );
+      const tokenRole = (decoded as { vcRole?: unknown }).vcRole;
       if (!role) {
+        // SEC-009: If the disallowed account's token still carries vcRole, clear the claim and revoke refresh tokens
+        if (tokenRole) {
+          try {
+            await roleClaimRevoker.revokeIfClaimPresent(getFirebaseAdminAuth(), decoded.uid, tokenRole);
+          } catch (err) {
+            console.error('[auth] Could not revoke vcRole claim:', err instanceof Error ? err.message : err);
+          }
+        }
         res.status(403).json({
           code: 'EMAIL_NOT_ALLOWED',
           email: decoded.email || null,
           error: 'Access denied. This studio is restricted to authorized accounts only.',
         });
         return;
+      }
+      // SEC-009: On role downgrade, sync vcRole and revoke refresh tokens immediately
+      if (tokenRole) {
+        try {
+          await roleClaimRevoker.syncDowngradeIfNeeded(getFirebaseAdminAuth(), decoded.uid, tokenRole, role);
+        } catch (err) {
+          console.error('[auth] Could not sync downgraded vcRole claim:', err instanceof Error ? err.message : err);
+        }
       }
       const access = authorizeApiRequest({ path: req.path, method: req.method, actor: 'user', role });
       if (!access.ok) {
@@ -1193,6 +1231,7 @@ async function startServer() {
         }
         return { deletedDocs, deletedAudioFiles };
       },
+      deleteUserBotArchive,
       listVoicesOwnedBy,
       deleteGeminiVoice: async (voiceRef) => {
         if (!process.env.GEMINI_API_KEY) return;
@@ -1428,6 +1467,15 @@ async function startServer() {
       res.status(keyAuth.status).json({ code: keyAuth.code, error: keyAuth.error });
       return;
     }
+    const keyLegal = await checkApiKeyLegalAcceptance(keyAuth.identity, legalStore);
+    if (!keyLegal.allowed) {
+      res.status(keyLegal.status).json({
+        code: keyLegal.code,
+        error: keyLegal.error,
+        legal: keyLegal.legal,
+      });
+      return;
+    }
     res.status(204).end();
   }));
 
@@ -1462,6 +1510,20 @@ async function startServer() {
     }
 
     const identity: ResolvedApiKeyIdentity = keyAuth.identity;
+    // SEC-008: Personal API keys must accept current Terms/Privacy before using /mcp (service keys exempt)
+    const mcpLegal = await checkApiKeyLegalAcceptance(identity, legalStore);
+    if (!mcpLegal.allowed) {
+      res.status(mcpLegal.status).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32003,
+          message: mcpLegal.error,
+          data: { code: mcpLegal.code, legal: mcpLegal.legal },
+        },
+      });
+      return;
+    }
     const botKey = `mcp:${identity.limiterKey}`;
     const generalCheck = botGeneralLimiter.check(botKey);
     if (!generalCheck.allowed) {
@@ -1763,23 +1825,30 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     const audioBuf = Buffer.from(audioBase64, 'base64');
     const audioBytes = audioBuf.length;
-    // WAV carries PCM format metadata — strictly validate header + real bytes after `data` (BL-068).
-    let wavSec: number | null = null;
-    if (cleanMime === 'audio/wav' || cleanMime === 'audio/x-wav') {
-      const inspected = inspectWavForBilling(audioBuf);
-      if (!inspected.ok) {
-        res.status(400).json({ code: 'INVALID_WAV', error: inspected.error });
-        return;
-      }
-      wavSec = inspected.durationSec;
+    // SEC-005: Measure actual audio duration server-side (WAV header, MP3/OGG/MP4/WebM container,
+    // or Gemini countTokens fallback at 32 tokens/sec); reject 400 if duration cannot be determined.
+    const measured = await measureAudioDuration(audioBuf, cleanMime, {
+      countAudioTokens: async () => {
+        const { ttsAi } = getClients();
+        const counted = await ttsAi.models.countTokens({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [{ inlineData: { mimeType: cleanMime, data: audioBase64 } }],
+          },
+        });
+        return typeof counted.totalTokens === 'number' ? counted.totalTokens : null;
+      },
+    });
+    if (!measured.ok) {
+      res.status(400).json({ code: measured.code, error: measured.error });
+      return;
     }
     try {
       const declaredSec = Number(durationSec);
       const safeDeclared = Number.isFinite(declaredSec) && declaredSec > 0 ? declaredSec : 0;
+      const billedSec = Math.max(measured.durationSec, safeDeclared);
       const quote = await quoteFor(payer, 'transcribe', 'gemini-3.5-transcribe', audioBytes, (t) =>
-        wavSec !== null
-          ? quoteTranscribe(t, Math.max(wavSec, safeDeclared), 0).credits
-          : quoteTranscribe(t, safeDeclared, audioBytes).credits,
+        quoteTranscribe(t, billedSec, 0).credits,
       );
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const { ttsAi } = getClients();

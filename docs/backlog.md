@@ -58,6 +58,7 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| SEC-005, 007, 008, 009 | ความปลอดภัยการคิดเงิน/ความเป็นส่วนตัว/สิทธิ์: วัดความยาวเสียง non-WAV ฝั่งเซิร์ฟเวอร์ + `countTokens` fallback, ลบคลังบอทและสลิปแบบ batch ตอนลบบัญชี, บังคับด่านยอมรับเงื่อนไขสำหรับ Personal API Key (cache 60 วิ), ล้าง `vcRole` + `revokeRefreshTokens` เมื่อถอดสิทธิ์/ลดระดับ | branch `fix/sec-billing-privacy` |
 | — | MCP ดึงเสียงย้อนหลัง + `naturalVoice` อัตโนมัติ (default `true`): เพิ่ม `archiveId`/`downloadPath` และ `naturalVoice` ใน `generate_speech`/`POST /api/bot/speak` + เพิ่ม `list_recent_speech` และ `get_speech` (แยกสิทธิ์ตามคีย์/ผู้ใช้, ฟรีไม่เรียก Gemini) | branch `feat/mcp-recent-speech` |
 | BL-032 | ย้าย OpenBot ไปใช้ key ส่วนตัว + เลิกใช้ `BOT_API_KEY` (ลบโค้ด, `--set-secrets`, bootstrap; ลบ secret `bot-api-key` หลัง deploy) | branch `chore/remove-bot-api-key` |
 | BL-030, BL-031 | เฟส 4: Personal API Key (hash, แสดงครั้งเดียว, วงเงินรายวัน, ใช้กับ `/mcp` + `/api/bot/*`) + Service Key สำหรับ LINE AutoCut (`X-On-Behalf-Of`, เพดาน ฿500/วัน, เตือน 80%, แยกเสียง/ประวัติ) | branch `jillthana-max/api-keys-ag` |

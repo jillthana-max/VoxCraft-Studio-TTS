@@ -77,6 +77,8 @@ export interface SlipRepo {
   create(slip: SlipDoc, maxPending?: number): Promise<void>;
   get(id: string): Promise<SlipDoc | null>;
   listByUid(uid: string): Promise<SlipDoc[]>;
+  /** Paginated scan of all slips owned by `uid` (used by `purgeUserSlips` so >200 slips are never missed, SEC-007). */
+  listByUidBatch?(uid: string, cursor?: unknown, limit?: number): Promise<{ items: SlipDoc[]; nextCursor: unknown | null }>;
   listByStatus(status: SlipStatus): Promise<SlipDoc[]>;
   /** Inside a transaction (tx null for memory): require pending + uid, then apply patch. */
   decide(tx: Transaction | null, id: string, uid: string, patch: Partial<SlipDoc>): Promise<void>;
@@ -197,25 +199,45 @@ export function createSlipService(deps: {
      * - Anonymize approved slip docs (remove email/imagePath, keep accounting totals).
      * - Keep `slipRefs/{sha256}` hashes permanently to prevent slip reuse.
      */
-    async purgeUserSlips(uid: string): Promise<{ deletedSlips: number; anonymizedSlips: number; deletedImages: number }> {
-      const userSlips = await repo.listByUid(uid);
+    async purgeUserSlips(
+      uid: string,
+      batchSize = 200,
+    ): Promise<{ deletedSlips: number; anonymizedSlips: number; deletedImages: number }> {
       let deletedSlips = 0;
       let anonymizedSlips = 0;
       let deletedImages = 0;
-      for (const slip of userSlips) {
-        if (slip.uid !== uid) continue;
-        if (slip.imagePath) {
-          const removed = await repo.deleteImage(slip.imagePath);
-          if (removed) deletedImages += 1;
+
+      const processBatch = async (batch: SlipDoc[]) => {
+        for (const slip of batch) {
+          if (slip.uid !== uid) continue;
+          if (slip.imagePath) {
+            const removed = await repo.deleteImage(slip.imagePath);
+            if (removed) deletedImages += 1;
+          }
+          if (slip.status === 'approved') {
+            await repo.anonymizeApproved(slip.id);
+            anonymizedSlips += 1;
+          } else {
+            await repo.deleteDoc(slip.id);
+            deletedSlips += 1;
+          }
         }
-        if (slip.status === 'approved') {
-          await repo.anonymizeApproved(slip.id);
-          anonymizedSlips += 1;
-        } else {
-          await repo.deleteDoc(slip.id);
-          deletedSlips += 1;
+      };
+
+      if (repo.listByUidBatch) {
+        let cursor: unknown = undefined;
+        // Loop across pages until no slips remain (SEC-007); guard against accidental infinite loops
+        for (let page = 0; page < 10_000; page += 1) {
+          const { items, nextCursor } = await repo.listByUidBatch(uid, cursor, batchSize);
+          if (items.length === 0) break;
+          await processBatch(items);
+          if (!nextCursor) break;
+          cursor = nextCursor;
         }
+      } else {
+        await processBatch(await repo.listByUid(uid));
       }
+
       await repo.deleteCounter(uid);
       return { deletedSlips, anonymizedSlips, deletedImages };
     },
@@ -271,6 +293,15 @@ export function createMemorySlipRepo(): SlipRepo & { images: Map<string, Buffer>
     },
     async listByUid(uid) {
       return [...slips.values()].filter((s) => s.uid === uid).map((s) => ({ ...s }));
+    },
+    async listByUidBatch(uid, cursor, limit = 200) {
+      const afterId = typeof cursor === 'string' ? cursor : undefined;
+      const matching = [...slips.values()]
+        .filter((s) => s.uid === uid && (!afterId || s.id > afterId))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const slice = matching.slice(0, limit).map((s) => ({ ...s }));
+      const nextCursor = matching.length > limit && slice.length > 0 ? slice[slice.length - 1].id : null;
+      return { items: slice, nextCursor };
     },
     async listByStatus(status) {
       return [...slips.values()].filter((s) => s.status === status).map((s) => ({ ...s }));
@@ -369,6 +400,16 @@ export function createFirestoreSlipRepo(db: Firestore, bucket: Bucket): SlipRepo
     async listByUid(uid) {
       const snap = await slips.where('uid', '==', uid).limit(200).get();
       return snap.docs.map((d) => fromDoc(d.data()));
+    },
+    async listByUidBatch(uid, cursor, limit = 200) {
+      let query = slips.where('uid', '==', uid).limit(limit);
+      if (cursor) {
+        query = query.startAfter(cursor as FirebaseFirestore.QueryDocumentSnapshot);
+      }
+      const snap = await query.get();
+      const items = snap.docs.map((d) => fromDoc(d.data()));
+      const nextCursor = snap.docs.length === limit ? snap.docs[snap.docs.length - 1] : null;
+      return { items, nextCursor };
     },
     async listByStatus(status) {
       const snap = await slips.where('status', '==', status).limit(500).get();

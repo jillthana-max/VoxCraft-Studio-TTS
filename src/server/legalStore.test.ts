@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  checkApiKeyLegalAcceptance,
+  createCachedLegalStore,
   createMemoryLegalStore,
   validateLegalAcceptPayload,
 } from './legalStore.ts';
@@ -67,4 +69,79 @@ test('legalStore retention marks account deleted and expires after 1 year', asyn
 
   await store.hardDelete('u1');
   assert.equal(await store.get('u1'), null);
+});
+
+test('SEC-008: checkApiKeyLegalAcceptance blocks personal_key until current Terms/Privacy are accepted and exempts service_key', async () => {
+  const store = createMemoryLegalStore();
+
+  // Personal key owner has not accepted yet -> 403 LEGAL_ACCEPTANCE_REQUIRED
+  const blockedRest = await checkApiKeyLegalAcceptance(
+    { actor: 'personal_key', uid: 'u1' },
+    store,
+    { path: '/bot/speak', method: 'POST' },
+  );
+  assert.equal(blockedRest.allowed, false);
+  if (!blockedRest.allowed) {
+    assert.equal(blockedRest.status, 403);
+    assert.equal(blockedRest.code, 'LEGAL_ACCEPTANCE_REQUIRED');
+    assert.match(blockedRest.error, /sign in/i);
+  }
+
+  // Personal key on /mcp (no path) -> also 403
+  const blockedMcp = await checkApiKeyLegalAcceptance({ actor: 'personal_key', uid: 'u1' }, store);
+  assert.equal(blockedMcp.allowed, false);
+
+  // Old legal version -> still blocked
+  await store.acceptApp('u1', 'old-v0', LEGAL_PRIVACY_VERSION);
+  const blockedOld = await checkApiKeyLegalAcceptance({ actor: 'personal_key', uid: 'u1' }, store);
+  assert.equal(blockedOld.allowed, false);
+
+  // Service key (owner-run LINE AutoCut) is exempt even without acceptance
+  const serviceOk = await checkApiKeyLegalAcceptance({ actor: 'service_key', uid: 'owner1' }, store);
+  assert.equal(serviceOk.allowed, true);
+
+  // After accepting current versions, personal key is allowed
+  await store.acceptApp('u1', LEGAL_TERMS_VERSION, LEGAL_PRIVACY_VERSION);
+  const allowedAfter = await checkApiKeyLegalAcceptance(
+    { actor: 'personal_key', uid: 'u1' },
+    store,
+    { path: '/bot/speak', method: 'POST' },
+  );
+  assert.equal(allowedAfter.allowed, true);
+});
+
+test('SEC-008: createCachedLegalStore caches reads within TTL, bounds size, and refreshes on accept/delete', async () => {
+  const inner = createMemoryLegalStore();
+  let reads = 0;
+  const counted = {
+    ...inner,
+    async get(uid: string) {
+      reads += 1;
+      return inner.get(uid);
+    },
+  };
+  let clock = 1_000_000;
+  const cached = createCachedLegalStore(counted, { ttlMs: 60_000, maxEntries: 2, now: () => clock });
+
+  await cached.get('u1');
+  await cached.get('u1');
+  assert.equal(reads, 1);
+
+  // Accepting updates cache immediately without waiting for TTL
+  await cached.acceptApp('u1', LEGAL_TERMS_VERSION, LEGAL_PRIVACY_VERSION, clock);
+  const rec = await cached.get('u1');
+  assert.equal(rec?.termsVersion, LEGAL_TERMS_VERSION);
+  assert.equal(reads, 1);
+
+  // Bounded cache evicts oldest when exceeding maxEntries=2
+  await cached.get('u2');
+  await cached.get('u3'); // evicts u1
+  assert.equal(reads, 3);
+  await cached.get('u1'); // cache miss -> reads again
+  assert.equal(reads, 4);
+
+  // TTL expiration triggers fresh read
+  clock += 60_001;
+  await cached.get('u1');
+  assert.equal(reads, 5);
 });
