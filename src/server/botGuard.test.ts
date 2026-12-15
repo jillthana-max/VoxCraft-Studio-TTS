@@ -48,11 +48,14 @@ test('speak fingerprint changes when any generation input changes', () => {
   }
 });
 
-test('direct fingerprint depends on text, language, mode and ultraHuman', () => {
-  const d = { text: 'x', language: 'th', mode: 'segments' as const, ultraHuman: true };
-  assert.equal(buildDirectFingerprint(d), buildDirectFingerprint({ ...d }));
-  assert.notEqual(buildDirectFingerprint(d), buildDirectFingerprint({ ...d, mode: 'dual' }));
-  assert.notEqual(buildDirectFingerprint(d), buildSpeakFingerprint(base));
+test('direct fingerprint depends on segments and language, and uses a v2 prefix', () => {
+  const d = { segments: ['x', 'y'], language: 'th' };
+  const fp = buildDirectFingerprint(d);
+  assert.ok(fp.startsWith('direct2_'));
+  assert.equal(fp, buildDirectFingerprint({ segments: ['x', 'y'], language: 'th' }));
+  assert.notEqual(fp, buildDirectFingerprint({ segments: ['x'], language: 'th' }));
+  assert.notEqual(fp, buildDirectFingerprint({ segments: ['x', 'y'], language: 'en' }));
+  assert.notEqual(fp, buildSpeakFingerprint(base));
 });
 
 test('in-flight deduper runs identical concurrent work once and shares the result', async () => {

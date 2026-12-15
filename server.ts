@@ -17,6 +17,7 @@ import {
   verifyBotApiKey,
 } from './src/server/authGuard.ts';
 import {
+  botSpeakBillableChars,
   handleMcpJsonRpc,
   validateBotSpeakPayload,
   type BotSpeakInput,
@@ -78,7 +79,13 @@ import {
   stitchWavClips,
   type StitchedSegmentTime,
 } from './src/server/wavUtils.ts';
-import { acceptNaturalized, naturalizeInstruction, validateNaturalizeRequest } from './src/server/naturalVoice.ts';
+import {
+  acceptNaturalized,
+  naturalizeBillableChars,
+  naturalizeInstruction,
+  validateNaturalizeRequest,
+} from './src/server/naturalVoice.ts';
+import { billableTextChars } from './src/shared/pauseTags.ts';
 import {
   formatRateLimitMessage,
   withRateLimitRetry,
@@ -438,7 +445,7 @@ async function startServer() {
       action: 'generate',
       inputTokens: resSingle.inputTokens || undefined,
       outputTokens: resSingle.outputTokens || undefined,
-      fallbackTextLength: input.text.length,
+      fallbackTextLength: billableTextChars(input.text),
       fallbackDurationSec: durationSec,
     });
 
@@ -466,111 +473,56 @@ async function startServer() {
     };
   }
 
-  async function runAutoDirect(input: {
-    text: string;
-    language: string;
-    mode: 'segments' | 'dual';
-    ultraHuman: boolean;
-  }) {
+  async function runNaturalize(input: { segments: string[]; language: string }) {
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured on the server.');
     }
 
+    const totalChars = naturalizeBillableChars(input.segments);
     const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === input.language);
-    const validEmotions = EMOTION_PRESETS.map((e) => e.id).join(', ');
-    const systemInstruction = [
-      'You are an award-winning voice acting director specializing in Gemini 3.8 Expressive TTS.',
-      'Analyze the user script contextually and split it into natural spoken beats (segments) with tailored emotional pacing.',
-      `Allowed emotion IDs: ${validEmotions}.`,
-      'Preserve the original language and exact meaning of the user text — do NOT translate or rewrite the message.',
-      input.ultraHuman
-        ? 'ULTRA-HUMAN MODE ACTIVE: Insert natural vocal burst tags sparingly and organically where a real human voice actor breathes or reacts: <breath> before emotional turns or long clauses, <laugh> for genuine amusement, <gasp> for surprise, <sigh> for tender release. Never spam tags (max 1-2 per segment). Add rich natural vocal style cues (micro-pauses, breathiness, intimate pacing, vocal smile).'
-        : 'Insert <breath> only where a clear natural pause or breath helps phrasing.',
-      input.mode === 'dual'
-        ? 'DUAL-SPEAKER MODE: Assign speaker "A" and "B" naturally as a conversation. You may sprinkle subtle backchannels |mhm| or |yeah| when a listener reacts naturally.'
-        : 'SINGLE/SEGMENT MODE: Assign speaker "A" for all segments.',
-      langInfo && langInfo.code !== 'auto'
-        ? `Target language context: ${langInfo.labelEn}.`
-        : 'Keep the same language as the input text.',
-    ].join('\n');
-
     const { ai } = getClients();
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Direct this script for expressive speech synthesis:\n\n${input.text}`,
+      contents: JSON.stringify({ segments: input.segments }),
       config: {
-        systemInstruction,
+        systemInstruction: naturalizeInstruction(
+          langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null,
+        ),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
-            directorNotes: {
-              type: Type.STRING,
-              description: 'Short 1-2 sentence director summary in the same language as the script.',
-            },
             segments: {
               type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  speaker: { type: Type.STRING, description: 'Either "A" or "B"' },
-                  text: {
-                    type: Type.STRING,
-                    description: 'The spoken text for this beat, optionally enriched with <breath>, <laugh>, <gasp>, <sigh>.',
-                  },
-                  emotion: {
-                    type: Type.STRING,
-                    description: `One of: ${validEmotions}`,
-                  },
-                  customStyle: {
-                    type: Type.STRING,
-                    description: 'Specific expressive delivery cue (e.g. "warm intimate tone, slight pause before last word").',
-                  },
-                  speed: {
-                    type: Type.NUMBER,
-                    description: 'Speaking speed multiplier between 0.8 and 1.25 (1.0 is natural).',
-                  },
-                  pauseAfterMs: {
-                    type: Type.INTEGER,
-                    description: 'Natural silence pause in milliseconds after this beat (200 to 1200).',
-                  },
-                },
-                required: ['speaker', 'text', 'emotion', 'customStyle', 'speed', 'pauseAfterMs'],
-              },
+              items: { type: Type.STRING, description: 'The same segment text with tags inserted.' },
             },
           },
-          required: ['directorNotes', 'segments'],
+          required: ['segments'],
         },
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    const segments = Array.isArray(parsed.segments)
-      ? parsed.segments
-          .map((s: Record<string, unknown>) => ({
-            speaker: (s.speaker === 'B' ? 'B' : 'A') as 'A' | 'B',
-            text: String(s.text ?? '').trim(),
-            emotion: EMOTION_PRESETS.some((e) => e.id === s.emotion) ? String(s.emotion) : 'natural',
-            customStyle: String(s.customStyle ?? ''),
-            speed: Math.max(0.75, Math.min(1.3, Number(s.speed) || 1.0)),
-            pauseAfterMs: Math.max(0, Math.min(2500, Math.round(Number(s.pauseAfterMs) || 350))),
-          }))
-          .filter((s: { text: string }) => s.text.length > 0)
-      : [];
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
+    const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
+    const segments = input.segments.map((original, i) =>
+      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
+    );
+    const unchanged = segments.filter((s, i) => s === input.segments[i]).length;
 
     const usage = estimateUsageCost({
       model: 'gemini-4-hydrogen',
       action: 'direct',
       inputTokens: response.usageMetadata?.promptTokenCount,
       outputTokens: response.usageMetadata?.candidatesTokenCount,
-      fallbackTextLength: input.text.length,
+      fallbackTextLength: totalChars,
       fallbackDurationSec: 4,
     });
 
     return {
-      directorNotes: String(parsed.directorNotes ?? ''),
+      text: segments.join('\n'),
       segments,
+      unchanged,
       usage,
     };
   }
@@ -729,16 +681,35 @@ async function startServer() {
   }
 
   // Bot cost guard: reuse identical results, share identical in-flight work, daily/monthly caps
+  const defaultBotPayer = async (): Promise<BillingActor> => ({
+    uid: await resolveBotOwnerUid(),
+    role: 'owner',
+    actor: 'bot',
+  });
   const botService = createBotService({
     limits: parseBotLimits(process.env),
-    synthesize: async (input) => {
+    synthesize: async (input, payer) => {
+      const actor = payer ?? (await defaultBotPayer());
       // prebuilt voices need no owner lookup (keeps the bot working without Google credentials)
       if (isCustomVoiceId(input.voice)) {
-        await assertVoicesAllowed([input.voice], { uid: await resolveBotOwnerUid(), role: 'owner' });
+        await assertVoicesAllowed([input.voice], { uid: actor.uid, role: actor.role });
       }
-      return synthesizeForBot(input);
+      const billedChars = botSpeakBillableChars(input);
+      const quote = await quoteFor(actor, 'speak', input.model, billedChars, (t) =>
+        quoteSpeak(t, input.model, billedChars),
+      );
+      const billed = await withCharge({ store: creditStore }, actor, quote, () => synthesizeForBot(input));
+      return billed.result;
     },
-    direct: (input) => runAutoDirect(input),
+    direct: async (input, payer) => {
+      const actor = payer ?? (await defaultBotPayer());
+      const totalChars = naturalizeBillableChars(input.segments);
+      const quote = await quoteFor(actor, 'direct', 'gemini-4-hydrogen', totalChars, (t) =>
+        quoteDirect(t, totalChars),
+      );
+      const billed = await withCharge({ store: creditStore }, actor, quote, () => runNaturalize(input));
+      return billed.result;
+    },
     findReusableSpeech: findReusableBotSpeech,
     archiveSpeech: async ({ hash, input, speech, source }) => {
       try {
@@ -771,22 +742,6 @@ async function startServer() {
       }
     },
     getLedger: getBotUsageLedger,
-    recordUsage: async ({ feature, model, costThb, source }) => {
-      try {
-        await creditStore.recordUsage({
-          uid: 'bot',
-          role: 'owner',
-          actor: 'bot',
-          source,
-          feature,
-          model,
-          credits: 0,
-          costThb,
-        });
-      } catch (err) {
-        console.error('[credits] Could not record bot usage:', err instanceof Error ? err.message : err);
-      }
-    },
   });
 
   // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
@@ -1208,8 +1163,7 @@ async function startServer() {
         if (!paidCheck.allowed) {
           throw new Error(`Synthesis rate limit reached. Retry after ${paidCheck.retryAfterSec}s.`);
         }
-        const { reused: _reused, ...directed } = await botService.direct(input, 'mcp');
-        return directed;
+        return botService.direct(input, 'mcp');
       },
       listCustomVoices: async () => {
         // the bot acts as the owner: its own registered voices plus legacy unregistered ones
@@ -1389,49 +1343,13 @@ async function startServer() {
       return;
     }
     const { segments: inputSegments, language } = validated.data;
-    const totalChars = inputSegments.reduce((acc, s) => acc + s.length, 0);
-    const langInfo = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+    const totalChars = naturalizeBillableChars(inputSegments);
 
     const payer = await billingActorFrom(res);
     try {
       const quote = await quoteFor(payer, 'direct', 'gemini-4-hydrogen', totalChars, (t) => quoteDirect(t, totalChars));
       const billed = await withCharge({ store: creditStore }, payer, quote, async () => {
-        const { ai } = getClients();
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: JSON.stringify({ segments: inputSegments }),
-          config: {
-            systemInstruction: naturalizeInstruction(langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                segments: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING, description: 'The same segment text with tags inserted.' },
-                },
-              },
-              required: ['segments'],
-            },
-          },
-        });
-
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
-        const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
-        const segments = inputSegments.map((original, i) =>
-          acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
-        );
-        const unchanged = segments.filter((s, i) => s === inputSegments[i]).length;
-
-        const usage = estimateUsageCost({
-          model: 'gemini-4-hydrogen',
-          action: 'direct',
-          inputTokens: response.usageMetadata?.promptTokenCount,
-          outputTokens: response.usageMetadata?.candidatesTokenCount,
-          fallbackTextLength: totalChars,
-          fallbackDurationSec: 4,
-        });
+        const { segments, unchanged, usage } = await runNaturalize({ segments: inputSegments, language });
         return { segments, unchanged, usage };
       });
       res.json({ ...billed.result, credits: { charged: billed.charged, balance: billed.balance } });

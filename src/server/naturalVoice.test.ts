@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptNaturalized, validateNaturalizeRequest } from './naturalVoice.ts';
+import { acceptNaturalized, naturalizeBillableChars, validateNaturalizeRequest } from './naturalVoice.ts';
+import { DEFAULT_PRICING, quoteDirect } from '../shared/pricing.ts';
 
 test('acceptNaturalized keeps the model text when only tags were added', () => {
   const original = 'สวัสดีค่ะ วันนี้อากาศดีมาก';
@@ -38,4 +39,11 @@ test('validateNaturalizeRequest refuses empty input and more than 30 segments', 
 
 test('validateNaturalizeRequest refuses non-string segments', () => {
   assert.equal(validateNaturalizeRequest({ segments: ['a', 5] }).ok, false);
+});
+
+test('naturalizeBillableChars sums segment lengths and matches web quoteDirect (7 credits / 100 chars)', () => {
+  const segs = ['a'.repeat(120), 'b'.repeat(80)];
+  const chars = naturalizeBillableChars(segs);
+  assert.equal(chars, 200);
+  assert.equal(quoteDirect(DEFAULT_PRICING, chars), 14);
 });

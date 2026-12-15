@@ -23,7 +23,8 @@
 
 | Field | Type | Default | หมายเหตุ |
 |---|---|---|---|
-| `text` | string | — **(จำเป็น)** | ไม่เกิน 15,000 ตัวอักษร |
+| `text` | string | — *(จำเป็น เว้นแต่ส่ง `segments`)* | ไม่เกิน 15,000 ตัวอักษร — รองรับ `<breath>` `<laugh>` `<sigh>` `<gasp>` และ `[พัก X วิ]` (≤ 3 วิ, คิด 1 วิ = 10 ตัวอักษร) รวมถึงกันพลาดกรณีแปะ JSON จาก `auto_direct_script` |
+| `segments` | `string[]` \| `{ text, pauseAfterMs? }[]` | — | รับผล `segments` จาก `auto_direct_script` ได้ตรงๆ (รวมเป็น 1 คอลเพื่อให้โทนเสียงต่อเนื่อง) |
 | `voice` (หรือ `voiceRef`) | string | `"Kore"` | ชื่อเสียงสำเร็จรูป หรือ voice ID ที่โคลนไว้ |
 | `language` | string | `"th"` | `th`, `en`, `ja`, `ko`, `zh`, `es`, `fr`, `de`, `vi`, `id`, `auto` |
 | `emotion` | string | `"natural"` | `natural`, `warm`, `cheerful`, `excited`, `calm`, `whisper`, `storyteller`, `news`, `dramatic`, `empathetic`, `authoritative`, `playful` (ค่าอื่น → `natural`) |
@@ -115,11 +116,13 @@ JSON-RPC 2.0 แบบ Streamable HTTP (MCP protocol `2025-03-26`) · ต้อ�
 
 ### Tools
 
-**`generate_speech`** — arguments เหมือน REST (`text` จำเป็น; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `format`, `forceNew`)
+**`generate_speech`** — arguments เหมือน REST (`text` หรือ `segments` จำเป็นอย่างน้อยหนึ่งอย่าง; `voice`, `language`, `emotion`, `style`, `speed`, `model`, `ultraHuman`, `format`, `forceNew`)
+รองรับแท็กเสียงธรรมชาติ (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และแท็กพัก (`[พัก X วิ]` สูงสุด 3 วิ, คิด 1 วิ = 10 ตัวอักษร), รับ `segments` จาก `auto_direct_script` ได้โดยตรง (และกันพลาดกรณีแปะ JSON string ลงใน `text`)
 ผลลัพธ์: `content[0]` = `{ "type": "audio", "data": "<base64>", "mimeType": "audio/mpeg" }`, `content[1]` = ข้อความ JSON สรุป (`durationSec`, `voiceUsed`, `estimatedCostUsd`, `estimatedCostThb`, `reused` …) — กันซ้ำและเพดานเหมือน REST
 
-**`auto_direct_script`** — `text` (จำเป็น), `language` (`th`), `mode` (`segments` | `dual`), `ultraHuman` (`true`), `forceNew` (`false`) — บทเดิมได้ผลเดิมจาก cache ไม่คิดเงิน; มีเพดานรายวันของตัวเอง
-ผลลัพธ์: ข้อความ JSON `{ directorNotes, segments: [{ speaker, text, emotion, customStyle, speed, pauseAfterMs }], usage }`
+**`auto_direct_script`** — ใช้การกำกับแบบเดียวกับปุ่ม "เพิ่มเสียงธรรมชาติ" บนเว็บ: ใส่แท็กเสียง (`<breath>`, `<laugh>`, `<sigh>`, `<gasp>`) และ `[พัก X วิ]` (≤ 1 วิ) ลงในข้อความเดิม **ไม่แบ่งท่อน ไม่เปลี่ยนคำ**
+arguments: `text` (สคริปต์เดียว) หรือ `segments` (array ของข้อความ ≤ 30 ท่อน), `language` (`th`), `forceNew` (`false`) — บทเดิมได้ผลเดิมจาก cache ไม่คิดเงิน; มีเพดานรายวันของตัวเอง
+ผลลัพธ์: ข้อความ JSON `{ text, segments, unchanged, usage, reused }` (ส่ง `text` หรือ `segments` ต่อไป `generate_speech` ได้ทันที)
 
 **`list_voices`** — `gender` (`all` | `female` | `male`), `search`, `includeCustom` (`true`)
 ผลลัพธ์: ข้อความ JSON `{ count, voices: [{ voiceRef, name, kind, gender, pitch, trait, description }] }`
