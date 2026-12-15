@@ -172,3 +172,34 @@ test('direct scripting reuses identical results and respects its own cap', async
   await assert.rejects(service.direct({ ...req, text: 'บทใหม่' }, 'mcp'), BotLimitError);
   assert.equal(calls.direct, 1);
 });
+
+test('botService records usage once per fresh Gemini call and never on cache reuse (BL-066)', async () => {
+  const recorded: Array<{ feature: string; model: string; costThb: number; source: string }> = [];
+  const { deps } = fakeDeps({
+    recordUsage: async (u) => {
+      recorded.push(u);
+    },
+  });
+  const service = createBotService(deps);
+
+  await service.speak(input, 'api');
+  await service.speak(input, 'mcp'); // reused from archive → must not record again
+  assert.equal(recorded.length, 1);
+  assert.deepEqual(recorded[0], {
+    feature: 'speak',
+    model: 'gemini-3.8-flash-tts',
+    costThb: 0.03,
+    source: 'api',
+  });
+
+  const req = { text: 'บททดสอบ', language: 'th', mode: 'segments' as const, ultraHuman: true, forceNew: false };
+  await service.direct(req, 'mcp');
+  await service.direct(req, 'mcp'); // reused from cache → must not record again
+  assert.equal(recorded.length, 2);
+  assert.deepEqual(recorded[1], {
+    feature: 'direct',
+    model: 'gemini-3.8-flash-tts',
+    costThb: 0.03,
+    source: 'mcp',
+  });
+});

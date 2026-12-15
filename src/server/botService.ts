@@ -63,6 +63,13 @@ export interface BotServiceDeps {
   saveDirect: (args: { hash: string; result: DirectResult; source: 'mcp' | 'api' }) => Promise<void>;
   /** Ledger normalized to the current day / month. */
   getLedger: () => Promise<BotUsageLedger>;
+  /** Records fresh Gemini usage into the admin daily stats (best-effort, no credits charged). */
+  recordUsage?: (args: {
+    feature: 'speak' | 'direct';
+    model: string;
+    costThb: number;
+    source: 'mcp' | 'api';
+  }) => Promise<void>;
 }
 
 export class BotLimitError extends Error {
@@ -114,6 +121,16 @@ export function createBotService(deps: BotServiceDeps) {
       const { value, shared } = await speakInFlight.run(key, async () => {
         const speech = await deps.synthesize(input);
         const archiveId = await deps.archiveSpeech({ hash, input, speech, source });
+        try {
+          await deps.recordUsage?.({
+            feature: 'speak',
+            model: speech.modelUsed,
+            costThb: Number(speech.usage?.estimatedCostThb) || 0,
+            source,
+          });
+        } catch {
+          // stats recording must never block bot speech delivery
+        }
         return { ...speech, archiveId, reused: false };
       });
       return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : value;
@@ -134,6 +151,16 @@ export function createBotService(deps: BotServiceDeps) {
       const { value, shared } = await directInFlight.run(key, async () => {
         const result = await deps.direct(request);
         await deps.saveDirect({ hash, result, source });
+        try {
+          await deps.recordUsage?.({
+            feature: 'direct',
+            model: result.usage?.model || 'gemini-2.5-flash',
+            costThb: Number(result.usage?.estimatedCostThb) || 0,
+            source,
+          });
+        } catch {
+          // stats recording must never block bot directing
+        }
         return result;
       });
       return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : { ...value, reused: false };
