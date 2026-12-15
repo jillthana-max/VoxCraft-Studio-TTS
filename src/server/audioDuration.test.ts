@@ -100,8 +100,18 @@ function makeMp4Fixture(mvhdDurationSec: number, trackDurationSec?: number): Buf
   return Buffer.concat([ftyp, moov]);
 }
 
-/** Builds a minimal WebM (EBML) buffer with Segment -> Info -> TimestampScale + optional Duration. */
-function makeWebmFixture(durationSec?: number, timestampScaleNs = 1_000_000): Buffer {
+/** Builds a minimal WebM (EBML) buffer with Segment -> Info + optional Clusters (SimpleBlock / BlockGroup). */
+function makeWebmFixture(
+  durationSec?: number,
+  timestampScaleNs = 1_000_000,
+  clusters?: Array<{
+    timecode: number;
+    simpleBlocks?: number[];
+    blockGroups?: number[];
+    unknownClusterSize?: boolean;
+  }>,
+  unknownSegmentSize = false,
+): Buffer {
   function vintSize(n: number): Buffer {
     if (n < 0x7f) return Buffer.from([0x80 | n]);
     return Buffer.from([0x40 | ((n >> 8) & 0x3f), n & 0xff]);
@@ -109,21 +119,56 @@ function makeWebmFixture(durationSec?: number, timestampScaleNs = 1_000_000): Bu
   function el(idBytes: number[], payload: Buffer): Buffer {
     return Buffer.concat([Buffer.from(idBytes), vintSize(payload.length), payload]);
   }
+  function uintBuf(n: number): Buffer {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(n, 0);
+    return b;
+  }
+  function makeBlockPayload(relTimecode: number): Buffer {
+    // Track 1 (VINT 0x81) + int16BE relative timecode + flags 0x80 + 1 dummy payload byte
+    const b = Buffer.alloc(5);
+    b[0] = 0x81;
+    b.writeInt16BE(relTimecode, 1);
+    b[3] = 0x80;
+    b[4] = 0x00;
+    return b;
+  }
 
   const ebmlHeader = el([0x1a, 0x45, 0xdf, 0xa3], el([0x42, 0x82], Buffer.from('webm', 'ascii')));
 
-  const tsBuf = Buffer.alloc(4);
-  tsBuf.writeUInt32BE(timestampScaleNs, 0);
-  const infoChildren: Buffer[] = [el([0x2a, 0xd7, 0xb1], tsBuf)];
-
+  const infoChildren: Buffer[] = [el([0x2a, 0xd7, 0xb1], uintBuf(timestampScaleNs))];
   if (durationSec !== undefined) {
     const durBuf = Buffer.alloc(8);
     durBuf.writeDoubleBE((durationSec * 1e9) / timestampScaleNs, 0);
     infoChildren.push(el([0x44, 0x89], durBuf));
   }
 
-  const info = el([0x15, 0x49, 0xa9, 0x66], Buffer.concat(infoChildren));
-  const segment = el([0x18, 0x53, 0x80, 0x67], info);
+  const segmentChildren: Buffer[] = [el([0x15, 0x49, 0xa9, 0x66], Buffer.concat(infoChildren))];
+
+  if (clusters) {
+    for (const c of clusters) {
+      const cParts: Buffer[] = [el([0xe7], uintBuf(c.timecode))];
+      for (const rel of c.simpleBlocks ?? []) {
+        cParts.push(el([0xa3], makeBlockPayload(rel)));
+      }
+      for (const rel of c.blockGroups ?? []) {
+        cParts.push(el([0xa0], el([0xa1], makeBlockPayload(rel))));
+      }
+      const cPayload = Buffer.concat(cParts);
+      if (c.unknownClusterSize) {
+        segmentChildren.push(
+          Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), cPayload]),
+        );
+      } else {
+        segmentChildren.push(el([0x1f, 0x43, 0xb6, 0x75], cPayload));
+      }
+    }
+  }
+
+  const segPayload = Buffer.concat(segmentChildren);
+  const segment = unknownSegmentSize
+    ? Buffer.concat([Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), segPayload])
+    : el([0x18, 0x53, 0x80, 0x67], segPayload);
   return Buffer.concat([ebmlHeader, segment]);
 }
 
@@ -158,13 +203,33 @@ test('parseMp4Duration reads mvhd and takes max with track mdhd (prevents forged
   assert.equal(parseMp4Duration(forged), 450);
 });
 
-test('parseWebmDuration reads Info Duration and returns null when Duration is omitted (streaming WebM)', () => {
+test('parseWebmDuration reads Info Duration and derives duration from Cluster+Block when Info.Duration is missing (Chrome MediaRecorder)', () => {
   const withDur = makeWebmFixture(95.5);
   const sec = parseWebmDuration(withDur);
   assert.ok(sec !== null && Math.abs(sec - 95.5) < 0.01);
 
-  const streaming = makeWebmFixture(undefined);
-  assert.equal(parseWebmDuration(streaming), null);
+  // Streaming WebM with no Info.Duration, unknown Segment & Cluster sizes, SimpleBlock + BlockGroup/Block
+  const streamingWithClusters = makeWebmFixture(
+    undefined,
+    1_000_000, // 1 ms per unit
+    [
+      { timecode: 0, simpleBlocks: [0, 20, 40], unknownClusterSize: true },
+      { timecode: 12_000, simpleBlocks: [100], blockGroups: [340], unknownClusterSize: true },
+    ],
+    true,
+  );
+  const derived = parseWebmDuration(streamingWithClusters);
+  // Last block timecode = 12,340 ms + 20 ms final frame = 12.36 s
+  assert.ok(derived !== null, 'expected derived duration from Clusters');
+  assert.ok(Math.abs(derived - 12.36) < 0.005, `expected ~12.36s, got ${derived}`);
+
+  // WebM header with no Info.Duration and no Clusters -> null
+  const headerOnly = makeWebmFixture(undefined);
+  assert.equal(parseWebmDuration(headerOnly), null);
+
+  // Malformed / truncated EBML never throws and returns null
+  const malformed = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0xff, 0xff, 0x18, 0x53, 0x80, 0x67, 0x00]);
+  assert.equal(parseWebmDuration(malformed), null);
 });
 
 test('measureAudioDuration sniffs real container even when client lies about mimeType', async () => {
@@ -193,10 +258,10 @@ test('measureAudioDuration validates WAV strictly via inspectWavForBilling', asy
   if (!bad.ok) assert.equal(bad.code, 'INVALID_WAV');
 });
 
-test('measureAudioDuration falls back to Gemini countTokens (32 tokens/sec) for streaming WebM', async () => {
-  const streamingWebm = makeWebmFixture(undefined);
+test('measureAudioDuration falls back to Gemini countTokens (32 tokens/sec) when WebM has neither Info.Duration nor Clusters', async () => {
+  const headerOnlyWebm = makeWebmFixture(undefined);
   let called = 0;
-  const res = await measureAudioDuration(streamingWebm, 'audio/webm', {
+  const res = await measureAudioDuration(headerOnlyWebm, 'audio/webm', {
     countAudioTokens: async () => {
       called += 1;
       return 32 * 90; // 90 seconds
@@ -211,17 +276,82 @@ test('measureAudioDuration falls back to Gemini countTokens (32 tokens/sec) for 
   assert.equal(AUDIO_TOKENS_PER_SEC, 32);
 });
 
-test('measureAudioDuration rejects with error instead of guessing low when duration cannot be determined', async () => {
-  const garbage = Buffer.from('random unknown audio bytes');
-  const res1 = await measureAudioDuration(garbage, 'audio/ogg');
-  assert.equal(res1.ok, false);
-  if (!res1.ok) assert.equal(res1.code, 'UNREADABLE_AUDIO_DURATION');
-
-  const res2 = await measureAudioDuration(garbage, 'audio/ogg', {
+test('measureAudioDuration resolves streaming WebM locally via Clusters without calling countTokens', async () => {
+  const streamingWebm = makeWebmFixture(
+    undefined,
+    1_000_000,
+    [{ timecode: 45_000, simpleBlocks: [0, 500] }],
+    true,
+  );
+  let called = 0;
+  const res = await measureAudioDuration(streamingWebm, 'audio/webm', {
     countAudioTokens: async () => {
-      throw new Error('upstream unavailable');
+      called += 1;
+      return 32 * 10;
     },
   });
-  assert.equal(res2.ok, false);
-  if (!res2.ok) assert.equal(res2.code, 'UNREADABLE_AUDIO_DURATION');
+  assert.equal(called, 0);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.source, 'webm');
+    assert.ok(Math.abs(res.durationSec - 45.52) < 0.005);
+  }
+});
+
+test('measureAudioDuration uses conservative upper-bound estimate (bytes/1000) when parser & countTokens both fail', async () => {
+  // 120 KB unknown payload with short declaredSec=10: pessimistic estimate = 120s (never under-bills)
+  const payload = Buffer.alloc(120_000, 0x42);
+  const res = await measureAudioDuration(payload, 'audio/ogg', {
+    maxTranscribeSec: DEFAULT_PRICING.maxTranscribeSec,
+    countAudioTokens: async () => {
+      throw new Error('upstream countTokens unavailable');
+    },
+  });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.source, 'byte_estimate');
+    assert.equal(res.fallbackEstimate, true);
+    assert.equal(res.durationSec, 120);
+
+    const declaredSec = 10;
+    const billed = quoteTranscribe(DEFAULT_PRICING, Math.max(res.durationSec, declaredSec), 0);
+    const declaredOnly = quoteTranscribe(DEFAULT_PRICING, declaredSec, 0);
+    const fair32kbps = quoteTranscribe(DEFAULT_PRICING, payload.length / 4000, 0);
+    assert.ok(billed.credits >= declaredOnly.credits);
+    assert.ok(billed.credits >= fair32kbps.credits);
+  }
+
+  // Normal 5-minute recording at 32 kbps (~1.2 MB): bytes/1000=1200s > 600s, but bytes/4000=300s <= 600s
+  // Must NOT be falsely rejected as AUDIO_TOO_LONG; instead bills at maxTranscribeSec (600s) and proceeds.
+  const fiveMinNormal = Buffer.alloc(1_200_000, 0x42);
+  const clamped = await measureAudioDuration(fiveMinNormal, 'audio/ogg', {
+    maxTranscribeSec: DEFAULT_PRICING.maxTranscribeSec,
+    countAudioTokens: async () => null,
+  });
+  assert.equal(clamped.ok, true);
+  if (clamped.ok) {
+    assert.equal(clamped.source, 'byte_estimate');
+    assert.equal(clamped.durationSec, DEFAULT_PRICING.maxTranscribeSec);
+    const billed = quoteTranscribe(DEFAULT_PRICING, Math.max(clamped.durationSec, 300), 0);
+    assert.equal(billed.billedSec, DEFAULT_PRICING.maxTranscribeSec);
+  }
+
+  // Truly huge file (3 MB): BOTH bytes/1000 (3000s) AND bytes/4000 (750s) exceed 600s -> AUDIO_TOO_LONG
+  const tooHuge = Buffer.alloc(3_000_000, 0x42);
+  const rejected = await measureAudioDuration(tooHuge, 'audio/ogg', {
+    maxTranscribeSec: DEFAULT_PRICING.maxTranscribeSec,
+    countAudioTokens: async () => null,
+  });
+  assert.equal(rejected.ok, true);
+  if (rejected.ok) {
+    assert.throws(
+      () => quoteTranscribe(DEFAULT_PRICING, Math.max(rejected.durationSec, 1), 0),
+      (err: unknown) => err instanceof PricingError && err.code === 'AUDIO_TOO_LONG',
+    );
+  }
+
+  // Empty buffer still rejected
+  const emptyRes = await measureAudioDuration(Buffer.alloc(0), 'audio/ogg');
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) assert.equal(emptyRes.code, 'UNREADABLE_AUDIO_DURATION');
 });

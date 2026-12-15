@@ -5,20 +5,27 @@
  * 1. WAV: strict header + real PCM byte validation via `inspectWavForBilling`.
  * 2. Non-WAV containers (MP3, OGG/Opus/Vorbis, MP4/M4A, WebM/Matroska):
  *    sniffs magic bytes first (ignoring spoofed MIME types) and parses real
- *    container timing metadata / MPEG frames.
- * 3. Fallback (e.g. streaming WebM without Info.Duration or other formats):
- *    Gemini `countTokens` on the audio at 32 audio tokens/sec.
- * 4. If duration still cannot be determined, rejects with 400 rather than guessing low.
+ *    container timing metadata / MPEG frames / WebM Cluster+Block timecodes.
+ * 3. Fallback #1: Gemini `countTokens` on the audio at 32 audio tokens/sec.
+ * 4. Fallback #2 (conservative upper bound so core mic transcription never breaks
+ *    if countTokens fails): `bytes / 1000` (≈ 8 kbps), clamped to `maxTranscribeSec`
+ *    unless `bytes / 4000` also exceeds `maxTranscribeSec` (in which case AUDIO_TOO_LONG).
  */
 import { inspectWavForBilling, isWavBuffer } from './wavUtils.ts';
 
 /** Gemini bills audio input at 32 tokens per second (matches shared/pricing.ts). */
 export const AUDIO_TOKENS_PER_SEC = 32;
+/** Pessimistic lower-bound bitrate (8 kbps = 1,000 bytes/sec) for upper-bound fallback billing. */
+export const PESSIMISTIC_AUDIO_BYTES_PER_SEC = 1000;
+/** Typical speech bitrate baseline (32 kbps = 4,000 bytes/sec) used to avoid false AUDIO_TOO_LONG rejects. */
+export const NORMAL_AUDIO_BYTES_PER_SEC = 4000;
+/** Final frame allowance added to the last WebM block timecode when Info.Duration is omitted. */
+export const WEBM_FINAL_FRAME_SEC = 0.02;
 
-export type AudioDurationSource = 'wav' | 'mp3' | 'ogg' | 'mp4' | 'webm' | 'gemini_tokens';
+export type AudioDurationSource = 'wav' | 'mp3' | 'ogg' | 'mp4' | 'webm' | 'gemini_tokens' | 'byte_estimate';
 
 export type AudioDurationResult =
-  | { ok: true; durationSec: number; source: AudioDurationSource }
+  | { ok: true; durationSec: number; source: AudioDurationSource; fallbackEstimate?: boolean }
   | { ok: false; code: 'INVALID_WAV' | 'UNREADABLE_AUDIO_DURATION'; error: string };
 
 // ---------------------------------------------------------------- MP3 (frame walk)
@@ -333,106 +340,185 @@ function readFloatBE(buf: Buffer, start: number, len: number): number | null {
   return null;
 }
 
+const SEGMENT_TOP_LEVEL_IDS = new Set([
+  0x114d9b74, // SeekHead
+  0x1549a966, // Info
+  0x1654ae6b, // Tracks
+  0x1f43b675, // Cluster
+  0x1c53bb6b, // Cues
+  0x1941a469, // Attachments
+  0x1043a770, // Chapters
+  0x1254c367, // Tags
+]);
+
+function readBlockRelativeTimecode(buf: Buffer, start: number, end: number): number | null {
+  // SimpleBlock / Block header: TrackNumber (VINT, 1-8 bytes) + int16BE relative timecode
+  const trackVint = readEbmlSize(buf, start, end);
+  if (!trackVint) return null;
+  const tcOffset = start + trackVint.length;
+  if (tcOffset + 2 > end) return null;
+  return buf.readInt16BE(tcOffset);
+}
+
 /**
- * Parses WebM/Matroska EBML `Segment -> Info -> (TimestampScale, Duration)` and cross-checks
- * against any `Cluster -> Timestamp` values. Returns null when Info.Duration is missing
- * (e.g. streaming WebM from MediaRecorder) so the caller falls back to Gemini token counting.
+ * Parses WebM/Matroska EBML duration from `Segment -> Info -> (TimestampScale, Duration)`
+ * and/or by walking `Cluster -> Timestamp` + `SimpleBlock`/`BlockGroup->Block` relative timecodes
+ * (needed for Chrome MediaRecorder streaming WebM that omits `Info.Duration`).
+ * Bounded against excessive elements/depth and never throws (returns null on malformed data).
  */
 export function parseWebmDuration(buf: Buffer): number | null {
-  if (buf.length < 12) return null;
-  if (buf[0] !== 0x1a || buf[1] !== 0x45 || buf[2] !== 0xdf || buf[3] !== 0xa3) return null;
+  try {
+    if (buf.length < 12) return null;
+    if (buf[0] !== 0x1a || buf[1] !== 0x45 || buf[2] !== 0xdf || buf[3] !== 0xa3) return null;
 
-  let offset = 0;
-  let timestampScaleNs = 1_000_000;
-  let infoDurationUnits: number | null = null;
-  let maxClusterTimestampUnits = 0;
-  let scanned = 0;
-  const MAX_ELEMENTS = 100_000;
+    let offset = 0;
+    let timestampScaleNs = 1_000_000;
+    let infoDurationUnits: number | null = null;
+    let maxBlockTimestampUnits: number | null = null;
+    let scanned = 0;
+    const MAX_ELEMENTS = 100_000;
 
-  while (offset < buf.length && scanned < MAX_ELEMENTS) {
-    const idRes = readEbmlId(buf, offset, buf.length);
-    if (!idRes) break;
-    const sizeRes = readEbmlSize(buf, offset + idRes.length, buf.length);
-    if (!sizeRes) break;
-    const dataStart = offset + idRes.length + sizeRes.length;
-    const dataEnd = sizeRes.unknown ? buf.length : Math.min(dataStart + sizeRes.size, buf.length);
-    scanned += 1;
+    while (offset < buf.length && scanned < MAX_ELEMENTS) {
+      const idRes = readEbmlId(buf, offset, buf.length);
+      if (!idRes) break;
+      const sizeRes = readEbmlSize(buf, offset + idRes.length, buf.length);
+      if (!sizeRes) break;
+      const dataStart = offset + idRes.length + sizeRes.length;
+      const dataEnd = sizeRes.unknown ? buf.length : Math.min(dataStart + sizeRes.size, buf.length);
+      scanned += 1;
 
-    if (idRes.id === 0x18538067) {
-      // Segment: walk children
-      let segOff = dataStart;
-      while (segOff < dataEnd && scanned < MAX_ELEMENTS) {
-        const cid = readEbmlId(buf, segOff, dataEnd);
-        if (!cid) break;
-        const csize = readEbmlSize(buf, segOff + cid.length, dataEnd);
-        if (!csize) break;
-        const cStart = segOff + cid.length + csize.length;
-        const cEnd = csize.unknown ? dataEnd : Math.min(cStart + csize.size, dataEnd);
-        scanned += 1;
+      if (idRes.id === 0x18538067) {
+        // Segment: walk top-level children
+        let segOff = dataStart;
+        while (segOff < dataEnd && scanned < MAX_ELEMENTS) {
+          const cid = readEbmlId(buf, segOff, dataEnd);
+          if (!cid) break;
+          const csize = readEbmlSize(buf, segOff + cid.length, dataEnd);
+          if (!csize) break;
+          const cStart = segOff + cid.length + csize.length;
+          const cEnd = csize.unknown ? dataEnd : Math.min(cStart + csize.size, dataEnd);
+          scanned += 1;
 
-        if (cid.id === 0x1549a966) {
-          // Info
-          let infoOff = cStart;
-          while (infoOff < cEnd && scanned < MAX_ELEMENTS) {
-            const iid = readEbmlId(buf, infoOff, cEnd);
-            if (!iid) break;
-            const isize = readEbmlSize(buf, infoOff + iid.length, cEnd);
-            if (!isize) break;
-            const iStart = infoOff + iid.length + isize.length;
-            const iEnd = isize.unknown ? cEnd : Math.min(iStart + isize.size, cEnd);
-            scanned += 1;
+          if (cid.id === 0x1549a966) {
+            // Info
+            let infoOff = cStart;
+            while (infoOff < cEnd && scanned < MAX_ELEMENTS) {
+              const iid = readEbmlId(buf, infoOff, cEnd);
+              if (!iid) break;
+              if (csize.unknown && SEGMENT_TOP_LEVEL_IDS.has(iid.id)) break;
+              const isize = readEbmlSize(buf, infoOff + iid.length, cEnd);
+              if (!isize) break;
+              const iStart = infoOff + iid.length + isize.length;
+              const iEnd = isize.unknown ? cEnd : Math.min(iStart + isize.size, cEnd);
+              scanned += 1;
 
-            if (iid.id === 0x2ad7b1) {
-              const scale = readUintBE(buf, iStart, iEnd - iStart);
-              if (scale && scale > 0) timestampScaleNs = scale;
-            } else if (iid.id === 0x4489) {
-              const dur = readFloatBE(buf, iStart, iEnd - iStart);
-              if (dur !== null && Number.isFinite(dur) && dur > 0) infoDurationUnits = dur;
-            }
-            if (iEnd <= infoOff) break;
-            infoOff = iEnd;
-          }
-        } else if (cid.id === 0x1f43b675) {
-          // Cluster: read first Timestamp (0xE7) if present
-          let clOff = cStart;
-          let steps = 0;
-          while (clOff < cEnd && steps < 8 && scanned < MAX_ELEMENTS) {
-            const clid = readEbmlId(buf, clOff, cEnd);
-            if (!clid) break;
-            const clsize = readEbmlSize(buf, clOff + clid.length, cEnd);
-            if (!clsize) break;
-            const clStart = clOff + clid.length + clsize.length;
-            const clEnd = clsize.unknown ? cEnd : Math.min(clStart + clsize.size, cEnd);
-            scanned += 1;
-            steps += 1;
-
-            if (clid.id === 0xe7) {
-              const ts = readUintBE(buf, clStart, clEnd - clStart);
-              if (ts !== null && ts > maxClusterTimestampUnits) {
-                maxClusterTimestampUnits = ts;
+              if (iid.id === 0x2ad7b1) {
+                const scale = readUintBE(buf, iStart, iEnd - iStart);
+                if (scale && scale > 0) timestampScaleNs = scale;
+              } else if (iid.id === 0x4489) {
+                const dur = readFloatBE(buf, iStart, iEnd - iStart);
+                if (dur !== null && Number.isFinite(dur) && dur > 0) infoDurationUnits = dur;
               }
-              break;
+              if (iEnd <= infoOff) break;
+              infoOff = iEnd;
             }
-            if (clEnd <= clOff) break;
-            clOff = clEnd;
+            segOff = csize.unknown ? infoOff : cEnd;
+            continue;
           }
-        }
 
-        if (cEnd <= segOff) break;
-        segOff = cEnd;
+          if (cid.id === 0x1f43b675) {
+            // Cluster: walk Timestamp (0xE7), SimpleBlock (0xA3), and BlockGroup (0xA0) -> Block (0xA1)
+            let clOff = cStart;
+            let clusterTs = 0;
+            let sawClusterTs = false;
+            while (clOff < cEnd && scanned < MAX_ELEMENTS) {
+              const clid = readEbmlId(buf, clOff, cEnd);
+              if (!clid) break;
+              // If this Cluster has unknown size, stop when the next Segment-level element begins
+              if (csize.unknown && SEGMENT_TOP_LEVEL_IDS.has(clid.id)) break;
+              const clsize = readEbmlSize(buf, clOff + clid.length, cEnd);
+              if (!clsize) break;
+              const clStart = clOff + clid.length + clsize.length;
+              const clEnd = clsize.unknown ? cEnd : Math.min(clStart + clsize.size, cEnd);
+              scanned += 1;
+
+              if (clid.id === 0xe7) {
+                const ts = readUintBE(buf, clStart, clEnd - clStart);
+                if (ts !== null) {
+                  clusterTs = ts;
+                  sawClusterTs = true;
+                  if (maxBlockTimestampUnits === null || ts > maxBlockTimestampUnits) {
+                    maxBlockTimestampUnits = ts;
+                  }
+                }
+              } else if (clid.id === 0xa3) {
+                // SimpleBlock
+                const rel = readBlockRelativeTimecode(buf, clStart, clEnd);
+                if (rel !== null) {
+                  const absTs = Math.max(0, clusterTs + rel);
+                  if (maxBlockTimestampUnits === null || absTs > maxBlockTimestampUnits) {
+                    maxBlockTimestampUnits = absTs;
+                  }
+                }
+              } else if (clid.id === 0xa0) {
+                // BlockGroup (bounded child scan, max depth +1)
+                let bgOff = clStart;
+                let bgSteps = 0;
+                while (bgOff < clEnd && bgSteps < 16 && scanned < MAX_ELEMENTS) {
+                  const bgid = readEbmlId(buf, bgOff, clEnd);
+                  if (!bgid) break;
+                  const bgsize = readEbmlSize(buf, bgOff + bgid.length, clEnd);
+                  if (!bgsize) break;
+                  const bgStart = bgOff + bgid.length + bgsize.length;
+                  const bgEnd = bgsize.unknown ? clEnd : Math.min(bgStart + bgsize.size, clEnd);
+                  scanned += 1;
+                  bgSteps += 1;
+
+                  if (bgid.id === 0xa1) {
+                    // Block
+                    const rel = readBlockRelativeTimecode(buf, bgStart, bgEnd);
+                    if (rel !== null) {
+                      const absTs = Math.max(0, clusterTs + rel);
+                      if (maxBlockTimestampUnits === null || absTs > maxBlockTimestampUnits) {
+                        maxBlockTimestampUnits = absTs;
+                      }
+                    }
+                  }
+                  if (bgEnd <= bgOff) break;
+                  bgOff = bgEnd;
+                }
+              }
+
+              if (clEnd <= clOff) break;
+              clOff = clEnd;
+            }
+            if (sawClusterTs && (maxBlockTimestampUnits === null || clusterTs > maxBlockTimestampUnits)) {
+              maxBlockTimestampUnits = clusterTs;
+            }
+            segOff = csize.unknown ? clOff : cEnd;
+            continue;
+          }
+
+          if (cEnd <= segOff) break;
+          segOff = cEnd;
+        }
+        break;
       }
-      break;
+
+      if (dataEnd <= offset) break;
+      offset = dataEnd;
     }
 
-    if (dataEnd <= offset) break;
-    offset = dataEnd;
+    const infoSec = infoDurationUnits !== null ? (infoDurationUnits * timestampScaleNs) / 1e9 : 0;
+    const derivedSec =
+      maxBlockTimestampUnits !== null
+        ? (maxBlockTimestampUnits * timestampScaleNs) / 1e9 + WEBM_FINAL_FRAME_SEC
+        : 0;
+    const durationSec = Math.max(infoSec, derivedSec);
+    return Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null;
+  } catch {
+    return null;
   }
-
-  if (infoDurationUnits === null) return null;
-  const infoSec = (infoDurationUnits * timestampScaleNs) / 1e9;
-  const clusterSec = (maxClusterTimestampUnits * timestampScaleNs) / 1e9;
-  const durationSec = Math.max(infoSec, clusterSec);
-  return Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null;
 }
 
 // ---------------------------------------------------------------- Unified measurement
@@ -473,7 +559,11 @@ function kindFromMime(mime: string): 'wav' | 'ogg' | 'mp4' | 'webm' | 'mp3' | nu
 export async function measureAudioDuration(
   buf: Buffer,
   mimeType: string,
-  options?: { countAudioTokens?: () => Promise<number | null> },
+  options?: {
+    countAudioTokens?: () => Promise<number | null>;
+    /** Max transcription cap (e.g. 600s); used to avoid false AUDIO_TOO_LONG on pessimistic fallback. */
+    maxTranscribeSec?: number;
+  },
 ): Promise<AudioDurationResult> {
   const mimeKind = kindFromMime(mimeType);
   const sniffed = sniffContainer(buf);
@@ -499,7 +589,7 @@ export async function measureAudioDuration(
     }
   }
 
-  // Fallback: Gemini countTokens on the audio (32 audio tokens/sec).
+  // Fallback #1: Gemini countTokens on the audio (32 audio tokens/sec).
   if (options?.countAudioTokens) {
     try {
       const tokens = await options.countAudioTokens();
@@ -507,13 +597,28 @@ export async function measureAudioDuration(
         return { ok: true, durationSec: tokens / AUDIO_TOKENS_PER_SEC, source: 'gemini_tokens' };
       }
     } catch {
-      // Fall through to 400 rejection rather than guessing low.
+      // Fall through to conservative upper-bound byte estimate.
     }
+  }
+
+  // Fallback #2: Conservative upper-bound estimate (≈8 kbps = 1,000 bytes/sec) so mic
+  // transcription never breaks with 400 if countTokens fails, while never under-billing.
+  if (buf.length > 0) {
+    const pessimisticSec = buf.length / PESSIMISTIC_AUDIO_BYTES_PER_SEC;
+    const normalSec = buf.length / NORMAL_AUDIO_BYTES_PER_SEC;
+    const capSec = options?.maxTranscribeSec;
+    // Reject AUDIO_TOO_LONG only if BOTH pessimistic and normal (bytes/4000) exceed the cap;
+    // if only the pessimistic estimate exceeds the cap, bill at the cap length and proceed.
+    const durationSec =
+      typeof capSec === 'number' && Number.isFinite(capSec) && capSec > 0 && pessimisticSec > capSec && normalSec <= capSec
+        ? capSec
+        : pessimisticSec;
+    return { ok: true, durationSec, source: 'byte_estimate', fallbackEstimate: true };
   }
 
   return {
     ok: false,
     code: 'UNREADABLE_AUDIO_DURATION',
-    error: 'Could not determine audio duration. Upload a valid WAV, MP3, OGG/Opus, M4A/MP4, or WebM audio file.',
+    error: 'Audio recording is empty.',
   };
 }

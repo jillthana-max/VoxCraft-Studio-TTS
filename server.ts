@@ -1825,9 +1825,12 @@ async function startServer() {
     const payer = await billingActorFrom(res);
     const audioBuf = Buffer.from(audioBase64, 'base64');
     const audioBytes = audioBuf.length;
-    // SEC-005: Measure actual audio duration server-side (WAV header, MP3/OGG/MP4/WebM container,
-    // or Gemini countTokens fallback at 32 tokens/sec); reject 400 if duration cannot be determined.
+    const pricingSnapshot = await configStore.getPricing();
+    // SEC-005: Measure actual audio duration server-side (WAV header, MP3/OGG/MP4/WebM container
+    // incl. WebM Cluster+Block walk, Gemini countTokens fallback at 32 tokens/sec, or conservative
+    // upper-bound byte estimate if all measurements fail).
     const measured = await measureAudioDuration(audioBuf, cleanMime, {
+      maxTranscribeSec: pricingSnapshot.maxTranscribeSec,
       countAudioTokens: async () => {
         const { ttsAi } = getClients();
         const counted = await ttsAi.models.countTokens({
@@ -1842,6 +1845,11 @@ async function startServer() {
     if (!measured.ok) {
       res.status(400).json({ code: measured.code, error: measured.error });
       return;
+    }
+    if (measured.source === 'byte_estimate') {
+      console.warn(
+        `[transcribe] Audio duration fallback estimate used (mime=${cleanMime}, bytes=${audioBytes}, estimatedSec=${Math.round(measured.durationSec)})`,
+      );
     }
     try {
       const declaredSec = Number(durationSec);

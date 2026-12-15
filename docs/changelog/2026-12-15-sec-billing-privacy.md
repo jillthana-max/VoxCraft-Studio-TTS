@@ -7,10 +7,10 @@
 ## สรุปการเปลี่ยนแปลง
 
 1. **SEC-005 — วัดความยาวเสียง non-WAV ฝั่งเซิร์ฟเวอร์ก่อนคิดเงินถอดเสียง (`POST /api/tts/transcribe`)**
-   - เพิ่มโมดูล `src/server/audioDuration.ts` สำหรับตรวจ magic bytes และอ่านความยาวจริงจาก container (WAV ผ่าน `inspectWavForBilling`, MP3 เดินเฟรมจริงข้าม ID3v2, OGG Opus/Vorbis จาก granule position, MP4/M4A จาก `mvhd`/`mdhd`, WebM EBML จาก `Info.Duration`/`Cluster`) แทนการเดาจาก `bytes / 4000`
-   - กรณีอ่านความยาวจาก container ไม่ได้ (เช่น streaming WebM จาก MediaRecorder ที่ไม่เขียนฟิลด์ `Duration`) จะ fallback ไปนับ audio tokens ผ่าน Gemini `countTokens` (32 tokens/วินาที)
-   - หากยังวัดความยาวไม่ได้ จะปฏิเสธด้วย HTTP `400 UNREADABLE_AUDIO_DURATION` แทนการเดาต่ำ
-   - คิดเงินจาก `max(measured, declared)` และบังคับเพดาน 600 วินาที (`maxTranscribeSec`) บนค่าที่วัดได้
+   - เพิ่มโมดูล `src/server/audioDuration.ts` สำหรับตรวจ magic bytes และอ่านความยาวจริงจาก container (WAV ผ่าน `inspectWavForBilling`, MP3 เดินเฟรมจริงข้าม ID3v2, OGG Opus/Vorbis จาก granule position, MP4/M4A จาก `mvhd`/`mdhd`, WebM EBML จาก `Info.Duration` และเดิน `Cluster` + `SimpleBlock`/`Block` timecode + 20 ms สำหรับ streaming WebM จาก MediaRecorder) แทนการเดาจาก `bytes / 4000`
+   - กรณีอ่านความยาวจาก container ไม่ได้ จะ fallback ไปนับ audio tokens ผ่าน Gemini `countTokens` (32 tokens/วินาที)
+   - หากทุกวิธีวัดล้มเหลว จะประมาณความยาวขึ้นบนแบบปลอดภัย (`audioBytes / 1000` ≈ 8 kbps) พร้อม log คำเตือน 1 บรรทัด แทนการปฏิเสธ 400 ทันทีเพื่อไม่ให้ฟีเจอร์ไมโครโฟนพัง (ปฏิเสธ `AUDIO_TOO_LONG` เฉพาะเมื่อเกินเพดานทั้ง `bytes / 1000` และ `bytes / 4000`; หากเกินเฉพาะ `bytes / 1000` จะคิดเงินที่เพดาน 600 วินาทีแล้วทำงานต่อ)
+   - คิดเงินจาก `max(measured-or-estimated, declared)` และบังคับเพดาน 600 วินาที (`maxTranscribeSec`) บนค่าที่วัดได้
 
 2. **SEC-007 — ลบข้อมูลคลังบอทและสลิปเกิน 200 ใบให้ครบเมื่อลบบัญชี (`DELETE /api/account`)**
    - เพิ่ม `deleteUserBotArchive(uid)` ใน `src/server/botArchiveStore.ts` เพื่อลบ `botArchive/summary/records` ที่ `ownerUid == uid` (วนลูปเป็น batch จนหมด), ไฟล์ `bot-audio/*` ใน Storage, และ `botArchive/summary/directCache` ของผู้ใช้ (เพิ่มการเก็บ `ownerUid` ใน `saveBotDirect` + `botService.ts`)
@@ -27,5 +27,5 @@
 
 ## ผลกระทบ
 - ไม่มี dependency ใหม่ ไม่ต้องเปลี่ยน environment variables หรือ `firestore.rules`
-- ผู้ใช้ที่ส่งไฟล์เสียงบีบอัดผิดรูปหรือไม่สามารถอ่านความยาวได้จะได้ `400` แทนการคิดเงินคลาดเคลื่อน
+- ผู้ใช้ที่อัดเสียงจากไมโครโฟน (streaming WebM ไม่มี `Info.Duration`) จะวัดความยาวได้ในเครื่องจากการเดิน `Cluster`/`Block` โดยไม่ต้องพึ่ง `countTokens` และหากทุกวิธีวัดล้มเหลวจะประมาณขึ้นบนแบบปลอดภัยแทนการคืน 400 เพื่อไม่ให้ฟีเจอร์ไมค์พัง
 - ผู้ใช้ Personal API Key ที่ยังไม่ได้ยอมรับเงื่อนไขเวอร์ชันล่าสุดจะได้ `403 LEGAL_ACCEPTANCE_REQUIRED` จนกว่าจะล็อกอินผ่านเว็บแอปและกดยอมรับ
