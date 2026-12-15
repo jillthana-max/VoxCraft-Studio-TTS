@@ -26,12 +26,11 @@ export function buildSpeakFingerprint(input: BotSpeakInput): string {
 }
 
 export function buildDirectFingerprint(input: {
-  text: string;
+  segments: string[];
   language: string;
-  mode: 'segments' | 'dual';
-  ultraHuman: boolean;
 }): string {
-  return sha256('direct', [input.text, input.language, input.mode, input.ultraHuman]);
+  // v2 prefix avoids colliding with legacy segment-splitting directCache entries
+  return sha256('direct2', [input.segments, input.language]);
 }
 
 /** Identical work started while the first copy is still running shares that copy's result. */

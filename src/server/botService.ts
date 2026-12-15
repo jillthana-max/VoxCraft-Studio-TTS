@@ -7,6 +7,7 @@
  * `forceNew` skips step 1 (and 3) to get a new take.
  */
 import type { UsageCostSummary } from '../shared/types.ts';
+import type { BillingActor } from './billing.ts';
 import type { BotUsageLedger } from './botArchiveUtils.ts';
 import {
   buildDirectFingerprint,
@@ -29,30 +30,22 @@ export interface GeneratedSpeech {
 }
 
 export interface DirectInput {
-  text: string;
+  segments: string[];
   language: string;
-  mode: 'segments' | 'dual';
-  ultraHuman: boolean;
   forceNew: boolean;
 }
 
 export interface DirectResult {
-  directorNotes: string;
-  segments: Array<{
-    speaker: 'A' | 'B';
-    text: string;
-    emotion: string;
-    customStyle: string;
-    speed: number;
-    pauseAfterMs: number;
-  }>;
+  text: string;
+  segments: string[];
+  unchanged: number;
   usage: UsageCostSummary;
 }
 
 export interface BotServiceDeps {
   limits: BotLimits;
-  synthesize: (input: BotSpeakInput) => Promise<GeneratedSpeech>;
-  direct: (input: Omit<DirectInput, 'forceNew'>) => Promise<DirectResult>;
+  synthesize: (input: BotSpeakInput, payer?: BillingActor) => Promise<GeneratedSpeech>;
+  direct: (input: Omit<DirectInput, 'forceNew'>, payer?: BillingActor) => Promise<DirectResult>;
   findReusableSpeech: (
     hash: string,
   ) => Promise<{ archiveId: string; buffer: Buffer; speech: Omit<GeneratedSpeech, 'buffer'> } | null>;
@@ -98,7 +91,7 @@ export function createBotService(deps: BotServiceDeps) {
   }
 
   return {
-    async speak(input: BotSpeakInput, source: 'mcp' | 'api'): Promise<SpeakResult> {
+    async speak(input: BotSpeakInput, source: 'mcp' | 'api', payer?: BillingActor): Promise<SpeakResult> {
       const hash = buildSpeakFingerprint(input);
 
       if (!input.forceNew) {
@@ -112,14 +105,14 @@ export function createBotService(deps: BotServiceDeps) {
 
       const key = input.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
       const { value, shared } = await speakInFlight.run(key, async () => {
-        const speech = await deps.synthesize(input);
+        const speech = await deps.synthesize(input, payer);
         const archiveId = await deps.archiveSpeech({ hash, input, speech, source });
         return { ...speech, archiveId, reused: false };
       });
       return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : value;
     },
 
-    async direct(input: DirectInput, source: 'mcp' | 'api'): Promise<DirectServiceResult> {
+    async direct(input: DirectInput, source: 'mcp' | 'api', payer?: BillingActor): Promise<DirectServiceResult> {
       const { forceNew, ...request } = input;
       const hash = buildDirectFingerprint(request);
 
@@ -132,7 +125,7 @@ export function createBotService(deps: BotServiceDeps) {
 
       const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
       const { value, shared } = await directInFlight.run(key, async () => {
-        const result = await deps.direct(request);
+        const result = await deps.direct(request, payer);
         await deps.saveDirect({ hash, result, source });
         return result;
       });
