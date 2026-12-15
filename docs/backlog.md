@@ -58,6 +58,7 @@
 
 | ID | งาน | ปิดใน |
 |---|---|---|
+| SEC-001, SEC-002, SEC-010 | แก้ช่องโหว่ขอบเขตบอทจาก security audit (`BL-042`): `GET /api/bot/history` แยกสรุปยอด/ซ่อน global metadata และจำกัด `?cleanup=1` เฉพาะ owner, แยกเพดาน `BOT_LIMIT_*` เฉพาะ owner/free role + เพิ่ม `API_KEY_LIMIT_DAILY_SPEAK` (500/วันต่อคีย์และต่อบัญชี), และตรวจเครดิตรวมก่อนรัน `naturalVoice` director พร้อมคืนเงิน director เมื่อสังเคราะห์เสียงพัง | branch `fix/sec-bot-scope` |
 | SEC-003, SEC-004, SEC-006 | อุดช่องโหว่ flood/OOM/batch จาก security audit: เพิ่ม pre-auth per-IP limiter + failed-auth cooldown + negative API key cache + `DELETE /mcp` rate limit, ย้าย body parser 12/35 MB ไปหลัง auth gate, และจำกัด MCP JSON-RPC batch ≤ 10 รายการ (≤ 5 `tools/call`) พร้อมหัก rate limit ต่อรายการ | branch `fix/sec-flood-guards` |
 | — | ตั้งค่าแท็กเสียงธรรมชาติเริ่มต้นต่อ API Key (`naturalVoiceTags` บน Personal Key + Service Key, `PATCH /api/keys/:id`, UI 4 checkboxes, ลำดับ `argument > key_default > all` + `naturalVoice.tagsSource`) | branch `feat/key-default-tags` |
 | — | MCP ดึงเสียงย้อนหลัง + `naturalVoice` อัตโนมัติ (default `true`): เพิ่ม `archiveId`/`downloadPath` และ `naturalVoice` ใน `generate_speech`/`POST /api/bot/speak` + เพิ่ม `list_recent_speech` และ `get_speech` (แยกสิทธิ์ตามคีย์/ผู้ใช้, ฟรีไม่เรียก Gemini) | branch `feat/mcp-recent-speech` |

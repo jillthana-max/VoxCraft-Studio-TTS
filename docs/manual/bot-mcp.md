@@ -21,7 +21,7 @@
 
 ## REST
 - `POST /api/bot/speak` — รับ JSON (ข้อความ, เสียง, ภาษา, อารมณ์ ฯลฯ) → คืนเสียงเป็น JSON (base64) หรือไฟล์ MP3/WAV ตรงๆ (`responseType: "audio"`) และบันทึกลงคลัง bot — รายละเอียด field: [../api-reference.md](../api-reference.md)
-- `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history/:id` — owner (Google Sign-In) เห็นของตัวเอง+legacy; API Key ส่วนตัว/Service Key เห็นและจัดการได้เฉพาะประวัติของตัวเอง
+- `GET /api/bot/history`, `GET /api/bot/history/:id/audio`, `DELETE /api/bot/history/:id` — owner (Google Sign-In) เห็นของตัวเอง+legacy พร้อมสรุปรวมของระบบและสั่ง `?cleanup=1` ได้; API Key ส่วนตัว/Service Key เห็นและจัดการได้เฉพาะประวัติของตัวเอง โดย `GET /api/bot/history` คืนเฉพาะ `records` และ `usage` ที่คำนวณจากรายการของตัวเองเท่านั้น (ไม่ส่ง global ledger, `storageBackend`, `lastPurgedCount` และเพิกเฉย `?cleanup=1`)
 - `DELETE /api/bot/history`, `POST /api/bot/usage/reset` — **เจ้าของเท่านั้น** (Google Sign-In)
 - `GET / POST / PATCH / DELETE /api/keys` — จัดการ API Key ส่วนตัว (เฉพาะ Google Sign-In; API key ใช้ไม่ได้; `PATCH /api/keys/:id` แก้ไข `naturalVoiceTags` ของคีย์ตัวเองเท่านั้นและไม่คืน secret)
 
@@ -42,16 +42,20 @@ tools ที่มี:
 **แนวทางที่แนะนำสำหรับบอท (ป้องกันสร้างเสียงซ้ำเสียเงินฟรี):** หากเรียก `generate_speech` แล้วไม่ได้รับไฟล์เสียง ให้เรียก `get_speech` ด้วย `archiveId` ที่ได้ (หรือเรียก `list_recent_speech` เพื่อหา `archiveId` แล้วตามด้วย `get_speech`) **ห้ามเรียก `generate_speech` ซ้ำ เว้นแต่ผู้ใช้ขอเทคใหม่**
 
 ## การคิดเครดิตและต้นทุน
-- ผ่าน `withCharge` ชุดเดียวกับหน้าเว็บ (`quoteDirect` 7 เครดิต / 100 ตัวอักษร สำหรับ `auto_direct_script` และขั้น `naturalVoice` อัตโนมัติใน `generate_speech`/`POST /api/bot/speak`, และ `quoteSpeak` นับแท็กพัก 1 วิ = 10 ตัวอักษร สูงสุด 3 วิต่อแท็ก + ความยาว `style` บนข้อความสุดท้าย) — หากข้อความมีแท็กอยู่แล้วหรือตั้ง `naturalVoice: false` จะข้ามขั้น director และไม่คิดค่า director ซ้ำ; หาก director พังจะคืนเครดิตส่วน director อัตโนมัติแล้วสังเคราะห์ด้วยข้อความเดิมโดยไม่ทำให้คำขอล้ม
-- API Key ส่วนตัวของเจ้าของ (owner) ฟรี (0 เครดิต) และยังใช้เพดานรายวัน/รายเดือนของ bot ตามเดิม; ผู้ใช้แบบจ่ายเครดิต (API key ส่วนตัว) จะถูกหักเครดิตตรงตามเว็บ และคำขอที่ได้จาก cache (`reused: true`) ไม่เสียเครดิตซ้ำ
+- ผ่าน `withCharge` ชุดเดียวกับหน้าเว็บ (`quoteDirect` 7 เครดิต / 100 ตัวอักษร สำหรับ `auto_direct_script` และขั้น `naturalVoice` อัตโนมัติใน `generate_speech`/`POST /api/bot/speak`, และ `quoteSpeak` นับแท็กพัก 1 วิ = 10 ตัวอักษร สูงสุด 3 วิต่อแท็ก + ความยาว `style` บนข้อความสุดท้าย)
+- **ตรวจยอดเครดิตล่วงหน้าและคืนเงินครบชุด (SEC-010):** เมื่อ `naturalVoice` ทำงานสำหรับผู้ใช้ที่จ่ายเครดิต เซิร์ฟเวอร์จะตรวจยอดคงเหลือให้พอทั้ง `quoteDirect + quoteSpeak` ก่อนเรียก director (หากไม่พอคืน 402 `INSUFFICIENT_CREDITS` ทันทีโดยไม่หักเครดิต); หากข้อความมีแท็กอยู่แล้วหรือตั้ง `naturalVoice: false` จะข้ามขั้น director; หาก director พังจะคืนเครดิตส่วน director แล้วสังเคราะห์ด้วยข้อความเดิม; และหากขั้นสังเคราะห์เสียงล้มเหลวหลังจาก director หักเครดิตไปแล้ว ระบบจะคืนเครดิต (และวงเงินรายวันของคีย์) ของขั้น director ให้ด้วย; ทั้งคำขอ `generate_speech`/`POST /api/bot/speak` (รวมขั้น director) นับเป็น 1 hit ของ rate limit และเพดานคำขอรายวันต่อคีย์
+- API Key ส่วนตัวของเจ้าของ (owner/trusted) ฟรี (0 เครดิต) และยังถูกคุมด้วยเพดานรายวัน/รายเดือนของ bot (`BOT_LIMIT_*`); ผู้ใช้แบบจ่ายเครดิต (Personal API Key) ถูกหักเครดิตตรงตามเว็บ และคำขอที่ได้จาก cache (`reused: true`) ไม่เสียเครดิตหรือโควตารายวันซ้ำ
 
 ## กันสร้างซ้ำและเพดาน (`src/server/botService.ts`, `src/server/botGuard.ts`)
 ทุกคำขอจาก bot/คีย์ (REST และ MCP) ผ่านขั้นตอนเดียวกัน:
 1. ตรวจสิทธิ์เจ้าของเสียง (`checkVoiceAccess`) ก่อนดูแคชเสมอ
-2. ทำ "ลายนิ้วมือ" ของคำขอ (SHA-256 ผูกกับเจ้าของคีย์/ผู้ใช้ปลายทาง) → เคยสร้างไว้และไฟล์ยังอยู่ ส่งไฟล์เดิม (`reused: true`) ไม่เรียก Gemini ไม่หักเครดิต
-3. ตรวจเพดานรายวัน/รายเดือนของ bot + วงเงินเครดิตต่อวันของคีย์ส่วนตัว / เพดานต้นทุนรายวันของ service key
+2. ทำ "ลายนิ้วมือ" ของคำขอ (SHA-256 ผูกกับเจ้าของคีย์/ผู้ใช้ปลายทาง) → เคยสร้างไว้และไฟล์ยังอยู่ ส่งไฟล์เดิม (`reused: true`) ไม่เรียก Gemini ไม่หักเครดิต ไม่กินโควตารายวัน
+3. แยกเพดานตามประเภทผู้เรียก (SEC-002 — ผู้ใช้คนหนึ่งเต็มเพดานจะไม่กระทบคนอื่น):
+   - **Owner / free role:** ใช้เพดานรายวัน/รายเดือนรวมของบอท (`BOT_LIMIT_*` บน `botArchive/summary`)
+   - **Personal API Key (ผู้ใช้จ่ายเครดิต):** คุมด้วยยอดเครดิตในกระเป๋า + `dailyCreditLimit` ของคีย์ + rate limiter + **เพดานคำขอต่อวันต่อคีย์และต่อบัญชี** (`API_KEY_LIMIT_DAILY_SPEAK` ค่าเริ่มต้น 500 ครั้ง/วัน, รีเซ็ตเที่ยงคืนเวลาไทย, เต็มแล้วคืน 429 `API_KEY_DAILY_REQUEST_LIMIT`)
+   - **Service Key (LINE AutoCut):** คุมด้วย `dailyCostCapThb` ของคีย์ตัวเองเท่านั้น
 4. คำขอเหมือนกันที่กำลังสร้างอยู่ → รอใช้ผลเดียวกัน
-5. หักเครดิต/ตรวจเพดาน → สร้าง → บันทึกไฟล์ + บันทึกต้นทุน (คืนเครดิต/โควตารายวันอัตโนมัติถ้า Gemini พัง)
+5. หักเครดิต/ตรวจเพดาน → สร้าง → บันทึกไฟล์ + บันทึกต้นทุน (คืนเครดิต/โควตารายวันอัตโนมัติถ้า Gemini พัง; บวกเข้า global ledger `botArchive/summary` เฉพาะการใช้งานของ owner/free role)
 `forceNew: true` ข้ามขั้น 2 และ 4 · ค่าเพดาน: ดู [api-reference.md](../api-reference.md#เพดานการใช้งาน)
 
 ## คลังประวัติ bot
