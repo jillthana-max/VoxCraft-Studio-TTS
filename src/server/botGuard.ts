@@ -3,6 +3,7 @@
  * identical in-flight work, and daily / monthly usage caps.
  */
 import crypto from 'node:crypto';
+import { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag } from '../shared/pauseTags.ts';
 import type { BotUsageLedger } from './botArchiveUtils.ts';
 import type { BotSpeakInput } from './botMcp.ts';
 
@@ -31,11 +32,18 @@ export function buildDirectFingerprint(
   input: {
     segments: string[];
     language: string;
+    naturalVoiceTags?: readonly NaturalVoiceTag[];
   },
   scopeUid?: string,
 ): string {
   // v2 prefix avoids colliding with legacy segment-splitting directCache entries
   const fields: unknown[] = [input.segments, input.language];
+  if (input.naturalVoiceTags !== undefined) {
+    const canonicalTags = ALL_NATURAL_VOICE_TAGS.filter((t) => input.naturalVoiceTags!.includes(t));
+    if (canonicalTags.length < ALL_NATURAL_VOICE_TAGS.length) {
+      fields.push(canonicalTags);
+    }
+  }
   if (scopeUid) fields.push(scopeUid);
   return sha256('direct2', fields);
 }

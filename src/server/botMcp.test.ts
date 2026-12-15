@@ -84,6 +84,23 @@ test('MCP Streamable HTTP handles initialize, notifications/initialized (202), a
   assert.ok(genTool);
   assert.match(genTool.description, /archiveId/);
   assert.match(genTool.description, /get_speech/);
+  assert.match(genTool.description, /naturalVoice=false/);
+  assert.match(genTool.description, /naturalVoiceTags/);
+  const genProps = genTool.inputSchema.properties as Record<
+    string,
+    { type: string; items?: { type: string; enum?: readonly string[] } }
+  >;
+  assert.equal(genProps.naturalVoice?.type, 'boolean');
+  assert.equal(genProps.naturalVoiceTags?.type, 'array');
+  assert.deepEqual(genProps.naturalVoiceTags?.items?.enum, ['breath', 'sigh', 'laugh', 'gasp']);
+  const directTool = listBody.result.tools.find((t) => t.name === 'auto_direct_script');
+  assert.ok(directTool);
+  assert.match(directTool.description, /generate_speech/);
+  const directProps = directTool.inputSchema.properties as Record<
+    string,
+    { type: string; items?: { type: string; enum?: readonly string[] } }
+  >;
+  assert.deepEqual(directProps.naturalVoiceTags?.items?.enum, ['breath', 'sigh', 'laugh', 'gasp']);
 });
 
 test('MCP tools/call executes list_voices and generate_speech cleanly', async () => {
@@ -173,6 +190,53 @@ test('validateBotSpeakPayload reads forceNew (default false)', () => {
   assert.equal(plain.ok && plain.data.forceNew, false);
   const forced = validateBotSpeakPayload({ text: 'hi', forceNew: true });
   assert.equal(forced.ok && forced.data.forceNew, true);
+});
+
+test('validateBotSpeakPayload defaults naturalVoice to true, honors false, and preserves segments', () => {
+  const def = validateBotSpeakPayload({ text: 'สวัสดีครับ' });
+  assert.equal(def.ok, true);
+  if (def.ok) {
+    assert.equal(def.data.naturalVoice, true);
+    assert.equal(def.data.segments, undefined);
+  }
+
+  const off = validateBotSpeakPayload({ text: 'สวัสดีครับ', naturalVoice: false });
+  assert.equal(off.ok, true);
+  if (off.ok) assert.equal(off.data.naturalVoice, false);
+
+  const segs = validateBotSpeakPayload({ segments: ['ท่อนหนึ่ง', 'ท่อนสอง'] });
+  assert.equal(segs.ok, true);
+  if (segs.ok) {
+    assert.equal(segs.data.naturalVoice, true);
+    assert.deepEqual(segs.data.segments, ['ท่อนหนึ่ง', 'ท่อนสอง']);
+    assert.equal(segs.data.text, 'ท่อนหนึ่ง\nท่อนสอง');
+  }
+});
+
+test('validateBotSpeakPayload and validateBotDirectPayload validate naturalVoiceTags (default all 4, empty ok, dupes ok, unknown rejected)', () => {
+  const defSpeak = validateBotSpeakPayload({ text: 'สวัสดี' });
+  assert.equal(defSpeak.ok, true);
+  if (defSpeak.ok) assert.deepEqual(defSpeak.data.naturalVoiceTags, ['breath', 'sigh', 'laugh', 'gasp']);
+
+  const subsetSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['sigh', 'breath', 'breath'] });
+  assert.equal(subsetSpeak.ok, true);
+  if (subsetSpeak.ok) assert.deepEqual(subsetSpeak.data.naturalVoiceTags, ['breath', 'sigh']);
+
+  const emptySpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: [] });
+  assert.equal(emptySpeak.ok, true);
+  if (emptySpeak.ok) assert.deepEqual(emptySpeak.data.naturalVoiceTags, []);
+
+  const badSpeak = validateBotSpeakPayload({ text: 'สวัสดี', naturalVoiceTags: ['breath', 'scream'] });
+  assert.equal(badSpeak.ok, false);
+  if (!badSpeak.ok) assert.match(badSpeak.error, /breath.*sigh.*laugh.*gasp/i);
+
+  const badDirect = validateBotDirectPayload({ text: 'สวัสดี', naturalVoiceTags: ['whisper'] });
+  assert.equal(badDirect.ok, false);
+  if (!badDirect.ok) assert.match(badDirect.error, /breath.*sigh.*laugh.*gasp/i);
+
+  const okDirect = validateBotDirectPayload({ text: 'สวัสดี', naturalVoiceTags: ['breath'] });
+  assert.equal(okDirect.ok, true);
+  if (okDirect.ok) assert.deepEqual(okDirect.data.naturalVoiceTags, ['breath']);
 });
 
 test('MCP generate_speech reports reused and auto_direct_script forwards forceNew', async () => {
@@ -401,6 +465,7 @@ test('MCP generate_speech includes archiveId, downloadPath, and recovery hint (a
       voiceUsed: 'Kore',
       usage,
       reused: false,
+      naturalVoice: { applied: true },
     }),
     autoDirectScript: async () => {
       throw new Error('not called');
@@ -431,6 +496,7 @@ test('MCP generate_speech includes archiveId, downloadPath, and recovery hint (a
   assert.equal(summaryWithId.archiveId, 'bot_1700000000000_abcd1234');
   assert.equal(summaryWithId.downloadPath, '/api/bot/history/bot_1700000000000_abcd1234/audio?download=1');
   assert.match(String(summaryWithId.hint ?? ''), /get_speech/i);
+  assert.deepEqual(summaryWithId.naturalVoice, { applied: true });
 
   // When archiving failed (empty archiveId), omit archiveId and downloadPath
   nextArchiveId = '';

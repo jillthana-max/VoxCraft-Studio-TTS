@@ -498,7 +498,11 @@ async function startServer() {
     };
   }
 
-  async function runNaturalize(input: { segments: string[]; language: string }) {
+  async function runNaturalize(input: {
+    segments: string[];
+    language: string;
+    naturalVoiceTags?: import('./src/shared/pauseTags.ts').NaturalVoiceTag[];
+  }) {
     if (!process.env.GEMINI_API_KEY) {
       throw new Error('GEMINI_API_KEY is not configured on the server.');
     }
@@ -512,6 +516,7 @@ async function startServer() {
       config: {
         systemInstruction: naturalizeInstruction(
           langInfo && langInfo.code !== 'auto' ? langInfo.labelEn : null,
+          input.naturalVoiceTags,
         ),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
@@ -531,7 +536,7 @@ async function startServer() {
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { segments?: unknown };
     const proposed = Array.isArray(parsed.segments) ? parsed.segments : [];
     const segments = input.segments.map((original, i) =>
-      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : ''),
+      acceptNaturalized(original, typeof proposed[i] === 'string' ? proposed[i] : '', input.naturalVoiceTags),
     );
     const unchanged = segments.filter((s, i) => s === input.segments[i]).length;
 
@@ -1254,6 +1259,7 @@ async function startServer() {
       res.json({
         archiveId: archiveId || undefined,
         reused: result.reused,
+        naturalVoice: result.naturalVoice,
         audioBase64: result.buffer.toString('base64'),
         mimeType: result.mimeType,
         format: result.format,
@@ -1492,6 +1498,7 @@ async function startServer() {
           voiceUsed: generated.voiceUsed,
           usage: generated.usage,
           reused: generated.reused,
+          naturalVoice: generated.naturalVoice,
         };
       },
       autoDirectScript: async (input) => {

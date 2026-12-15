@@ -13,9 +13,14 @@
 3. **`get_speech`** (`src/server/botMcp.ts`, `server.ts`):
    - รับ `archiveId` (ตรวจด้วย `isSafeBotRecordId`), ดึงไฟล์เสียงจาก `getBotAudioBuffer(id, scope)` และคืนเป็นบล็อกเสียง MCP รูปแบบเดียวกับ `generate_speech` พร้อมสรุป JSON (ฟรี ไม่เรียก Gemini)
    - กรณีไม่พบ/หมดอายุ/เป็นของคนอื่น คืน error `Audio not found or expired.` โดยไม่เปิดเผยว่าเป็นของผู้อื่น
-4. **Tests & Docs**:
-   - เพิ่ม unit/scope-isolation tests ใน `src/server/botMcp.test.ts` (รวม schema guard ห้าม `oneOf`/`anyOf`/`allOf`/`$ref`)
-   - อัปเดต `docs/manual/bot-mcp.md` และ `docs/api-reference.md`
+4. **ตัวเลือก `naturalVoice` อัตโนมัติ (default `true`) และ `naturalVoiceTags`** (`src/shared/pauseTags.ts`, `src/server/naturalVoice.ts`, `src/server/botGuard.ts`, `src/server/botMcp.ts`, `src/server/botService.ts`, `server.ts`):
+   - `generate_speech` และ `POST /api/bot/speak` รันขั้นกำกับเสียงธรรมชาติ (ใส่ `<breath>`/`<laugh>`/`<sigh>`/`<gasp>` และ `[พัก X วิ]` ≤ 1 วิ ไม่เปลี่ยนคำ) ให้อัตโนมัติก่อนสังเคราะห์เสียง (รองรับ `segments` แยกท่อน) และคืน `naturalVoice: { applied, skippedReason?, tags }` ในผลลัพธ์
+   - เพิ่มพารามิเตอร์ `naturalVoiceTags` (enum `["breath","sigh","laugh","gasp"]`, ค่าเริ่มต้นทั้ง 4 ตัว, `[]` = ใช้เฉพาะแท็กพัก) ใน `generate_speech`, `auto_direct_script` และ `POST /api/bot/speak` — สั่งใน prompt พร้อมบังคับตัดแท็กที่ไม่อนุญาตใน `acceptNaturalized` และในทางลัด `already_tagged` (คงแท็กพักไว้), แยก director cache fingerprint ตามชุดแท็ก, และปฏิเสธชื่อแท็กที่ไม่รู้จักด้วย error 400
+   - ข้ามขั้น director อัตโนมัติ (`skippedReason: 'already_tagged'`) เมื่อสคริปต์มีแท็กเสียงหรือแท็กพักอยู่แล้ว หรือเมื่อส่ง `naturalVoice: false` (`skippedReason: 'disabled'`)
+   - ใช้ direct cache (`direct2`) และคิดเครดิตผ่าน `withCharge` เดิม (owner/service key ฟรี แต่บันทึกต้นทุนใน stats 1 ครั้ง); หาก director พังจะคืนเครดิตส่วน director อัตโนมัติและ fallback สังเคราะห์ด้วยข้อความเดิม (`skippedReason: 'failed'`) โดยไม่ให้คำขอล้ม
+5. **Tests & Docs**:
+   - เพิ่ม unit/scope-isolation/billing/fallback/tag-filtering tests ใน `src/server/naturalVoice.test.ts`, `src/server/botMcp.test.ts` และ `src/server/botService.test.ts` (รวม schema guard ห้าม `oneOf`/`anyOf`/`allOf`/`$ref`)
+   - อัปเดต `docs/manual/bot-mcp.md`, `docs/manual/credits.md` และ `docs/api-reference.md`
 
 ## ผลกระทบ
 - ไม่มีการเปลี่ยนแปลงระบบคิดเงิน, auth, API key หรือ `firestore.rules`

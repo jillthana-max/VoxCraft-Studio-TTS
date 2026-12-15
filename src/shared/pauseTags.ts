@@ -21,6 +21,37 @@ const PAUSE_SOURCE = `${THAI}|${ENGLISH}`;
 
 const pauseRe = () => new RegExp(PAUSE_SOURCE, 'gi');
 const VOCAL_TAG_RE = /<(?:breath|laugh|sigh|gasp)>|\|(?:mhm|yeah)\|/gi;
+const VOCAL_TAG_TEST_RE = /<(?:breath|laugh|sigh|gasp)>|\|(?:mhm|yeah)\|/i;
+
+export const ALL_NATURAL_VOICE_TAGS = ['breath', 'sigh', 'laugh', 'gasp'] as const;
+export type NaturalVoiceTag = (typeof ALL_NATURAL_VOICE_TAGS)[number];
+
+/** True when the script already contains any natural vocal tag or pause tag. */
+export function hasNaturalVoiceTags(text: string): boolean {
+  return pauseRe().test(text) || VOCAL_TAG_TEST_RE.test(text);
+}
+
+/**
+ * Strips any vocal tag not in `allowedTags` while keeping allowed vocal tags, words,
+ * line breaks, and pause tags intact.
+ */
+export function stripDisallowedVocalTags(
+  text: string,
+  allowedTags: readonly NaturalVoiceTag[] = ALL_NATURAL_VOICE_TAGS,
+): string {
+  const allowed = new Set<string>(allowedTags);
+  const stripped = text.replace(VOCAL_TAG_RE, (match) => {
+    if (match.startsWith('<') && match.endsWith('>')) {
+      const name = match.slice(1, -1).toLowerCase();
+      if (allowed.has(name)) return match;
+    }
+    return '';
+  });
+  return stripped
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n');
+}
 
 function round1(sec: number): number {
   return Math.round(sec * 10) / 10;

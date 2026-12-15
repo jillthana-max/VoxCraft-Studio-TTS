@@ -6,6 +6,12 @@
  * 4. generate, archive, return
  * `forceNew` skips step 1 (and 3) to get a new take.
  */
+import {
+  ALL_NATURAL_VOICE_TAGS,
+  hasNaturalVoiceTags,
+  stripDisallowedVocalTags,
+  type NaturalVoiceTag,
+} from '../shared/pauseTags.ts';
 import type { UsageCostSummary } from '../shared/types.ts';
 import type { BillingActor } from './billing.ts';
 import type { BotUsageLedger } from './botArchiveUtils.ts';
@@ -17,7 +23,8 @@ import {
   type BotLimitCode,
   type BotLimits,
 } from './botGuard.ts';
-import type { BotSpeakInput } from './botMcp.ts';
+import type { BotSpeakInput, NaturalVoiceStatus } from './botMcp.ts';
+import { NATURALIZE_MAX_SEGMENTS } from './naturalVoice.ts';
 
 export interface GeneratedSpeech {
   buffer: Buffer;
@@ -33,6 +40,7 @@ export interface DirectInput {
   segments: string[];
   language: string;
   forceNew: boolean;
+  naturalVoiceTags?: NaturalVoiceTag[];
 }
 
 export interface DirectResult {
@@ -90,6 +98,7 @@ export class BotLimitError extends Error {
 export interface SpeakResult extends GeneratedSpeech {
   archiveId: string;
   reused: boolean;
+  naturalVoice: NaturalVoiceStatus;
 }
 
 export interface DirectServiceResult extends DirectResult {
@@ -117,6 +126,30 @@ export function createBotService(deps: BotServiceDeps) {
     return ctxOrPayer;
   }
 
+  async function runDirect(
+    input: DirectInput,
+    source: 'mcp' | 'api',
+    ctx?: BotRequestContext,
+  ): Promise<DirectServiceResult> {
+    const { forceNew, ...request } = input;
+    const hash = buildDirectFingerprint(request, ctx?.scopeUid);
+
+    if (!forceNew) {
+      const hit = await deps.findCachedDirect(hash);
+      if (hit) return { ...hit, reused: true, usage: freeUsage(hit.usage) };
+    }
+
+    await enforce('direct');
+
+    const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
+    const { value, shared } = await directInFlight.run(key, async () => {
+      const result = await deps.direct(request, ctx?.payer);
+      await deps.saveDirect({ hash, result, source });
+      return result;
+    });
+    return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : { ...value, reused: false };
+  }
+
   return {
     async speak(
       input: BotSpeakInput,
@@ -127,31 +160,85 @@ export function createBotService(deps: BotServiceDeps) {
       // Check voice access BEFORE cache lookup so custom voices cannot be accessed via dedup cache
       if (ctx?.checkVoice) await ctx.checkVoice();
 
-      const hash = buildSpeakFingerprint(input, ctx?.scopeUid);
+      const allowedTags: NaturalVoiceTag[] = input.naturalVoiceTags
+        ? ALL_NATURAL_VOICE_TAGS.filter((t) => input.naturalVoiceTags!.includes(t))
+        : [...ALL_NATURAL_VOICE_TAGS];
 
-      if (!input.forceNew) {
+      let finalText = input.text;
+      let naturalVoice: NaturalVoiceStatus;
+
+      if (input.naturalVoice === false) {
+        if (input.naturalVoiceTags !== undefined) {
+          finalText = stripDisallowedVocalTags(input.text, allowedTags);
+        }
+        naturalVoice = { applied: false, skippedReason: 'disabled', tags: allowedTags };
+      } else if (hasNaturalVoiceTags(input.text)) {
+        finalText = stripDisallowedVocalTags(input.text, allowedTags);
+        naturalVoice = { applied: false, skippedReason: 'already_tagged', tags: allowedTags };
+      } else {
+        const origSegments =
+          input.segments && input.segments.length > 0 && input.segments.length <= NATURALIZE_MAX_SEGMENTS
+            ? input.segments
+            : [input.text];
+        try {
+          const directed = await runDirect(
+            { segments: origSegments, language: input.language, naturalVoiceTags: allowedTags, forceNew: false },
+            source,
+            ctx,
+          );
+          const sanitizedText = stripDisallowedVocalTags(directed.text, allowedTags);
+          if (
+            sanitizedText.trim() &&
+            directed.segments.length === origSegments.length &&
+            sanitizedText !== input.text
+          ) {
+            finalText = sanitizedText;
+            naturalVoice = { applied: true, tags: allowedTags };
+          } else {
+            naturalVoice = { applied: false, skippedReason: 'unchanged', tags: allowedTags };
+          }
+        } catch {
+          // Director failure must not fail speech synthesis (withCharge already refunded if charged)
+          finalText = stripDisallowedVocalTags(input.text, allowedTags);
+          naturalVoice = { applied: false, skippedReason: 'failed', tags: allowedTags };
+        }
+      }
+
+      const finalInput: BotSpeakInput = finalText === input.text ? input : { ...input, text: finalText };
+      const hash = buildSpeakFingerprint(finalInput, ctx?.scopeUid);
+
+      if (!finalInput.forceNew) {
         const hit = await deps.findReusableSpeech(hash, ctx?.scopeUid);
         if (hit) {
-          return { ...hit.speech, buffer: hit.buffer, archiveId: hit.archiveId, reused: true, usage: freeUsage(hit.speech.usage) };
+          return {
+            ...hit.speech,
+            buffer: hit.buffer,
+            archiveId: hit.archiveId,
+            reused: true,
+            naturalVoice,
+            usage: freeUsage(hit.speech.usage),
+          };
         }
       }
 
       await enforce('speak');
 
-      const key = input.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
+      const key = finalInput.forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
       const { value, shared } = await speakInFlight.run(key, async () => {
-        const speech = await deps.synthesize(input, ctx?.payer);
+        const speech = await deps.synthesize(finalInput, ctx?.payer);
         const archiveId = await deps.archiveSpeech({
           hash,
-          input,
+          input: finalInput,
           speech,
           source,
           ownerUid: ctx?.scopeUid,
           apiKeyId: ctx?.apiKeyId,
         });
-        return { ...speech, archiveId, reused: false };
+        return { ...speech, archiveId, reused: false, naturalVoice };
       });
-      return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : value;
+      return shared
+        ? { ...value, reused: true, naturalVoice, usage: freeUsage(value.usage) }
+        : value;
     },
 
     async direct(
@@ -159,24 +246,7 @@ export function createBotService(deps: BotServiceDeps) {
       source: 'mcp' | 'api',
       ctxOrPayer?: BotRequestContext | BillingActor,
     ): Promise<DirectServiceResult> {
-      const ctx = normalizeContext(ctxOrPayer);
-      const { forceNew, ...request } = input;
-      const hash = buildDirectFingerprint(request, ctx?.scopeUid);
-
-      if (!forceNew) {
-        const hit = await deps.findCachedDirect(hash);
-        if (hit) return { ...hit, reused: true, usage: freeUsage(hit.usage) };
-      }
-
-      await enforce('direct');
-
-      const key = forceNew ? `${hash}:${Date.now()}:${Math.random()}` : hash;
-      const { value, shared } = await directInFlight.run(key, async () => {
-        const result = await deps.direct(request, ctx?.payer);
-        await deps.saveDirect({ hash, result, source });
-        return result;
-      });
-      return shared ? { ...value, reused: true, usage: freeUsage(value.usage) } : { ...value, reused: false };
+      return runDirect(input, source, normalizeContext(ctxOrPayer));
     },
   };
 }
