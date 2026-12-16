@@ -41,6 +41,7 @@ import {
   CLONE_READING_SCRIPTS,
   DEFAULT_CLONE_SCRIPT_LANG,
   cloneErrorText,
+  consentPronunciationFor,
   consentStatementFor,
   nextCloneScriptIndex,
   type CloneScriptLang,
@@ -1329,6 +1330,12 @@ export function VoiceLabView({
                     <p className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                       “{consentStatementFor(cloneScriptLang)}”
                     </p>
+                    {consentPronunciationFor(cloneScriptLang) && (
+                      <p className="mt-1.5 text-sm text-[var(--text-primary)]">
+                        <span className="text-xs text-[var(--text-secondary)]">คำอ่าน: </span>
+                        {consentPronunciationFor(cloneScriptLang)}
+                      </p>
+                    )}
                     <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
                       {locale === 'th'
                         ? 'Google ฟังแล้วเทียบกับประโยคนี้ทีละคำ: อ่านให้ครบตรงทุกคำ ไม่เติม "ครับ/ค่ะ" ไม่พูดอย่างอื่นก่อนหรือหลัง พูดชัด ไม่เร็ว และเป็นคนเดียวกับเสียงตัวอย่างด้านบน'

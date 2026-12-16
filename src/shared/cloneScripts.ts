@@ -21,6 +21,18 @@ export function consentStatementFor(lang: CloneScriptLang): string {
   return CONSENT_STATEMENTS[lang];
 }
 
+/**
+ * Thai-script pronunciation guide for users who cannot read the English statement.
+ * Display-only: the user still says the English sentence; Google checks the English words.
+ */
+const CONSENT_PRONUNCIATIONS_TH: Partial<Record<CloneScriptLang, string>> = {
+  en: 'ไอ แอม ดิ โอนเนอร์ ออฟ ดิส วอยซ์ แอนด์ ไอ คอนเซ้นท์ ทู กูเกิล ยูสซิ่ง ดิส วอยซ์ ทู ครีเอท อะ ซินเธ็ททิค วอยซ์ โมเดล',
+};
+
+export function consentPronunciationFor(lang: CloneScriptLang): string | null {
+  return CONSENT_PRONUNCIATIONS_TH[lang] ?? null;
+}
+
 export const CLONE_READING_SCRIPTS: Record<CloneScriptLang, readonly string[]> = {
   th: [
     'เช้านี้อากาศดีมาก เราเลยตื่นแต่เช้า ชงกาแฟร้อนหนึ่งแก้ว แล้วนั่งอ่านหนังสือริมหน้าต่าง ' +

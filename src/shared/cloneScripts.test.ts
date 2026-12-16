@@ -4,6 +4,7 @@ import {
   CLONE_READING_SCRIPTS,
   CONSENT_STATEMENTS,
   DEFAULT_CLONE_SCRIPT_LANG,
+  consentPronunciationFor,
   consentStatementFor,
   cloneErrorText,
   nextCloneScriptIndex,
@@ -42,4 +43,9 @@ test('cloneErrorText explains Google voice verification failures in the UI langu
   assert.match(cloneErrorText('VOICE_AUDIO_REJECTED', 'en') ?? '', /human/);
   assert.equal(cloneErrorText('UPSTREAM_BAD_REQUEST', 'th'), null);
   assert.equal(cloneErrorText(undefined, 'th'), null);
+});
+
+test('English consent statement has a Thai pronunciation guide; Thai needs none', () => {
+  assert.match(consentPronunciationFor('en') ?? '', /^ไอ แอม/);
+  assert.equal(consentPronunciationFor('th'), null);
 });
