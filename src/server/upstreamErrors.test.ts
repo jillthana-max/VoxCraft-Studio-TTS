@@ -76,3 +76,9 @@ test('voice replication verification failures get specific codes instead of a ge
   // Same wording from another endpoint stays generic.
   assert.equal(mapUpstreamHttpStatus(400, 'Consent flow failed.', 'gemini', quiet).code, 'UPSTREAM_BAD_REQUEST');
 });
+
+test('voice design prompts blocked by safety get a specific code', () => {
+  const r = mapUpstreamHttpStatus(400, 'Voice prompt was blocked by safety policies.', 'voices/design', () => undefined);
+  assert.equal(r.status, 400);
+  assert.equal(r.code, 'VOICE_PROMPT_BLOCKED');
+});

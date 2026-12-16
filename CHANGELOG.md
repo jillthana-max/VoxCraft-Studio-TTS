@@ -5,6 +5,7 @@
 
 | วันที่ | รายการ | สถานะ | รายละเอียด |
 |---|---|---|---|
+| 2026-12-16 | **บอกเหตุผลเมื่อ Google ไม่รับคำบรรยายเสียง** — "Voice prompt was blocked by safety policies" → `VOICE_PROMPT_BLOCKED` พร้อมข้อความไทยแนะนำวิธีเขียนคำบรรยายใหม่ | open | [2026-12-16-design-blocked-message.md](docs/changelog/2026-12-16-design-blocked-message.md) |
 | 2026-12-16 | **บอกเหตุผลชัดเมื่อ Google ไม่ผ่านเสียงยืนยันตอนโคลน** — แมป "Consent flow failed" / "Voice mismatch" / เสียงสังเคราะห์ เป็น code เฉพาะพร้อมข้อความไทยว่าต้องอัดใหม่อย่างไร, log `details` ของ Gemini, เพิ่มคำแนะนำใต้ประโยคยืนยัน และคำอ่านภาษาไทยของประโยคยืนยันภาษาอังกฤษ | open | [2026-12-16-clone-consent-errors.md](docs/changelog/2026-12-16-clone-consent-errors.md) |
 | 2026-12-16 | **บทอ่านตอนอัดเสียงโคลน + ข้อความยืนยันเสียงภาษาไทย** — กล่องบทอ่าน (ไทย/อังกฤษ, สลับบทได้) พร้อมคำแนะนำการอัด และข้อความยืนยันเสียงเริ่มต้นเป็นภาษาไทยตามประโยค th-TH ที่ Google กำหนด | merged (PR #26) | [2026-12-16-clone-reading-script.md](docs/changelog/2026-12-16-clone-reading-script.md) |
 | 2026-12-16 | **แก้โคลนเสียง/ออกแบบเสียงได้ 400** — body ที่ส่งไป Gemini Voices API ผิด schema (`source_audio` ต้องอยู่ใต้ `voice.replicated`, prompt ต้องอยู่ที่ `voice.prompted.input`); อ่าน `key` เมื่อ `store=false` | merged (PR #25) | [2026-12-16-voices-api-schema.md](docs/changelog/2026-12-16-voices-api-schema.md) |
