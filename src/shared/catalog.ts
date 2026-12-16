@@ -260,9 +260,6 @@ export const VOICE_LANGUAGE_FILTERS: Array<{ code: string; labelTh: string; labe
   { code: 'id-ID', labelTh: 'อินโดนีเซีย (id-ID)', labelEn: 'Indonesian (id-ID)' },
 ];
 
-export const CONSENT_STATEMENT_EN =
-  'I am the owner of this voice and I consent to Google using this voice to create a synthetic voice model.';
-
 export const PREBUILT_GEMINI_VOICES: VoiceEntry[] = [
   { id: 'prebuilt-Kore', name: 'Kore', kind: 'prebuilt', voiceRef: 'Kore', gender: 'female', pitch: 'medium', languageCode: 'multilingual', contexts: ['News', 'Education', 'Commercial'], traitEn: 'Firm', traitTh: 'มั่นใจ ชัดเจน', descriptionEn: 'Clear, poised, firm voice great for narration and explainers.', descriptionTh: 'เสียงคมชัด มั่นใจ เหมาะกับงานบรรยายและนำเสนอ' },
   { id: 'prebuilt-Puck', name: 'Puck', kind: 'prebuilt', voiceRef: 'Puck', gender: 'male', pitch: 'high', languageCode: 'multilingual', contexts: ['Podcast', 'Conversational', 'Commercial'], traitEn: 'Upbeat', traitTh: 'ร่าเริง สดใส', descriptionEn: 'Upbeat, charismatic, expressive host voice.', descriptionTh: 'เสียงสดใส มีพลัง เหมาะกับพิธีกรและพอดแคสต์' },
