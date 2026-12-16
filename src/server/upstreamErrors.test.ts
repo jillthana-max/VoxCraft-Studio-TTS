@@ -50,3 +50,29 @@ test('SEC-016: mapUpstreamHttpStatus preserves status code and returns generic m
   assert.equal(logs.length, 1);
   assert.ok(logs[0].includes('voices/replicate'));
 });
+
+test('voice replication verification failures get specific codes instead of a generic 400', () => {
+  const quiet = () => undefined;
+  const consent = mapUpstreamHttpStatus(
+    400,
+    'Consent flow failed. Please follow instructions at https://ai.google.dev/gemini-api/docs/speech-generation for troubleshooting.',
+    'voices/replicate',
+    quiet,
+  );
+  assert.equal(consent.status, 400);
+  assert.equal(consent.code, 'VOICE_CONSENT_MISMATCH');
+
+  const mismatch = mapUpstreamHttpStatus(400, 'Voice mismatch detected.', 'voices/replicate', quiet);
+  assert.equal(mismatch.code, 'VOICE_SPEAKER_MISMATCH');
+
+  const synthetic = mapUpstreamHttpStatus(
+    400,
+    'Audio appears to contain synthetic speech or AI provenance watermarks.',
+    'voices/replicate',
+    quiet,
+  );
+  assert.equal(synthetic.code, 'VOICE_AUDIO_REJECTED');
+
+  // Same wording from another endpoint stays generic.
+  assert.equal(mapUpstreamHttpStatus(400, 'Consent flow failed.', 'gemini', quiet).code, 'UPSTREAM_BAD_REQUEST');
+});

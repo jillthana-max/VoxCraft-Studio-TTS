@@ -2533,7 +2533,11 @@ async function startServer() {
 
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          const errMsg = data?.error?.message || `Voice replication failed (HTTP ${resp.status})`;
+          const errMsg = [
+            data?.error?.message || `Voice replication failed (HTTP ${resp.status})`,
+            // Log-only: verification failures may carry a more specific reason here.
+            data?.error?.details ? `details=${JSON.stringify(data.error.details)}` : '',
+          ].filter(Boolean).join(' ');
           throw new UpstreamHttpError(resp.status, String(errMsg), 'voices/replicate');
         }
 

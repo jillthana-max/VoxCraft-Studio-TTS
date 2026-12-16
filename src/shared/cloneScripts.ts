@@ -21,6 +21,18 @@ export function consentStatementFor(lang: CloneScriptLang): string {
   return CONSENT_STATEMENTS[lang];
 }
 
+/**
+ * Thai-script pronunciation guide for users who cannot read the English statement.
+ * Display-only: the user still says the English sentence; Google checks the English words.
+ */
+const CONSENT_PRONUNCIATIONS_TH: Partial<Record<CloneScriptLang, string>> = {
+  en: 'ไอ แอม ดิ โอนเนอร์ ออฟ ดิส วอยซ์ แอนด์ ไอ คอนเซ้นท์ ทู กูเกิล ยูสซิ่ง ดิส วอยซ์ ทู ครีเอท อะ ซินเธ็ททิค วอยซ์ โมเดล',
+};
+
+export function consentPronunciationFor(lang: CloneScriptLang): string | null {
+  return CONSENT_PRONUNCIATIONS_TH[lang] ?? null;
+}
+
 export const CLONE_READING_SCRIPTS: Record<CloneScriptLang, readonly string[]> = {
   th: [
     'เช้านี้อากาศดีมาก เราเลยตื่นแต่เช้า ชงกาแฟร้อนหนึ่งแก้ว แล้วนั่งอ่านหนังสือริมหน้าต่าง ' +
@@ -45,4 +57,25 @@ export const CLONE_READING_SCRIPTS: Record<CloneScriptLang, readonly string[]> =
 
 export function nextCloneScriptIndex(lang: CloneScriptLang, current: number): number {
   return (current + 1) % CLONE_READING_SCRIPTS[lang].length;
+}
+
+/** Localized guidance for voice-replication verification failures (server codes from upstreamErrors.ts). */
+export function cloneErrorText(code: string | undefined, locale: 'th' | 'en'): string | null {
+  const th = locale === 'th';
+  switch (code) {
+    case 'VOICE_CONSENT_MISMATCH':
+      return th
+        ? 'Google ตรวจเสียงยืนยันแล้วไม่ตรงกับประโยคยืนยัน — อัดเสียงยืนยันใหม่ อ่านให้ครบตรงทุกคำ ไม่เติม "ครับ/ค่ะ" หรือคำอื่น พูดชัด ๆ ในห้องเงียบ (คืนเครดิตให้แล้ว)'
+        : 'Google could not match your consent recording to the statement. Re-record it reading the statement exactly, word for word, clearly and in a quiet room (your credits were refunded).';
+    case 'VOICE_SPEAKER_MISMATCH':
+      return th
+        ? 'Google มองว่าเสียงตัวอย่างกับเสียงยืนยันไม่ใช่คนเดียวกัน — อัดทั้งสองช่องใหม่ด้วยคนเดียวกัน ไมค์และห้องเดียวกัน (คืนเครดิตให้แล้ว)'
+        : 'Google thinks the sample and the consent recording are different speakers. Re-record both with the same person, mic and room (your credits were refunded).';
+    case 'VOICE_AUDIO_REJECTED':
+      return th
+        ? 'Google ไม่รับไฟล์เสียงนี้เพราะดูไม่ใช่เสียงคนที่อัดจริง — ใช้เสียงที่อัดจากไมค์โดยตรง ไม่ผ่านการตัดต่อหรือสร้างด้วย AI (คืนเครดิตให้แล้ว)'
+        : 'Google rejected the audio as not an original human recording. Use a direct, unedited mic recording (your credits were refunded).';
+    default:
+      return null;
+  }
 }

@@ -70,7 +70,11 @@ export function mapUpstreamHttpStatus(
   let code = 'UPSTREAM_ERROR';
   let message = 'Upstream service returned an error. Please try again.';
 
-  if (safeStatus === 400 || safeStatus === 422) {
+  const voiceReject = context === 'voices/replicate' && safeStatus === 400 ? voiceVerificationFailure(rawMessage) : null;
+  if (voiceReject) {
+    code = voiceReject.code;
+    message = voiceReject.message;
+  } else if (safeStatus === 400 || safeStatus === 422) {
     code = 'UPSTREAM_BAD_REQUEST';
     message = 'Request was rejected by the upstream service. Please check your input and try again.';
   } else if (safeStatus === 401 || safeStatus === 403) {
@@ -88,4 +92,31 @@ export function mapUpstreamHttpStatus(
     log(`[upstream-http] context=${context} status=${safeStatus} code=${code}: ${redactErrorSecrets(rawMessage)}`);
   }
   return { status: safeStatus, code, message };
+}
+
+/**
+ * Gemini voice replication runs verification checks on the two clips and rejects with 400 and a short reason.
+ * Map the known reasons to stable codes (the client shows localized guidance); unknown reasons stay generic.
+ */
+function voiceVerificationFailure(raw: string): { code: string; message: string } | null {
+  if (/consent flow failed|didn'?t match the text/i.test(raw)) {
+    return {
+      code: 'VOICE_CONSENT_MISMATCH',
+      message:
+        'The consent recording did not match the consent statement. Read the statement exactly, word for word, and record again.',
+    };
+  }
+  if (/voice mismatch/i.test(raw)) {
+    return {
+      code: 'VOICE_SPEAKER_MISMATCH',
+      message: 'The voice sample and the consent recording do not sound like the same speaker.',
+    };
+  }
+  if (/synthetic|watermark|synthid|c2pa/i.test(raw)) {
+    return {
+      code: 'VOICE_AUDIO_REJECTED',
+      message: 'The audio was rejected as not being an original human recording.',
+    };
+  }
+  return null;
 }
