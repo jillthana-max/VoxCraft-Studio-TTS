@@ -144,6 +144,7 @@ import {
   validateVoiceDesignPayload,
   validateVoiceReplicatePayload,
 } from './src/server/voiceValidation.ts';
+import { buildDesignVoiceBody, buildReplicateVoiceBody, extractVoiceRef } from './src/server/voicesApi.ts';
 import {
   PricingError,
   quoteDirect,
@@ -2511,26 +2512,14 @@ async function startServer() {
       const quote = await quoteFor(payer, 'clone', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'clone'));
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
-        const payload = {
-          store: Boolean(store),
-          voice: {
-            model: 'gemini-3.8-flash-tts',
-            type: 'replicated',
-            display_name: displayName.trim(),
-            source_audio: {
-              inline: {
-                mime_type: sourceMimeType || 'audio/wav',
-                data: sourceAudioBase64,
-              },
-            },
-            consent_audio: {
-              inline: {
-                mime_type: consentMimeType || 'audio/wav',
-                data: consentAudioBase64,
-              },
-            },
-          },
-        };
+        const payload = buildReplicateVoiceBody({
+          displayName,
+          sourceAudioBase64,
+          sourceMimeType,
+          consentAudioBase64,
+          consentMimeType,
+          store,
+        });
 
         const resp = await fetch(url, {
           method: 'POST',
@@ -2548,15 +2537,10 @@ async function startServer() {
           throw new UpstreamHttpError(resp.status, String(errMsg), 'voices/replicate');
         }
 
-        const voiceRef = String(
-          data.id ??
-            data.voice_key ??
-            data.voiceKey ??
-            data.voice?.id ??
-            data.voice?.voice_key ??
-            data.name ??
-            '',
-        ).replace(/^voices\//, '');
+        const voiceRef = extractVoiceRef(data);
+        if (!voiceRef) {
+          throw new UpstreamHttpError(502, 'Voices API response had no id or key', 'voices/replicate');
+        }
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName);
         let consentStoragePath: string;
         try {
@@ -2621,16 +2605,7 @@ async function startServer() {
       const quote = await quoteFor(payer, 'design', 'gemini-3.8-flash-tts', 1, (t) => quoteVoiceCreation(t, 'design'));
       const billed = await withCharge({ store: creditStore, apiKeys: apiKeyStore }, payer, quote, async () => {
         const url = 'https://generativelanguage.googleapis.com/v1beta/voices';
-        const payload = {
-          store: Boolean(store),
-          voice: {
-            model: 'gemini-3.8-flash-tts',
-            type: 'prompted',
-            display_name: displayName.trim(),
-            prompt: prompt.trim(),
-            ...(sampleText?.trim() ? { sample_text: sampleText.trim() } : {}),
-          },
-        };
+        const payload = buildDesignVoiceBody({ displayName, prompt, sampleText, store });
 
         const resp = await fetch(url, {
           method: 'POST',
@@ -2648,15 +2623,10 @@ async function startServer() {
           throw new UpstreamHttpError(resp.status, String(errMsg), 'voices/design');
         }
 
-        const voiceRef = String(
-          data.id ??
-            data.voice_key ??
-            data.voiceKey ??
-            data.voice?.id ??
-            data.voice?.voice_key ??
-            data.name ??
-            '',
-        ).replace(/^voices\//, '');
+        const voiceRef = extractVoiceRef(data);
+        if (!voiceRef) {
+          throw new UpstreamHttpError(502, 'Voices API response had no id or key', 'voices/design');
+        }
         const finalName = String(data.display_name ?? data.displayName ?? data.voice?.display_name ?? displayName.trim());
         const voiceLimit = voiceLimitFor(actor.role, process.env);
         await finalizeVoiceCreation(

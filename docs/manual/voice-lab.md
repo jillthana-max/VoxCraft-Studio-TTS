@@ -22,6 +22,8 @@
 
 ทั้งหมดเรียก `https://generativelanguage.googleapis.com/v1beta/voices` ด้วยโมเดล `gemini-3.8-flash-tts`
 
+Body ที่ส่งไป Gemini สร้างใน `src/server/voicesApi.ts`: โคลน = `voice.replicated.{source_audio,consent_audio}` (แต่ละตัวเป็น `{mime_type, data}`), ออกแบบ = `voice.prompted.input`; ฟิลด์ที่ API ไม่รู้จักจะถูกตอบ 400 — `sampleText` จาก client จึงไม่ถูกส่งต่อ. Response: `id` (`voice_…`, `store=true`) หรือ `key` (`voicekey_…`, `store=false`, หมดอายุ 7 วัน)
+
 ## ความเป็นเจ้าของเสียง (`src/server/voiceOwnership.ts`, `src/server/voiceRegistry.ts`)
 - ทุกเสียงที่โคลน/ออกแบบถูกบันทึกใน Firestore `voices/{voiceRef}` (เซิร์ฟเวอร์เท่านั้น): `ownerUid`, ชนิด, ชื่อ, ที่เก็บเสียงยินยอม
 - ก่อนสังเคราะห์ทุกครั้ง (เว็บ, REST bot, MCP) ตรวจว่าเสียง custom ทุกตัวในคำขอ (รวมผู้พูด B ในโหมด 2 คน) เป็นของผู้เรียก → ไม่ใช่ = 403 `VOICE_NOT_ALLOWED` ไม่เรียก Gemini
