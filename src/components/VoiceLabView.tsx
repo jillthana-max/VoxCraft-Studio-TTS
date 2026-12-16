@@ -581,7 +581,7 @@ export function VoiceLabView({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setDesignFeedback({ type: 'err', text: data.error || 'Voice design failed.' });
+        setDesignFeedback({ type: 'err', text: cloneErrorText(data.code, locale) ?? data.error ?? 'Voice design failed.' });
         return;
       }
 

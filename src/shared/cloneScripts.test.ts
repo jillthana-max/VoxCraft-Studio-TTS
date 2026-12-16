@@ -49,3 +49,7 @@ test('English consent statement has a Thai pronunciation guide; Thai needs none'
   assert.match(consentPronunciationFor('en') ?? '', /^ไอ แอม/);
   assert.equal(consentPronunciationFor('th'), null);
 });
+
+test('cloneErrorText explains a blocked voice-design prompt', () => {
+  assert.match(cloneErrorText('VOICE_PROMPT_BLOCKED', 'th') ?? '', /คำบรรยาย/);
+});

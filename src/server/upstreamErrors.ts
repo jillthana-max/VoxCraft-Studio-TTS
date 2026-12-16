@@ -70,7 +70,17 @@ export function mapUpstreamHttpStatus(
   let code = 'UPSTREAM_ERROR';
   let message = 'Upstream service returned an error. Please try again.';
 
-  const voiceReject = context === 'voices/replicate' && safeStatus === 400 ? voiceVerificationFailure(rawMessage) : null;
+  const voiceReject =
+    safeStatus !== 400
+      ? null
+      : context === 'voices/replicate'
+        ? voiceVerificationFailure(rawMessage)
+        : context === 'voices/design' && /blocked by safety/i.test(rawMessage)
+          ? {
+              code: 'VOICE_PROMPT_BLOCKED',
+              message: 'The voice description was blocked by safety policies. Rewrite it and try again.',
+            }
+          : null;
   if (voiceReject) {
     code = voiceReject.code;
     message = voiceReject.message;

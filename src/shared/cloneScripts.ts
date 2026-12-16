@@ -75,6 +75,10 @@ export function cloneErrorText(code: string | undefined, locale: 'th' | 'en'): s
       return th
         ? 'Google ไม่รับไฟล์เสียงนี้เพราะดูไม่ใช่เสียงคนที่อัดจริง — ใช้เสียงที่อัดจากไมค์โดยตรง ไม่ผ่านการตัดต่อหรือสร้างด้วย AI (คืนเครดิตให้แล้ว)'
         : 'Google rejected the audio as not an original human recording. Use a direct, unedited mic recording (your credits were refunded).';
+    case 'VOICE_PROMPT_BLOCKED':
+      return th
+        ? 'Google ไม่รับคำบรรยายเสียงนี้ (ติดนโยบายความปลอดภัย) — เขียนใหม่โดยบรรยายแค่ลักษณะเสียง เช่น เพศ อายุ โทน อารมณ์ จังหวะการพูด ไม่อ้างชื่อคนจริง ดารา หรือตัวละคร และไม่มีเนื้อหารุนแรงหรือล่อแหลม (คืนเครดิตให้แล้ว)'
+        : 'Google blocked this voice description (safety policy). Describe only the voice — gender, age, tone, mood, pace — without naming real people, celebrities or characters, and without violent or explicit content (your credits were refunded).';
     default:
       return null;
   }
