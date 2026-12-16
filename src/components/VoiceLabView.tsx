@@ -17,7 +17,6 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
-  CONSENT_STATEMENT_EN,
   VOICE_CONTEXT_OPTIONS,
   VOICE_LANGUAGE_FILTERS,
   VOICE_PITCH_OPTIONS,
@@ -38,6 +37,13 @@ import { convertBlobToWavBase64, formatDuration } from '../utils/audioClient';
 import { formatCredits } from '../utils/creditFormat';
 import { quoteVoiceCreation, type PricingTable } from '../shared/pricing';
 import { VOICE_CLONE_CONSENT_SUMMARY_TH } from '../shared/legal/privacy';
+import {
+  CLONE_READING_SCRIPTS,
+  DEFAULT_CLONE_SCRIPT_LANG,
+  consentStatementFor,
+  nextCloneScriptIndex,
+  type CloneScriptLang,
+} from '../shared/cloneScripts';
 import { VOICE_CLONE_CONSENT_VERSION, type LegalStatusPayload } from '../shared/legal/versions';
 import { authFetch } from '../utils/firebase';
 import { t } from '../utils/i18n';
@@ -302,6 +308,8 @@ export function VoiceLabView({
 
   // Voice Cloning (Replication) state
   const [cloneName, setCloneName] = useState('');
+  const [cloneScriptLang, setCloneScriptLang] = useState<CloneScriptLang>(DEFAULT_CLONE_SCRIPT_LANG);
+  const [cloneScriptIdx, setCloneScriptIdx] = useState(0);
   const [sourceBlob, setSourceBlob] = useState<Blob | null>(null);
   const [consentBlob, setConsentBlob] = useState<Blob | null>(null);
   const [cloneStore, setCloneStore] = useState(true);
@@ -1248,12 +1256,69 @@ export function VoiceLabView({
                   />
                 </div>
 
+                <div className="space-y-2.5">
+                <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[var(--text-secondary)]">
+                      {locale === 'th' ? 'บทสำหรับอ่านตอนอัดเสียงตัวอย่าง' : 'Script to read for your voice sample'}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <div role="group" aria-label={locale === 'th' ? 'ภาษาของบทอ่าน' : 'Script language'} className="flex overflow-hidden rounded-md border border-[var(--border-hairline)] text-[11px]">
+                        {(['th', 'en'] as const).map((lang) => (
+                          <button
+                            key={lang}
+                            type="button"
+                            aria-pressed={cloneScriptLang === lang}
+                            onClick={() => {
+                              setCloneScriptLang(lang);
+                              setCloneScriptIdx(0);
+                            }}
+                            className={`px-2.5 py-1 transition-colors ${
+                              cloneScriptLang === lang
+                                ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {lang === 'th' ? 'ไทย' : 'English'}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCloneScriptIdx((i) => nextCloneScriptIndex(cloneScriptLang, i))}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        {locale === 'th' ? 'บทอื่น' : 'Another'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-sm leading-relaxed text-[var(--text-primary)]">
+                    {CLONE_READING_SCRIPTS[cloneScriptLang][cloneScriptIdx]}
+                  </p>
+                  <ul className="mt-2.5 list-disc space-y-0.5 pl-4 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    {locale === 'th' ? (
+                      <>
+                        <li>อ่านด้วยน้ำเสียงปกติแบบที่อยากให้เสียงโคลนพูด ไม่ต้องเร่ง ไม่ต้องดัดเสียง ความยาวรวม 10–30 วินาที</li>
+                        <li>อัดในห้องเงียบ ไม่มีเพลง เสียงคนอื่น หรือเสียงก้อง และใช้ไมค์กับห้องเดียวกันตอนอัดเสียงยืนยันด้านล่าง</li>
+                        <li>อ่านผิดนิดหน่อยไม่เป็นไร พูดต่อไปให้เป็นธรรมชาติ ใช้ภาษาเดียวกับที่จะให้เสียงโคลนพูดบ่อยที่สุด</li>
+                      </>
+                    ) : (
+                      <>
+                        <li>Read in your normal voice, the way you want the clone to sound — 10–30 seconds in total.</li>
+                        <li>Record in a quiet room with no music, other voices or echo, using the same mic and room as the consent clip below.</li>
+                        <li>Small slips are fine; keep going naturally. Use the language the clone will speak most.</li>
+                      </>
+                    )}
+                  </ul>
+                </div>
                 <AudioCaptureSlot
                   label={t(locale, 'step1Title')}
                   locale={locale}
                   blob={sourceBlob}
                   onChange={setSourceBlob}
                 />
+                </div>
 
                 <div className="space-y-2.5">
                   <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3.5">
@@ -1261,7 +1326,7 @@ export function VoiceLabView({
                       {t(locale, 'consentPromptLabel')}
                     </p>
                     <p className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                      “{CONSENT_STATEMENT_EN}”
+                      “{consentStatementFor(cloneScriptLang)}”
                     </p>
                   </div>
                   <AudioCaptureSlot
