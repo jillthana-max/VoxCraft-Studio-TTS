@@ -17,7 +17,7 @@
 |---|---|
 | `GET /api/voices` | เสียง custom ทั้งหมดใต้ `GEMINI_API_KEY` |
 | `GET /api/voices/catalog?page_size=…` | เสียงสำเร็จรูป + ตัวกรอง |
-| `POST /api/voices/replicate` | ต้องมี `displayName`, `sourceAudioBase64`, `consentAudioBase64` — ขาดอย่างใดอย่างหนึ่ง = 400 |
+| `POST /api/voices/replicate` | ต้องมี `displayName`, `sourceAudioBase64`, `consentAudioBase64` — ขาดอย่างใดอย่างหนึ่ง = 400. Google ตรวจเสียงไม่ผ่าน = 400 พร้อม `code`: `VOICE_CONSENT_MISMATCH` (อ่านประโยคยืนยันไม่ตรง), `VOICE_SPEAKER_MISMATCH` (คนละเสียง), `VOICE_AUDIO_REJECTED` (ไม่ใช่เสียงคนอัดจริง) — คืนเครดิตอัตโนมัติ |
 | `POST /api/voices/design` | คำบรรยายเสียง → เสียงใหม่ |
 
 ทั้งหมดเรียก `https://generativelanguage.googleapis.com/v1beta/voices` ด้วยโมเดล `gemini-3.8-flash-tts`

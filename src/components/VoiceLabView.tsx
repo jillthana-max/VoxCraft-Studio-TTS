@@ -40,6 +40,7 @@ import { VOICE_CLONE_CONSENT_SUMMARY_TH } from '../shared/legal/privacy';
 import {
   CLONE_READING_SCRIPTS,
   DEFAULT_CLONE_SCRIPT_LANG,
+  cloneErrorText,
   consentStatementFor,
   nextCloneScriptIndex,
   type CloneScriptLang,
@@ -502,7 +503,7 @@ export function VoiceLabView({
 
       const data = await resp.json();
       if (!resp.ok) {
-        setCloneFeedback({ type: 'err', text: data.error || 'Voice cloning request failed.' });
+        setCloneFeedback({ type: 'err', text: cloneErrorText(data.code, locale) ?? data.error ?? 'Voice cloning request failed.' });
         return;
       }
       if (legalStatus?.needsVoiceCloneAcceptance && onLegalStatusChange) {
@@ -1327,6 +1328,11 @@ export function VoiceLabView({
                     </p>
                     <p className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                       “{consentStatementFor(cloneScriptLang)}”
+                    </p>
+                    <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      {locale === 'th'
+                        ? 'Google ฟังแล้วเทียบกับประโยคนี้ทีละคำ: อ่านให้ครบตรงทุกคำ ไม่เติม "ครับ/ค่ะ" ไม่พูดอย่างอื่นก่อนหรือหลัง พูดชัด ไม่เร็ว และเป็นคนเดียวกับเสียงตัวอย่างด้านบน'
+                        : 'Google checks this word for word: read it exactly, add nothing before or after, speak clearly, and use the same speaker as the sample above.'}
                     </p>
                   </div>
                   <AudioCaptureSlot

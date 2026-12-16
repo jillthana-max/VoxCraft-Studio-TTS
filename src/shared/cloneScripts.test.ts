@@ -5,6 +5,7 @@ import {
   CONSENT_STATEMENTS,
   DEFAULT_CLONE_SCRIPT_LANG,
   consentStatementFor,
+  cloneErrorText,
   nextCloneScriptIndex,
 } from './cloneScripts.ts';
 
@@ -33,4 +34,12 @@ test('nextCloneScriptIndex cycles through the scripts', () => {
   const n = CLONE_READING_SCRIPTS.th.length;
   assert.equal(nextCloneScriptIndex('th', 0), 1 % n);
   assert.equal(nextCloneScriptIndex('th', n - 1), 0);
+});
+
+test('cloneErrorText explains Google voice verification failures in the UI language', () => {
+  assert.match(cloneErrorText('VOICE_CONSENT_MISMATCH', 'th') ?? '', /ประโยคยืนยัน/);
+  assert.match(cloneErrorText('VOICE_SPEAKER_MISMATCH', 'th') ?? '', /คนเดียวกัน/);
+  assert.match(cloneErrorText('VOICE_AUDIO_REJECTED', 'en') ?? '', /human/);
+  assert.equal(cloneErrorText('UPSTREAM_BAD_REQUEST', 'th'), null);
+  assert.equal(cloneErrorText(undefined, 'th'), null);
 });
