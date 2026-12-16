@@ -10,3 +10,4 @@ dev-dist/
 server.js
 service-account*.json
 .superpowers/
+.claude/
