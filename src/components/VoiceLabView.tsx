@@ -1030,14 +1030,10 @@ export function VoiceLabView({
                                   <span>{contextText}</span>
                                 </>
                               )}
-                              {isCustom && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-mono-num max-w-[140px] truncate">
-                                    {voice.voiceRef}
-                                  </span>
-                                </>
-                              )}
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-num max-w-[140px] truncate" title={voice.voiceRef}>
+                                {voice.voiceRef}
+                              </span>
                             </div>
 
                             <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -1064,29 +1060,28 @@ export function VoiceLabView({
                                 </span>
                               </button>
 
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(voice.voiceRef)}
+                                aria-label={`${t(locale, 'copyId')} ${voice.name}`}
+                                title={`${t(locale, 'copyId')}: ${voice.voiceRef}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                {copiedId === voice.voiceRef ? (
+                                  <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
                               {isCustom && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopy(voice.voiceRef)}
-                                    aria-label={`${t(locale, 'copyId')} ${voice.name}`}
-                                    className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                  >
-                                    {copiedId === voice.voiceRef ? (
-                                      <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onDeleteCustomVoice(voice.id)}
-                                    aria-label={`${t(locale, 'deleteVoice')} ${voice.name}`}
-                                    className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteCustomVoice(voice.id)}
+                                  aria-label={`${t(locale, 'deleteVoice')} ${voice.name}`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
                               )}
                             </div>
 
