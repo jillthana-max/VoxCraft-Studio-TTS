@@ -156,6 +156,7 @@ import {
 } from './src/shared/pricing.ts';
 import { EMOTION_PRESETS, PREBUILT_GEMINI_VOICES, SUPPORTED_LANGUAGES, getVoicePreviewSample } from './src/shared/catalog.ts';
 import { getOrCreatePreview, previewObjectPath } from './src/server/previewCache.ts';
+import { createCatalogVoiceResolver } from './src/server/catalogVoices.ts';
 import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from './src/server/slipStore.ts';
 import { createCreditRouter } from './src/server/creditRoutes.ts';
 import { createAdminRouter } from './src/server/adminRoutes.ts';
@@ -2104,6 +2105,21 @@ async function startServer() {
   // 4a. Delete one of the caller's own custom voices (Gemini + registry; consent evidence is kept)
   // Free cached voice previews (spec §5.4.3): synthesized once, stored server-only, shared.
   const memoryPreviews = new Map<string, Buffer>();
+  const catalogVoiceResolver = createCatalogVoiceResolver({
+    fetchPage: async (languageCode, pageToken) => {
+      const params = new URLSearchParams({ type: 'prebuilt', page_size: '50', language_code: languageCode });
+      if (pageToken) params.set('page_token', pageToken);
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/voices?${params.toString()}`, {
+        headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY || '', 'User-Agent': USER_AGENT },
+      });
+      const json = (await r.json().catch(() => ({}))) as Record<string, any>;
+      if (!r.ok) throw new Error(String(json?.error?.message || `Voices catalog API returned HTTP ${r.status}`));
+      return {
+        voices: Array.isArray(json.voices) ? json.voices : [],
+        nextPageToken: json.next_page_token || json.nextPageToken || undefined,
+      };
+    },
+  });
   app.get('/api/voices/preview', asyncRoute(async (req, res) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
@@ -2121,11 +2137,17 @@ async function startServer() {
       if (prebuilt) {
         gender = prebuilt.gender; // from the catalog, never from the client
         objectPath = previewObjectPath(voiceRef, langObj.code, gender);
-      } else {
-        if (!isCustomVoiceId(voiceRef)) {
+      } else if (!isCustomVoiceId(voiceRef)) {
+        // Extended Gemini catalog voice (2,000+): must exist in Google's catalog; gender from Google.
+        const hint = typeof req.query.voiceLanguage === 'string' ? req.query.voiceLanguage.trim() : '';
+        const info = await catalogVoiceResolver.resolve(voiceRef, hint);
+        if (!info) {
           res.status(400).json({ error: 'Unknown voice.' });
           return;
         }
+        gender = info.gender;
+        objectPath = previewObjectPath(voiceRef, langObj.code, gender);
+      } else {
         await assertVoicesAllowed([voiceRef], actor);
         const g = req.query.gender;
         gender = g === 'male' || g === 'female' ? g : 'neutral';

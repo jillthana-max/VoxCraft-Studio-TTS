@@ -284,7 +284,7 @@ export const MCP_TOOLS = [
         voice: {
           type: 'string',
           description:
-            'Voice name or custom Voice ID (e.g., "Kore", "Puck", "Zephyr", or a cloned "voice_..." ID). Defaults to "Kore".',
+            'Voice name or Voice ID (e.g., "Kore", "Puck", "Zephyr", a cloned "voice_..." ID, or an extended-catalog voice ID such as "th-th-storyteller-1" — always use the ID, not the display name). Defaults to "Kore".',
         },
         language: {
           type: 'string',

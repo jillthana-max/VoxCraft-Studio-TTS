@@ -945,6 +945,8 @@ export default function App() {
     try {
       // Free server-cached preview (spec §5.4.3) — no credits, shared by everyone
       const qs = new URLSearchParams({ voiceRef: voice.voiceRef, language: langObj.code, gender: voice.gender });
+      // Lets the server find an extended-catalog voice in Google's list (verified server-side)
+      if (voice.fromExtendedCatalog && voice.languageCode) qs.set('voiceLanguage', voice.languageCode);
       const resp = await authFetch(`/api/voices/preview?${qs.toString()}`);
       if (!resp.ok) {
         const data = await resp.json().catch(() => ({}));
