@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
   Heart,
   Loader2,
   Play,
@@ -76,6 +77,13 @@ export function VoicePickerModal({
   const newDividerRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [scopeTab, setScopeTab] = useState<'all' | 'favorites' | 'custom'>('all');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyId = (voiceRef: string) => {
+    navigator.clipboard?.writeText(voiceRef).catch(() => {});
+    setCopiedId(voiceRef);
+    setTimeout(() => setCopiedId((prev) => (prev === voiceRef ? null : prev)), 1500);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -414,6 +422,10 @@ export function VoicePickerModal({
                               </span>
                             </>
                           )}
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-num max-w-[140px] truncate" title={voice.voiceRef}>
+                            {voice.voiceRef}
+                          </span>
                         </div>
                       </div>
 
@@ -422,6 +434,21 @@ export function VoicePickerModal({
                           <Check className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{t(locale, 'selectedVoice')}</span>
                         </span>
+                      )}
+                    </button>
+
+                    {/* Copy voice ID (for MCP / API use) */}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyId(voice.voiceRef)}
+                      aria-label={`${t(locale, 'copyId')} ${voice.name}`}
+                      title={`${t(locale, 'copyId')}: ${voice.voiceRef}`}
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      {copiedId === voice.voiceRef ? (
+                        <Check className="h-3.5 w-3.5 text-[var(--status-success)]" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                     </button>
 
