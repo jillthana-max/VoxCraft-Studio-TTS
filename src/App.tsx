@@ -201,6 +201,10 @@ export default function App() {
   // Apply theme & document lang immediately + debounced Cloud Preferences sync
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', prefs.theme);
+    // Browser/status bar follows the top bar colour of the chosen theme
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg-surface').trim());
     document.documentElement.lang = prefs.locale;
     savePreferences(prefs);
 

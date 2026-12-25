@@ -17,6 +17,7 @@ import {
   normalizeCostLedger,
 } from '../shared/costUtils';
 import { isSafeStorageUrl, sanitizeFirestoreId } from '../shared/cloudHelpers';
+import { normalizeTheme } from '../shared/theme';
 import type {
   CostLedger,
   GeminiTtsModelId,
@@ -211,7 +212,7 @@ export async function loadCloudStudioState(uid: string): Promise<CloudStudioBund
   if (prefsSnap.exists()) {
     const d = prefsSnap.data();
     preferences = {
-      theme: d.theme === 'light' || d.theme === 'analog' ? d.theme : 'dark',
+      theme: normalizeTheme(d.theme),
       locale: d.locale === 'en' ? 'en' : 'th',
       defaultModel: (d.defaultModel as GeminiTtsModelId) || 'gemini-3.8-flash-tts',
       defaultLanguage: String(d.defaultLanguage ?? 'th'),
@@ -270,7 +271,7 @@ export async function saveCloudPreferences(
   const path = `users/${safeUid}/meta/preferences`;
   const ref = doc(db, 'users', safeUid, 'meta', 'preferences');
   const fields = {
-    theme: prefs.theme === 'light' || prefs.theme === 'analog' ? prefs.theme : 'dark',
+    theme: normalizeTheme(prefs.theme),
     locale: prefs.locale === 'en' ? 'en' : 'th',
     defaultModel: clampStr(prefs.defaultModel, 64) || 'gemini-3.8-flash-tts',
     defaultLanguage: clampStr(prefs.defaultLanguage, 32) || 'th',
