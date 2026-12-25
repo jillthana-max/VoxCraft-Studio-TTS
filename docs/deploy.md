@@ -29,6 +29,14 @@ Google only accepts that sign-in from workflows of this repository running on `m
    (answer **N** when it asks to replace secrets), then redeploy.
 6. Firebase Console → **Authentication → Settings → Authorized domains** → add the host of the
    service URL (for example `voxcraft-studio-xxxxx.asia-southeast1.run.app`). Without it Google sign-in fails.
+7. Let the site read stored audio (needed to save cloud recordings to a device). Put every address of the
+   site in `cors.json`, then apply it. Run it again when a domain is added; `--clear-cors` undoes it.
+   ```json
+   [{ "origin": ["https://<site address>"], "method": ["GET"], "responseHeader": ["Content-Type"], "maxAgeSeconds": 3600 }]
+   ```
+   ```powershell
+   gcloud storage buckets update gs://<project>.firebasestorage.app --cors-file=cors.json
+   ```
 
 ## Everyday use
 
