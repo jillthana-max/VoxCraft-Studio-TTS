@@ -912,6 +912,11 @@ export default function App() {
     setActiveTab('studio');
   };
 
+  const stopOtherAudio = () => {
+    previewAudioRef.current?.pause();
+    setIsPlaying(false);
+  };
+
   const playPreviewBlob = (blob: Blob) => {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
@@ -1209,6 +1214,8 @@ export default function App() {
             onResetCostLedger={handleResetCostLedger}
             previewingVoiceRef={previewingVoiceRef}
             onPreviewVoice={handlePreviewVoice}
+            isPlayerPlaying={isPlaying}
+            onStopOtherAudio={stopOtherAudio}
             onAudioGenerated={handleAudioGenerated}
             onOpenVoiceLab={() => setActiveTab('voices')}
             pricing={credits && !credits.free ? credits.pricing : null}
