@@ -47,7 +47,7 @@ import type {
 } from '../shared/types';
 import { base64ToBlob, convertBlobToWavBase64 } from '../utils/audioClient';
 import { authFetch } from '../utils/firebase';
-import { firstSentence, formatCredits } from '../utils/creditFormat';
+import { formatCredits, previewSnippet } from '../utils/creditFormat';
 import { quoteSpeak, type PricingTable } from '../shared/pricing';
 import { billableTextChars, formatPauseTag } from '../shared/pauseTags';
 import { estimateSpeechSec } from '../shared/subtitles';
@@ -96,6 +96,10 @@ interface StudioViewProps {
   onResetCostLedger: () => void;
   previewingVoiceRef: string | null;
   onPreviewVoice: (voice: VoiceEntry) => void;
+  /** The finished-audio player is playing. */
+  isPlayerPlaying: boolean;
+  /** Silences the player and any voice sample, so a script preview never plays over them. */
+  onStopOtherAudio: () => void;
   onAudioGenerated: (record: HistoryRecord) => void;
   onOpenVoiceLab: () => void;
   /** Price table for credit labels; null for free roles (owner/trusted). */
@@ -109,6 +113,9 @@ function formatClock(sec: number): string {
   const total = Math.max(0, Math.round(sec));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
+
+/** 1 sample of silence. */
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
 
 function makeSegmentId(): string {
   return `seg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -138,6 +145,8 @@ export function StudioView({
   onResetCostLedger,
   previewingVoiceRef,
   onPreviewVoice,
+  isPlayerPlaying,
+  onStopOtherAudio,
   onAudioGenerated,
   onOpenVoiceLab,
   pricing = null,
@@ -168,6 +177,8 @@ export function StudioView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const quickPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const quickPreviewUrlRef = useRef<string | null>(null);
+  // Request whose audio is ready but was not allowed to start by itself; the next tap plays it for free
+  const blockedPreviewRef = useRef<string | null>(null);
 
   // Mic Recording (Gemini Transcribe) state
   const [isRecordingMic, setIsRecordingMic] = useState(false);
@@ -585,6 +596,11 @@ export function StudioView({
     }
   };
 
+  // Only one sound at a time: the player or a voice sample takes over from the script preview
+  useEffect(() => {
+    if (isPlayerPlaying || previewingVoiceRef) stopQuickPreview();
+  }, [isPlayerPlaying, previewingVoiceRef]);
+
   const stopQuickPreview = () => {
     if (quickPreviewAudioRef.current) {
       quickPreviewAudioRef.current.pause();
@@ -614,9 +630,9 @@ export function StudioView({
     }>;
 
     if (state.mode === 'single') {
-      // "ทดลองฟังประโยคแรก" (spec §5.4.1): only the first sentence, so the preview costs little
+      // Only the start of the script, so the preview costs little
       const fullText = nonEmpty.map((s) => s.text.trim()).join(' ');
-      const snippet = firstSentence(fullText);
+      const snippet = previewSnippet(fullText);
       previewSegments = [
         {
           speaker: 'A',
@@ -633,7 +649,7 @@ export function StudioView({
       previewSegments = [
         {
           speaker: targetSeg.speaker,
-          text: firstSentence(targetSeg.text),
+          text: previewSnippet(targetSeg.text),
           emotion: targetSeg.emotion,
           customStyle: targetSeg.customStyle,
           speed: targetSeg.speed,
@@ -643,7 +659,7 @@ export function StudioView({
     } else {
       previewSegments = nonEmpty.slice(0, 2).map((s) => ({
         speaker: s.speaker,
-        text: s.text.trim().slice(0, 180),
+        text: previewSnippet(s.text),
         emotion: s.emotion,
         customStyle: s.customStyle,
         speed: s.speed,
@@ -700,26 +716,51 @@ export function StudioView({
       return;
     }
 
-    const previewSegments = buildQuickPreviewSegments(nonEmpty);
+    const requestBody = JSON.stringify({
+      model: state.mode === 'dual' ? state.model : 'gemini-3.8-flash-lite-tts',
+      mode: state.mode === 'dual' ? 'dual' : 'single',
+      language: state.language,
+      voiceRef: state.voiceRef,
+      secondaryVoiceRef: state.secondaryVoiceRef,
+      speakerAName: state.speakerAName,
+      speakerBName: state.speakerBName,
+      ultraHuman: state.ultraHuman,
+      globalSpeed: state.globalSpeed,
+      globalStyle: state.globalStyle,
+      segments: buildQuickPreviewSegments(nonEmpty),
+    });
 
+    onStopOtherAudio();
+    const audio = quickPreviewAudioRef.current ?? new Audio();
+    quickPreviewAudioRef.current = audio;
+
+    if (blockedPreviewRef.current === requestBody) {
+      try {
+        await audio.play();
+        blockedPreviewRef.current = null;
+        setIsPlayingQuickPreview(true);
+      } catch {
+        setErrorMsg(t(locale, 'quickPreviewTapAgain'));
+      }
+      return;
+    }
+    blockedPreviewRef.current = null;
+
+    // iPhones only let an element play later if it was started during the tap itself,
+    // and the real audio arrives seconds after it
+    audio.onended = null;
+    audio.onerror = null;
+    audio.ontimeupdate = null;
+    audio.src = SILENT_WAV;
+    void audio.play().catch(() => {});
+
+    setPreviewProgress(null);
     setIsQuickPreviewing(true);
     try {
       const resp = await authFetch('/api/tts/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: state.mode === 'dual' ? state.model : 'gemini-3.8-flash-lite-tts',
-          mode: state.mode === 'dual' ? 'dual' : 'single',
-          language: state.language,
-          voiceRef: state.voiceRef,
-          secondaryVoiceRef: state.secondaryVoiceRef,
-          speakerAName: state.speakerAName,
-          speakerBName: state.speakerBName,
-          ultraHuman: state.ultraHuman,
-          globalSpeed: state.globalSpeed,
-          globalStyle: state.globalStyle,
-          segments: previewSegments,
-        }),
+        body: requestBody,
       });
 
       const data = (await resp.json()) as SpeakResponsePayload & { error?: string };
@@ -732,9 +773,6 @@ export function StudioView({
         onRecordUsageCost({ ...data.usage, action: 'quick_preview' });
       }
 
-      if (quickPreviewAudioRef.current) {
-        quickPreviewAudioRef.current.pause();
-      }
       if (quickPreviewUrlRef.current) {
         URL.revokeObjectURL(quickPreviewUrlRef.current);
       }
@@ -742,8 +780,7 @@ export function StudioView({
       const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
       const url = URL.createObjectURL(blob);
       quickPreviewUrlRef.current = url;
-      const audio = new Audio(url);
-      quickPreviewAudioRef.current = audio;
+      audio.src = url;
       const total = data.durationSec || 0;
       setPreviewProgress({ current: 0, total });
       audio.ontimeupdate = () =>
@@ -756,7 +793,15 @@ export function StudioView({
         setIsPlayingQuickPreview(false);
         setPreviewProgress(null);
       };
-      await audio.play();
+      onStopOtherAudio(); // something else may have started while this one was being made
+      try {
+        await audio.play();
+      } catch (err) {
+        if ((err as { name?: string }).name !== 'NotAllowedError') throw err;
+        blockedPreviewRef.current = requestBody;
+        setErrorMsg(t(locale, 'quickPreviewTapAgain'));
+        return;
+      }
       setIsPlayingQuickPreview(true);
     } catch (err) {
       setErrorMsg(
@@ -769,6 +814,7 @@ export function StudioView({
 
   const handleGenerateSpeech = async () => {
     setErrorMsg(null);
+    stopQuickPreview();
     const nonEmpty = state.segments.filter((s) => s.text.trim().length > 0);
     if (nonEmpty.length === 0) {
       setErrorMsg(
@@ -1809,23 +1855,54 @@ export function StudioView({
         {/* Always on screen just above the player, together with any error */}
         <div className="sticky bottom-[calc(var(--dock-h)+0.5rem)] z-20 space-y-2">
           {errorBox}
-          <button
-            type="button"
-            id="btn-generate-speech-main"
-            onClick={() => void handleGenerateSpeech()}
-            disabled={isGenerating}
-            className="inline-flex h-13 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-5 text-base font-semibold text-[var(--accent-ink)] disabled:cursor-not-allowed disabled:opacity-80"
-          >
-            {isGenerating ? (
-              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-5 w-5" aria-hidden="true" />
-            )}
-            <span aria-live="polite">
-              {t(locale, isGenerating ? 'generatingBtn' : 'generateShort')}
-              {!isGenerating && generatePrice && <span className="font-mono-num text-sm opacity-90"> · {generatePrice}</span>}
-            </span>
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              id="btn-quick-preview-compact"
+              onClick={() => void handleQuickPreviewScript()}
+              disabled={isQuickPreviewing || isGenerating}
+              className={`inline-flex h-13 w-[38%] shrink-0 items-center justify-center gap-2 rounded-lg border px-2 text-sm font-semibold text-[var(--text-primary)] disabled:opacity-70 ${
+                isPlayingQuickPreview ? 'border-[var(--accent)] bg-[var(--bg-surface-hover)]' : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+              }`}
+            >
+              {isQuickPreviewing ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+              ) : isPlayingQuickPreview ? (
+                <Square className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              )}
+              <span className="min-w-0 text-left leading-tight">
+                <span className="block">
+                  {t(locale, isQuickPreviewing ? 'quickPreviewLoadingShort' : isPlayingQuickPreview ? 'quickPreviewStopShort' : 'quickPreviewShort')}
+                </span>
+                <span className="font-mono-num block text-[11px] font-normal text-[var(--text-secondary)]">
+                  {isPlayingQuickPreview && previewProgress
+                    ? `${formatClock(previewProgress.current)} / ${formatClock(previewProgress.total)}`
+                    : (quickPreviewPrice ?? t(locale, 'quickPreviewHint'))}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              id="btn-generate-speech-main"
+              onClick={() => void handleGenerateSpeech()}
+              disabled={isGenerating}
+              className="inline-flex h-13 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-3 text-base font-semibold text-[var(--accent-ink)] disabled:cursor-not-allowed disabled:opacity-80"
+            >
+              {isGenerating ? (
+                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-5 w-5" aria-hidden="true" />
+              )}
+              <span aria-live="polite" className="min-w-0 text-left leading-tight">
+                <span className="block">{t(locale, isGenerating ? 'generatingBtn' : 'generateShort')}</span>
+                {!isGenerating && generatePrice && (
+                  <span className="font-mono-num block text-[11px] font-normal opacity-90">{generatePrice}</span>
+                )}
+              </span>
+            </button>
+          </div>
         </div>
 
         {optionsOpen && (

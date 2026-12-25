@@ -25,8 +25,8 @@ export default defineConfig(() => {
           short_name: 'VoxCraft',
           description:
             'สตูดิโอสร้างเสียงพากย์ด้วย Gemini TTS พร้อมคลังประวัติคลาวด์และการเชื่อมต่อ OpenBot MCP',
-          theme_color: '#111216',
-          background_color: '#111216',
+          theme_color: '#f7f2e8',
+          background_color: '#ede6d8',
           display: 'standalone',
           start_url: '/',
           scope: '/',

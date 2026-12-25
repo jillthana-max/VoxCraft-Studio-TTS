@@ -1,4 +1,5 @@
 import { createEmptyCostLedger, normalizeCostLedger } from '../shared/costUtils';
+import { DEFAULT_THEME } from '../shared/theme';
 import type { CostLedger, HistoryRecord, StudioPreferences, VoiceEntry } from '../shared/types';
 
 const DB_NAME = 'voxcraft_studio_db';
@@ -14,7 +15,7 @@ const LS_COST_LEDGER_KEY = 'voxcraft_cost_ledger_v1';
 export const EMPTY_COST_LEDGER: CostLedger = createEmptyCostLedger();
 
 export const DEFAULT_PREFERENCES: StudioPreferences = {
-  theme: 'dark',
+  theme: DEFAULT_THEME,
   locale: 'th',
   defaultModel: 'gemini-3.8-flash-tts',
   defaultLanguage: 'th',

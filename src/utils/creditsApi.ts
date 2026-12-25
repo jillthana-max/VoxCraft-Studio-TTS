@@ -45,7 +45,7 @@ export interface UserSlip {
 export const MAX_SLIP_BYTES = 8 * 1024 * 1024;
 export { CREDITS_CHANGED_EVENT, INSUFFICIENT_CREDITS_EVENT, parseCreditError } from './creditEvents';
 
-export { firstSentence, formatCredits } from './creditFormat';
+export { formatCredits, previewSnippet } from './creditFormat';
 
 export async function fetchCredits(): Promise<CreditsState> {
   const resp = await authFetch('/api/credits');

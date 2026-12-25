@@ -3,9 +3,9 @@
 
 /* ==========================================================================
    VoxCraft Studio — 3-Theme Semantic Token System
-   1. Dark Broadcast Studio (default)
+   1. Dark Broadcast Studio
    2. Clean Editorial Light
-   3. Warm Analog Hi-Fi
+   3. Warm Analog Hi-Fi (default — see src/shared/theme.ts)
    ========================================================================== */
 
 :root,
