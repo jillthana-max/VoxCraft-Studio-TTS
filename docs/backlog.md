@@ -1,6 +1,6 @@
 # Issue Backlog — งานค้างทั้งหมด
 
-[← สารบัญหลัก](README.md) · อัปเดตล่าสุด: 2026-12-15
+[← สารบัญหลัก](README.md) · อัปเดตล่าสุด: 2026-12-25
 
 ลำดับความสำคัญ: **P0** ต้องทำก่อนขั้นถัดไป · **P1** ต้องทำก่อนเปิดให้คนนอกใช้ · **P2** ควรทำ · **P3** ทำเมื่อว่าง
 อ้างอิง "spec §" = [design spec](superpowers/specs/2026-12-14-voxcraft-public-launch-design.md)
@@ -54,6 +54,7 @@
 | BL-058 | ลบของที่ไม่ใช้แล้วหลังเปลี่ยนไป build image บน GitHub (SEC-013 — รอเจ้าของอนุมัติ): (1) ถอด role ของ deployer: `gcloud projects remove-iam-policy-binding gen-lang-client-0941658607 --member="serviceAccount:voxcraft-deployer@gen-lang-client-0941658607.iam.gserviceaccount.com" --role="roles/cloudbuild.builds.editor"` (2) ลบ `voxcraft-builder` SA: `gcloud iam service-accounts delete voxcraft-builder@gen-lang-client-0941658607.iam.gserviceaccount.com --project=gen-lang-client-0941658607` (3) ลบ bucket ที่ไม่ใช้: `gcloud storage rm -r gs://run-sources-gen-lang-client-0941658607-asia-southeast1 gs://gen-lang-client-0941658607_cloudbuild` (4) ลบส่วน builder/source buckets ออกจาก `scripts/gcp-bootstrap.sh` และลบ GitHub variable `GCP_BUILD_SA` | P3 |
 | BL-057 | `npm audit` 4 moderate ในเครื่องมือ build PWA (แก้ได้เมื่อ vite-plugin-pwa ออกเวอร์ชันใหม่) | P3 |
 | BL-075 | ประวัติเสียงผู้ใช้ (`src/server/historyStore.ts`, SEC-016): พิจารณาเปลี่ยนจาก static `firebaseStorageDownloadTokens` เป็น short-lived signed URL หรือ Express auth proxy หากต้องการเพิกถอนลิงก์ไฟล์เสียงได้ทันทีก่อนครบ 30 วัน | P3 |
+| BL-076 | ประวัติเสียง รายการโปรด และเสียงโคลนที่เก็บในเบราว์เซอร์ไม่แยกตามบัญชี — ออกจากระบบแล้วเข้าอีกบัญชีในเครื่องเดียวกันจะเห็นของบัญชีก่อน และรายการโปรด/เสียงโคลนถูกคัดลอกขึ้น cloud ของบัญชีใหม่ (`src/utils/storage.ts`, `src/App.tsx`) ควรแยก key ตาม uid | P1 |
 
 ## ✅ ปิดแล้ว
 

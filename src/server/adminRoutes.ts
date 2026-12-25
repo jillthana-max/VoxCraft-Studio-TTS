@@ -4,6 +4,7 @@
  */
 import express from 'express';
 import { KeyInputError, type ApiKeyStore } from './apiKeyStore.ts';
+import { isLoginEmail, loginEmailForUsername, normalizeUsername } from '../shared/loginAccount.ts';
 import type { StudioRole } from './authGuard.ts';
 import { ConfigValidationError, type ConfigStore } from './configStore.ts';
 import { CreditInputError, InsufficientCreditsError, type CreditStore, type DayStats } from './creditStore.ts';
@@ -19,7 +20,7 @@ export interface AdminDeps {
   apiKeys?: ApiKeyStore;
   readSlipImage(path: string): Promise<Buffer | null>;
   findUserByEmail(email: string): Promise<{ uid: string; email: string } | null>;
-  roleOfEmail(email: string): StudioRole | null;
+  roleOfEmail(email: string, uid: string): StudioRole | null | Promise<StudioRole | null>;
   runRetentionCleanup?: () => Promise<RetentionCleanupResult>;
 }
 
@@ -131,7 +132,10 @@ export function createAdminRouter(deps: AdminDeps) {
 
   // ---- users and credits
   router.get('/users', route(async (req, res) => {
-    const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    const query = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    // The owner may type a username (password accounts) instead of an email
+    const username = normalizeUsername(query);
+    const email = username ? loginEmailForUsername(username) : query;
     if (!email || email.length > 254) {
       res.status(400).json({ code: 'BAD_INPUT', error: 'email is required.' });
       return;
@@ -141,7 +145,7 @@ export function createAdminRouter(deps: AdminDeps) {
       res.status(404).json({ error: 'No user with this email.' });
       return;
     }
-    res.json({ uid: user.uid, email: user.email, role: deps.roleOfEmail(user.email), balance: await deps.credits.getBalance(user.uid) });
+    res.json({ uid: user.uid, email: user.email, role: await deps.roleOfEmail(user.email, user.uid), balance: await deps.credits.getBalance(user.uid) });
   }));
   router.get('/users/:uid/ledger', route(async (req, res) => {
     if (!UID.test(req.params.uid)) {
@@ -195,6 +199,11 @@ export function createAdminRouter(deps: AdminDeps) {
       return;
     }
     const authUser = res.locals.authUser as { uid: string; email?: string };
+    // Service keys act as the owner and outlive the account that made them
+    if (isLoginEmail(authUser.email)) {
+      res.status(403).json({ code: 'GOOGLE_OWNER_ONLY', error: 'สร้าง Service Key ได้เฉพาะเจ้าของที่เข้าสู่ระบบด้วย Google' });
+      return;
+    }
     const { name, dailyCostCapThb, naturalVoiceTags } = req.body ?? {};
     const created = await deps.apiKeys.createServiceKey({
       ownerUid: authUser.uid,

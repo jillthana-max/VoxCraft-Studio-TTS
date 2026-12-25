@@ -161,6 +161,14 @@ import { createFirestoreSlipRepo, createMemorySlipRepo, createSlipService } from
 import { createCreditRouter } from './src/server/creditRoutes.ts';
 import { createAdminRouter } from './src/server/adminRoutes.ts';
 import {
+  createCachedLoginAccountStore,
+  createFirestoreLoginAccountStore,
+  createLoginAccountRouter,
+  createMemoryLoginAccountStore,
+  resolveAccountRole,
+} from './src/server/loginAccounts.ts';
+import { usernameFromLoginEmail } from './src/shared/loginAccount.ts';
+import {
   normalizeContexts,
   normalizeGender,
   normalizePitch,
@@ -635,15 +643,19 @@ async function startServer() {
       naturalVoiceTags?: import('./src/shared/pauseTags.ts').NaturalVoiceTag[];
     };
   };
-  function roleOfEmail(email: string): StudioRole | null {
-    return resolveRole(
-      { email, email_verified: true },
-      parseEmailList(process.env.OWNER_EMAILS),
-      parseEmailList(process.env.ALLOWED_EMAILS),
-      parseEmailList(process.env.USER_EMAILS),
-      parsePublicSignup(process.env.PUBLIC_SIGNUP),
+  /** Google accounts by the email lists; username/password accounts by their stored role. */
+  function roleOfIdentity(identity: { email?: string; email_verified?: boolean; uid?: string }): Promise<StudioRole | null> {
+    return resolveAccountRole(identity, loginAccountStore, (id) =>
+      resolveRole(
+        id,
+        parseEmailList(process.env.OWNER_EMAILS),
+        parseEmailList(process.env.ALLOWED_EMAILS),
+        parseEmailList(process.env.USER_EMAILS),
+        parsePublicSignup(process.env.PUBLIC_SIGNUP),
+      ),
     );
   }
+  const roleOfEmail = (email: string, uid: string) => roleOfIdentity({ email, email_verified: true, uid });
   async function actorFrom(res: express.Response): Promise<Actor> {
     const a = res.locals.authUser as AuthLocals;
     if (a.actor === 'bot') return { uid: await resolveBotOwnerUid(), role: 'owner' };
@@ -660,6 +672,9 @@ async function startServer() {
 
   // Credits (spec §5.2–5.3): wallets and admin config are server-only Firestore data.
   const adminServices = getAdminServices();
+  const loginAccountStore = createCachedLoginAccountStore(
+    adminServices ? createFirestoreLoginAccountStore(adminServices.db) : createMemoryLoginAccountStore(),
+  );
   const creditStore = createCreditStore({
     hasCredentials: Boolean(adminServices),
     production: process.env.NODE_ENV === 'production',
@@ -1043,13 +1058,7 @@ async function startServer() {
 
     try {
       const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      const role = resolveRole(
-        decoded,
-        parseEmailList(process.env.OWNER_EMAILS),
-        parseEmailList(process.env.ALLOWED_EMAILS),
-        parseEmailList(process.env.USER_EMAILS),
-        parsePublicSignup(process.env.PUBLIC_SIGNUP),
-      );
+      const role = await roleOfIdentity(decoded);
       const tokenRole = (decoded as { vcRole?: unknown }).vcRole;
       if (!role) {
         // SEC-009: If the disallowed account's token still carries vcRole, clear the claim and revoke refresh tokens
@@ -1161,6 +1170,16 @@ async function startServer() {
     }),
   );
 
+  // Username/password accounts (owner signed in with Google only)
+  app.use(
+    '/api/admin/login-accounts',
+    createLoginAccountRouter({
+      store: loginAccountStore,
+      auth: getFirebaseAdminAuth,
+      deleteAccount: deleteAccountAndData,
+    }),
+  );
+
   // Owner-only admin (spec §5.8) — the /api gate answers 403 OWNER_ONLY to everyone else
   app.use(
     '/api/admin',
@@ -1249,18 +1268,8 @@ async function startServer() {
     res.json({ legal: buildLegalStatus(updated) });
   }));
 
-  // BL-044: Self-service full account & data deletion (strictly scoped to caller's own uid)
-  app.delete('/api/account', asyncRoute(async (req, res) => {
-    const authUser = res.locals.authUser as { uid: string; actor: 'user' | 'bot' };
-    if (authUser.actor !== 'user' || !authUser.uid) {
-      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
-      return;
-    }
-    if (req.body?.confirm !== true) {
-      res.status(400).json({ code: 'CONFIRMATION_REQUIRED', error: 'Explicit confirmation ({ confirm: true }) is required.' });
-      return;
-    }
-    const summary = await deleteUserAccount(authUser.uid, {
+  function deleteAccountAndData(targetUid: string) {
+    return deleteUserAccount(targetUid, {
       deleteUserHistoryAndProfile: async (uid) => {
         const services = getAdminServices();
         let deletedDocs = 0;
@@ -1319,6 +1328,22 @@ async function startServer() {
         }
       },
     });
+  }
+
+  // BL-044: Self-service full account & data deletion (strictly scoped to caller's own uid)
+  app.delete('/api/account', asyncRoute(async (req, res) => {
+    const authUser = res.locals.authUser as { uid: string; email: string; actor: 'user' | 'bot' };
+    if (authUser.actor !== 'user' || !authUser.uid) {
+      res.status(403).json({ code: 'OWNER_AUTH_REQUIRED', error: 'User sign-in required.' });
+      return;
+    }
+    if (req.body?.confirm !== true) {
+      res.status(400).json({ code: 'CONFIRMATION_REQUIRED', error: 'Explicit confirmation ({ confirm: true }) is required.' });
+      return;
+    }
+    const summary = await deleteAccountAndData(authUser.uid);
+    const username = usernameFromLoginEmail(authUser.email);
+    if (username) await loginAccountStore.remove(username);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ deleted: true, summary });
   }));

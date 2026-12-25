@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
+import { loginEmailForUsername } from '../shared/loginAccount.ts';
 import { DEFAULT_PACKS } from '../shared/pricing.ts';
 import { createAdminRouter, summarize } from './adminRoutes.ts';
 import { createMemoryApiKeyStore } from './apiKeyStore.ts';
@@ -38,7 +39,7 @@ test('summarize computes the effective multiplier and handles zero cost', () => 
   assert.equal(summarize([day('2026-12-03', { chargedCredits: 50 })]).effectiveMultiplier, null);
 });
 
-async function startApp() {
+async function startApp(actorEmail = 'owner@example.com') {
   const credits = createMemoryCreditStore();
   const config = createConfigStore(createMemoryConfigBackend());
   const slips = createSlipService({ repo: createMemorySlipRepo(), credits, getPacks: async () => DEFAULT_PACKS });
@@ -46,7 +47,7 @@ async function startApp() {
   const app = express();
   app.use(express.json());
   app.use((_req, res, next) => {
-    res.locals.authUser = { uid: 'admin', email: 'owner@example.com', role: 'owner', actor: 'user' };
+    res.locals.authUser = { uid: 'admin', email: actorEmail, role: 'owner', actor: 'user' };
     next();
   });
   app.use(
@@ -57,7 +58,7 @@ async function startApp() {
       slips,
       apiKeys,
       readSlipImage: async () => null,
-      findUserByEmail: async (email) => (email === 'u@example.com' ? { uid: 'u1', email } : null),
+      findUserByEmail: async (email) => (email === 'u@example.com' || email === loginEmailForUsername('tester') ? { uid: 'u1', email } : null),
       roleOfEmail: () => 'user',
     }),
   );
@@ -186,5 +187,28 @@ test('service-keys routes accept and update naturalVoiceTags and reject invalid 
     assert.equal(patched.key.dailyCostCapThb, 500);
   } finally {
     t.close();
+  }
+});
+
+test('users can be looked up by username as well as by email', async () => {
+  const app = await startApp();
+  try {
+    const status = async (q: string) => (await fetch(`${app.base}/users?email=${encodeURIComponent(q)}`)).status;
+    assert.equal(await status('Tester'), 200);
+    assert.equal(await status('u@example.com'), 200);
+    assert.equal(await status('nobody'), 404);
+  } finally {
+    app.close();
+  }
+});
+
+test('an admin signed in with a password cannot create service keys', async () => {
+  const app = await startApp(loginEmailForUsername('admin'));
+  try {
+    const r = await post(`${app.base}/service-keys`, { name: 'x', dailyCostCapThb: 10 });
+    assert.equal(r.status, 403);
+    assert.equal((await app.apiKeys.listServiceKeys()).length, 0);
+  } finally {
+    app.close();
   }
 });

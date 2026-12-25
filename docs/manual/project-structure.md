@@ -25,14 +25,15 @@ VoxCraft-Studio-TTS/
     │   ├── AuthGate.tsx           หน้าล็อกอิน / ไม่มีสิทธิ์
     │   ├── TopBar.tsx             แถบบน, ภาษา, ออกจากระบบ
     │   ├── StudioView.tsx         หน้าสร้างเสียง
-    │   ├── StudioPlayerBar.tsx    ตัวเล่นเสียงด้านล่าง
+    │   ├── StudioPlayerBar.tsx    ตัวเล่นเสียงด้านล่าง (มือถือ = ส่วนที่ 3)
+    │   ├── BottomSheet.tsx, StepTitle.tsx  แผ่น "ปรับเสียง" และหัวข้อมีเลขของหน้ามือถือ
     │   ├── VoiceLabView.tsx       โคลน/ออกแบบ/จัดการเสียง
     │   ├── VoicePickerModal.tsx   เลือกเสียงพร้อมตัวกรอง
     │   ├── HistoryView.tsx        ประวัติเสียงของเว็บ
     │   ├── BotHistoryView.tsx     ประวัติและค่าใช้จ่ายของ bot
     │   ├── PWAInstallButton.tsx   ปุ่มติดตั้งแอป
     │   └── ErrorBoundary.tsx      กันหน้าขาวเมื่อ component พัง
-    ├── hooks/usePWAInstall.ts
+    ├── hooks/usePWAInstall.ts, useMediaQuery.ts
     ├── utils/                 (ฝั่ง client)
     │   ├── firebase.ts            Firebase init, ล็อกอิน, authFetch (แนบ ID token)
     │   ├── cloudSync.ts           อ่าน/เขียน Firestore + Storage ของผู้ใช้
@@ -43,11 +44,13 @@ VoxCraft-Studio-TTS/
     ├── shared/                (ใช้ทั้ง client และ server)
     │   ├── types.ts               type กลาง
     │   ├── catalog.ts             โมเดล, ภาษา, อารมณ์, เสียงสำเร็จรูป, ประโยคตัวอย่าง
+    │   ├── loginAccount.ts        ชื่อผู้ใช้ ↔ อีเมลภายใน, กติการหัสผ่าน
     │   ├── voiceFilter.ts         กรองเสียงตามเพศ/ระดับเสียง/บริบท
     │   ├── costUtils.ts           คำนวณค่าใช้จ่าย
     │   └── cloudHelpers.ts        แปลงข้อมูลไป/กลับ Firestore
     └── server/                (ฝั่ง server เท่านั้น)
         ├── authGuard.ts           allowlist อีเมล, rate limiter
+        ├── loginAccounts.ts       บัญชีชื่อผู้ใช้+รหัสผ่าน (store, role, route แอดมิน)
         ├── botMcp.ts              โปรโตคอล MCP (tools: generate_speech, auto_direct_script, list_voices)
         ├── botArchiveStore.ts     คลังประวัติ bot (Firestore/Storage หรือหน่วยความจำ)
         ├── botArchiveUtils.ts     ตัวช่วยคลัง bot (อายุ 30 วัน, ชื่อไฟล์)

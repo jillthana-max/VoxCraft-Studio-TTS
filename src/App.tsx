@@ -23,6 +23,7 @@ import {
   type CreditsState,
 } from './utils/creditsApi';
 import type { ClientRole } from './shared/types';
+import { COMPACT_QUERY, useMediaQuery } from './hooks/useMediaQuery';
 import { VoiceLabView } from './components/VoiceLabView';
 import {
   PREBUILT_GEMINI_VOICES,
@@ -79,9 +80,11 @@ import {
   auth,
   authFetch,
   signInWithGoogle,
+  signInWithUsername,
   signOutUser,
   syncOwnerProfile,
 } from './utils/firebase';
+import { accountDisplayName, isLoginEmail, normalizeUsername, signInErrorKey } from './shared/loginAccount';
 import { calibrateCharsPerSec } from './shared/subtitles';
 import { t } from './utils/i18n';
 import {
@@ -108,9 +111,14 @@ export default function App() {
   >('checking');
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState<'google' | 'password' | null>(null);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
+  const isCompact = useMediaQuery(COMPACT_QUERY);
+  const handleTabChange = (tab: StudioTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0 });
+  };
   const [role, setRole] = useState<ClientRole | null>(null);
   const [legalStatus, setLegalStatus] = useState<LegalStatusPayload | null>(null);
   const [openLegalDoc, setOpenLegalDoc] = useState<'terms' | 'privacy' | null>(null);
@@ -341,7 +349,7 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
-    setIsSigningIn(true);
+    setIsSigningIn('google');
     try {
       await signInWithGoogle();
     } catch (err) {
@@ -354,7 +362,24 @@ export default function App() {
         );
       }
     } finally {
-      setIsSigningIn(false);
+      setIsSigningIn(null);
+    }
+  };
+
+  const handlePasswordSignIn = async (rawUsername: string, password: string) => {
+    setAuthError(null);
+    const username = normalizeUsername(rawUsername);
+    if (!username) {
+      setAuthError(t(prefs.locale, 'authErrWrongPassword'));
+      return;
+    }
+    setIsSigningIn('password');
+    try {
+      await signInWithUsername(username, password);
+    } catch (err) {
+      setAuthError(t(prefs.locale, signInErrorKey((err as { code?: string }).code)));
+    } finally {
+      setIsSigningIn(null);
     }
   };
 
@@ -362,6 +387,10 @@ export default function App() {
     setAuthError(null);
     setSettingsOpen(false);
     setLegalStatus(null);
+    // The player remounts at the next sign-in; an old signal would replay the last recording by itself
+    setIsPlaying(false);
+    setAutoPlaySignal(0);
+    setActiveTab('studio');
     await signOutUser();
     setAuthStatus('unauthenticated');
   };
@@ -883,6 +912,7 @@ export default function App() {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
     }
+    setIsPlaying(false); // never play a voice sample over the finished recording
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     previewAudioRef.current = audio;
@@ -969,6 +999,62 @@ export default function App() {
     { id: 'analog', label: t(prefs.locale, 'themeAnalog'), icon: Radio },
   ];
 
+  const displayControls = (
+    <div className="flex flex-wrap items-center gap-2">
+      {/* 3-Theme Segmented Switcher */}
+      <div
+        role="group"
+        aria-label="Visual theme"
+        className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5"
+      >
+        {themeOptions.map((opt) => {
+          const Icon = opt.icon;
+          const active = prefs.theme === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setTheme(opt.id)}
+              aria-pressed={active}
+              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Bilingual TH / EN Switcher */}
+      <div
+        role="group"
+        aria-label="Interface language"
+        className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5"
+      >
+        <Globe className="mx-1.5 h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+        {(['th', 'en'] as const).map((loc) => (
+          <button
+            key={loc}
+            type="button"
+            onClick={() => setLocale(loc)}
+            aria-pressed={prefs.locale === loc}
+            className={`rounded px-2 py-1 text-xs font-semibold uppercase transition-colors ${
+              prefs.locale === loc
+                ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {loc}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   if (authStatus !== 'authorized') {
     return (
       <>
@@ -979,6 +1065,7 @@ export default function App() {
           authError={authError}
           isSigningIn={isSigningIn}
           onSignIn={handleGoogleSignIn}
+          onPasswordSignIn={(username, password) => void handlePasswordSignIn(username, password)}
           onSignOut={handleSignOut}
           onSetLocale={setLocale}
           onOpenLegal={setOpenLegalDoc}
@@ -999,7 +1086,7 @@ export default function App() {
       <>
         <LegalAcceptanceModal
           legalStatus={legalStatus}
-          userEmail={authUser?.email}
+          userEmail={accountDisplayName(authUser?.email)}
           onAccepted={(updated) => setLegalStatus(updated)}
           onOpenDoc={setOpenLegalDoc}
           onSignOut={handleSignOut}
@@ -1016,26 +1103,27 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] pb-24">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] pb-[var(--dock-h)] lg:pb-24">
       <TopBar
         locale={prefs.locale}
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
+        displayControls={displayControls}
         historyCount={history.length}
         customVoiceCount={customVoices.length}
         botHistoryCount={botHistoryData?.records.length ?? 0}
         hasLatestAudio={history.length > 0 || activeTrack !== null}
         onDownloadLatest={handleDownloadLatest}
-        userEmail={authUser?.email}
+        userEmail={accountDisplayName(authUser?.email)}
         onSignOut={handleSignOut}
         onOpenSettings={() => setSettingsOpen(true)}
         role={role}
         creditBalance={credits && !credits.free ? credits.balance : null}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 pt-5 sm:px-6">
+      <main className="mx-auto max-w-[1440px] px-3 pt-3 sm:px-6 lg:pt-5">
         {/* Workspace Utility Strip: All 3 Themes + Bilingual TH/EN Switcher */}
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
+        <div className="mb-5 hidden flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4 lg:flex">
           <div className="flex flex-wrap items-center gap-x-2 text-xs text-[var(--text-muted)]">
             <span className="font-medium text-[var(--text-secondary)]">
               {activeTab === 'studio'
@@ -1059,59 +1147,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* 3-Theme Segmented Switcher */}
-            <div
-              role="group"
-              aria-label="Visual theme"
-              className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5"
-            >
-              {themeOptions.map((opt) => {
-                const Icon = opt.icon;
-                const active = prefs.theme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setTheme(opt.id)}
-                    aria-pressed={active}
-                    className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Bilingual TH / EN Switcher */}
-            <div
-              role="group"
-              aria-label="Interface language"
-              className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5"
-            >
-              <Globe className="mx-1.5 h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-              {(['th', 'en'] as const).map((loc) => (
-                <button
-                  key={loc}
-                  type="button"
-                  onClick={() => setLocale(loc)}
-                  aria-pressed={prefs.locale === loc}
-                  className={`rounded px-2 py-1 text-xs font-semibold uppercase transition-colors ${
-                    prefs.locale === loc
-                      ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {loc}
-                </button>
-              ))}
-            </div>
-          </div>
+          {displayControls}
         </div>
 
         {previewError && (
@@ -1248,7 +1284,7 @@ export default function App() {
 
         {activeTab === 'credits' && <CreditsView credits={credits} onReload={reloadCredits} />}
 
-        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} />}
+        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} canManageLogins={!isLoginEmail(authUser?.email)} />}
 
         {activeTab === 'bot' && (
           <BotHistoryView
@@ -1271,7 +1307,7 @@ export default function App() {
         )}
 
         {/* App Footer: Terms, Privacy & Settings */}
-        <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5 pb-4 text-xs text-[var(--text-muted)]">
+        <footer className={`mt-10 ${isCompact && activeTab === 'studio' ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-5 pb-4 text-xs text-[var(--text-muted)]`}>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <button
               type="button"
@@ -1303,7 +1339,7 @@ export default function App() {
 
       {settingsOpen && (
         <SettingsModal
-          userEmail={authUser?.email}
+          userEmail={accountDisplayName(authUser?.email)}
           role={role}
           creditBalance={credits && !credits.free ? credits.balance : null}
           legalStatus={legalStatus}
@@ -1327,6 +1363,10 @@ export default function App() {
         autoPlaySignal={autoPlaySignal}
         isPlayingExternal={isPlaying}
         onPlayingChange={setIsPlaying}
+        compact={isCompact}
+        inStudio={activeTab === 'studio'}
+        historyCount={history.length}
+        onOpenHistory={() => handleTabChange('history')}
       />
 
       <OfflineIndicator locale={prefs.locale} />

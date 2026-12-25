@@ -5,6 +5,7 @@
 
 | วันที่ | รายการ | สถานะ | รายละเอียด |
 |---|---|---|---|
+| 2026-12-25 | **เข้าสู่ระบบด้วยชื่อผู้ใช้+รหัสผ่าน และหน้ามือถือแบบ 3 ส่วน** — เจ้าของสร้างบัญชีให้คนอื่นที่ แอดมิน → บัญชีเข้าใช้; มือถือเหลือ เลือกเสียง / ใส่ข้อความ / ฟังเสียง ในจอเดียว; แก้เสียงที่สร้างเสร็จไม่เล่นเอง | open | [2026-12-25-password-login-simple-mobile.md](docs/changelog/2026-12-25-password-login-simple-mobile.md) |
 | 2026-12-20 | **แก้ฟังตัวอย่างเสียงจากคลัง 2,000+ เสียงไม่ได้** — `/api/voices/preview` ตอบ 400 `Unknown voice.` กับเสียงคลังทุกเสียง; ตอนนี้ตรวจ id กับรายการเสียงของ Google (แคช 6 ชม.) แล้วสังเคราะห์/แคชพรีวิวตามปกติ ไม่แตะระบบโคลนเสียง; เพิ่มปุ่มคัดลอก ID ให้ทุกเสียง | merged (PR #29) | [2026-12-20-preview-extended-catalog-voices.md](docs/changelog/2026-12-20-preview-extended-catalog-voices.md) |
 | 2026-12-16 | **บอกเหตุผลเมื่อ Google ไม่รับคำบรรยายเสียง** — "Voice prompt was blocked by safety policies" → `VOICE_PROMPT_BLOCKED` พร้อมข้อความไทยแนะนำวิธีเขียนคำบรรยายใหม่ | open | [2026-12-16-design-blocked-message.md](docs/changelog/2026-12-16-design-blocked-message.md) |
 | 2026-12-16 | **บอกเหตุผลชัดเมื่อ Google ไม่ผ่านเสียงยืนยันตอนโคลน** — แมป "Consent flow failed" / "Voice mismatch" / เสียงสังเคราะห์ เป็น code เฉพาะพร้อมข้อความไทยว่าต้องอัดใหม่อย่างไร, log `details` ของ Gemini, เพิ่มคำแนะนำใต้ประโยคยืนยัน และคำอ่านภาษาไทยของประโยคยืนยันภาษาอังกฤษ | open | [2026-12-16-clone-consent-errors.md](docs/changelog/2026-12-16-clone-consent-errors.md) |

@@ -82,6 +82,8 @@ gh run view <RUN_ID> --log-failed
 |---|---|---|
 | popup ปิดเอง / "unauthorized domain" ใน console | โดเมนไม่อยู่ใน Firebase Authorized domains | Firebase → Authentication → Settings → Authorized domains → เพิ่มโดเมน (ไม่ใส่พอร์ต) |
 | ล็อกอินได้แต่ขึ้น "ไม่มีสิทธิ์" (403) | อีเมลไม่อยู่ใน `OWNER_EMAILS`/`ALLOWED_EMAILS`, หรือค่าว่าง | แก้ `.env` / secret `owner-emails` แล้ว restart / redeploy |
+| ชื่อผู้ใช้/รหัสผ่านขึ้น "ยังไม่ได้เปิดใช้" | provider Email/Password ใน Firebase ปิดอยู่ | Firebase → Authentication → Sign-in method → เปิด Email/Password |
+| ลืมรหัส / รหัสผ่านหลุด | — | เจ้าของล็อกอินด้วย Google → แอดมิน → บัญชีเข้าใช้ → เปลี่ยนรหัส (ตัดเซสชันเดิม) หรือลบบัญชี |
 | ล็อกอินได้แต่ข้อมูลไม่ขึ้น | `firestore.rules` ยังฝังอีเมลเดิม | ดู backlog BL-011 |
 
 ## 7. ประวัติ bot หาย / ไม่บันทึก
