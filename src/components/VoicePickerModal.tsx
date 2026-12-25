@@ -362,7 +362,7 @@ export function VoicePickerModal({
                       disabled={isPreviewing}
                       aria-label={`Preview ${voice.name}`}
                       title={t(locale, 'previewVoiceBtn')}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--accent)] transition-colors hover:border-[var(--accent)] disabled:opacity-50"
+                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--accent)] sm:h-8 sm:w-8 transition-colors hover:border-[var(--accent)] disabled:opacity-50"
                     >
                       {isPreviewing ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -396,7 +396,7 @@ export function VoicePickerModal({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <div className="flex items-center gap-1.5 text-[11px] whitespace-nowrap text-[var(--text-muted)]">
                           <span>
                             {isCustom
                               ? t(locale, 'myVoicesBadge')
@@ -422,8 +422,9 @@ export function VoicePickerModal({
                               </span>
                             </>
                           )}
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-num max-w-[140px] truncate" title={voice.voiceRef}>
+                          {/* Voice IDs are for API/MCP use: on phones they live in the Voice Lab only */}
+                          <span aria-hidden="true" className="hidden sm:inline">·</span>
+                          <span className="font-mono-num hidden max-w-[140px] truncate sm:inline" title={voice.voiceRef}>
                             {voice.voiceRef}
                           </span>
                         </div>
@@ -443,7 +444,7 @@ export function VoicePickerModal({
                       onClick={() => handleCopyId(voice.voiceRef)}
                       aria-label={`${t(locale, 'copyId')} ${voice.name}`}
                       title={`${t(locale, 'copyId')}: ${voice.voiceRef}`}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                      className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:inline-flex"
                     >
                       {copiedId === voice.voiceRef ? (
                         <Check className="h-3.5 w-3.5 text-[var(--status-success)]" aria-hidden="true" />
@@ -459,7 +460,7 @@ export function VoicePickerModal({
                       aria-pressed={isFav}
                       aria-label={`${isFav ? t(locale, 'favoriteRemove') : t(locale, 'favoriteAdd')} ${voice.name}`}
                       title={isFav ? t(locale, 'favoriteRemove') : t(locale, 'favoriteAdd')}
-                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                      className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border transition-colors sm:h-8 sm:w-8 ${
                         isFav
                           ? 'border-[var(--status-danger)]/50 bg-[var(--bg-surface-alt)] text-[var(--status-danger)]'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] text-[var(--text-muted)] hover:border-[var(--status-danger)]/50 hover:text-[var(--status-danger)]'

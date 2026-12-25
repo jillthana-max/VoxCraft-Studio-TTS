@@ -10,6 +10,7 @@ import {
   formatDuration,
 } from '../utils/audioClient';
 import { t } from '../utils/i18n';
+import { StepTitle } from './StepTitle';
 
 interface StudioPlayerBarProps {
   locale: AppLocale;
@@ -17,6 +18,11 @@ interface StudioPlayerBarProps {
   autoPlaySignal: number;
   isPlayingExternal: boolean;
   onPlayingChange: (playing: boolean) => void;
+  /** Phone layout: step 3 of the studio. */
+  compact: boolean;
+  inStudio: boolean;
+  historyCount: number;
+  onOpenHistory: () => void;
 }
 
 const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5];
@@ -27,6 +33,10 @@ export function StudioPlayerBar({
   autoPlaySignal,
   isPlayingExternal,
   onPlayingChange,
+  compact,
+  inStudio,
+  historyCount,
+  onOpenHistory,
 }: StudioPlayerBarProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -86,10 +96,14 @@ export function StudioPlayerBar({
     el.playbackRate = PLAYBACK_RATES[rateIndex];
     el.play()
       .then(() => onPlayingChange(true))
-      .catch(() => onPlayingChange(false));
+      .catch((err: unknown) => {
+        // AbortError = the previous track was replaced by this one; the new play() reports its own result
+        if ((err as { name?: string }).name !== 'AbortError') onPlayingChange(false);
+      });
   }, [autoPlaySignal, objectUrl]);
 
-  // Sync external pause/play toggle
+  // Sync external pause/play toggle. Not on objectUrl: a new track arrives while isPlayingExternal is
+  // still false, and reacting to that would pause the autoplay started just above.
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !objectUrl) return;
@@ -98,7 +112,7 @@ export function StudioPlayerBar({
     } else if (!isPlayingExternal && !el.paused) {
       el.pause();
     }
-  }, [isPlayingExternal, objectUrl]);
+  }, [isPlayingExternal]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -136,10 +150,90 @@ export function StudioPlayerBar({
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
+  const downloadMp3 = async () => {
+    if (!track) return;
+    setIsEncodingMp3(true);
+    try {
+      await downloadRecordMp3(track);
+    } finally {
+      setIsEncodingMp3(false);
+    }
+  };
+
+  const compactDock = (
+    <div className="mx-auto flex h-[calc(var(--dock-h)-1px)] max-w-2xl flex-col justify-center gap-1 px-4">
+      {inStudio && (
+        <div className="flex h-6 items-center justify-between gap-3">
+          <StepTitle step={3} label={t(locale, 'stepListen')} />
+          {historyCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="-my-2.5 inline-flex h-11 items-center text-xs font-semibold text-[var(--accent)]"
+            >
+              {t(locale, 'allRecordings')} ({historyCount})
+            </button>
+          )}
+        </div>
+      )}
+
+      {track ? (
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={t(locale, isPlayingExternal ? 'pauseAudio' : 'playAudio')}
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)]"
+          >
+            {isPlayingExternal ? (
+              <Pause className="h-6 w-6" aria-hidden="true" />
+            ) : (
+              <Play className="h-6 w-6 translate-x-0.5" aria-hidden="true" />
+            )}
+          </button>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-[var(--text-primary)]">{track.title}</p>
+            <input
+              type="range"
+              min={0}
+              max={1000}
+              value={Math.round(progress * 1000)}
+              onChange={(e) => handleSeek(Number(e.target.value) / 1000)}
+              aria-label={t(locale, 'seekAudio')}
+              aria-valuetext={`${formatDuration(currentTime)} / ${formatDuration(duration)}`}
+              className="studio-range block h-6 w-full"
+            />
+            <p className="font-mono-num text-xs leading-none text-[var(--text-secondary)]">
+              {formatDuration(currentTime)} / {formatDuration(duration)}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isEncodingMp3 || (!track.audioBlob && !track.audioUrl)}
+            onClick={() => void downloadMp3()}
+            aria-label={t(locale, 'downloadMp3')}
+            className="inline-flex h-12 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[10px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
+          >
+            {isEncodingMp3 ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-4 w-4" aria-hidden="true" />
+            )}
+            MP3
+          </button>
+        </div>
+      ) : (
+        <p className="flex h-14 items-center text-sm text-[var(--text-secondary)]">{t(locale, 'listenEmpty')}</p>
+      )}
+    </div>
+  );
+
   return (
     <div
       data-testid="studio-player-bar"
-      className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+      className={`fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] ${
+        compact && !track && !inStudio ? 'hidden' : ''
+      }`}
     >
       <audio
         ref={audioRef}
@@ -153,6 +247,7 @@ export function StudioPlayerBar({
         onEnded={() => onPlayingChange(false)}
       />
 
+      {compact ? compactDock : (
       <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-4 px-4 sm:px-6">
         {/* Play/Pause Button */}
         <button
@@ -263,15 +358,7 @@ export function StudioPlayerBar({
           <button
             type="button"
             disabled={!track || isEncodingMp3 || (!track.audioBlob && !track.audioUrl)}
-            onClick={async () => {
-              if (!track) return;
-              setIsEncodingMp3(true);
-              try {
-                await downloadRecordMp3(track);
-              } finally {
-                setIsEncodingMp3(false);
-              }
-            }}
+            onClick={() => void downloadMp3()}
             aria-label={t(locale, 'downloadMp3')}
             className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
           >
@@ -317,6 +404,7 @@ export function StudioPlayerBar({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 }

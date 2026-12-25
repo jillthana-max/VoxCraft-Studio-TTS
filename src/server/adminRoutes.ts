@@ -4,7 +4,7 @@
  */
 import express from 'express';
 import { KeyInputError, type ApiKeyStore } from './apiKeyStore.ts';
-import { isLoginEmail } from '../shared/loginAccount.ts';
+import { isLoginEmail, loginEmailForUsername, normalizeUsername } from '../shared/loginAccount.ts';
 import type { StudioRole } from './authGuard.ts';
 import { ConfigValidationError, type ConfigStore } from './configStore.ts';
 import { CreditInputError, InsufficientCreditsError, type CreditStore, type DayStats } from './creditStore.ts';
@@ -132,7 +132,10 @@ export function createAdminRouter(deps: AdminDeps) {
 
   // ---- users and credits
   router.get('/users', route(async (req, res) => {
-    const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    const query = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    // The owner may type a username (password accounts) instead of an email
+    const username = normalizeUsername(query);
+    const email = username ? loginEmailForUsername(username) : query;
     if (!email || email.length > 254) {
       res.status(400).json({ code: 'BAD_INPUT', error: 'email is required.' });
       return;

@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
+  ClipboardPaste,
   ChevronRight,
-  ChevronUp,
   Coins,
   FileText,
   Heart,
@@ -53,6 +52,9 @@ import { quoteSpeak, type PricingTable } from '../shared/pricing';
 import { billableTextChars, formatPauseTag } from '../shared/pauseTags';
 import { estimateSpeechSec } from '../shared/subtitles';
 import { t } from '../utils/i18n';
+import { COMPACT_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { BottomSheet } from './BottomSheet';
+import { StepTitle } from './StepTitle';
 import { VoicePickerModal } from './VoicePickerModal';
 
 export interface StudioState {
@@ -150,7 +152,9 @@ export function StudioView({
 
   // Pop-up Voice Picker & Collapsible Settings Panel state
   const [voicePickerTarget, setVoicePickerTarget] = useState<'A' | 'B' | null>(null);
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const isCompact = useMediaQuery(COMPACT_QUERY);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const closeOptions = useCallback(() => setOptionsOpen(false), []);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
 
   // Generation & Auto-Director state
@@ -963,47 +967,59 @@ export function StudioView({
     </button>
   );
 
+  const naturalizeButton = (
+    <button
+      type="button"
+      id="btn-naturalize"
+      onClick={() => void handleNaturalize().then(closeOptions)}
+      disabled={isNaturalizing}
+      title={t(locale, 'naturalizeHint')}
+      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-50 whitespace-nowrap"
+    >
+      {isNaturalizing ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      ) : (
+        <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+      )}
+      <span>{isNaturalizing ? t(locale, 'naturalizeRunning') : t(locale, 'naturalizeBtn')}</span>
+    </button>
+  );
+
+  const ultraHumanToggle = (
+    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-medium text-[var(--text-primary)]" title={t(locale, 'ultraHumanDesc')}>
+      <input
+        type="checkbox"
+        checked={state.ultraHuman}
+        onChange={(e) => onChangeState((prev) => ({ ...prev, ultraHuman: e.target.checked }))}
+        className="h-3.5 w-3.5 accent-[var(--accent)]"
+      />
+      <span>{t(locale, 'ultraHumanTitle')}</span>
+    </label>
+  );
+
+  const micMeter = (
+    isRecordingMic && (
+      <div className="flex w-24 items-center gap-1.5">
+        <span className="font-mono-num text-[11px] font-semibold text-[var(--status-danger)]">REC</span>
+        <div className="h-1.5 flex-1 overflow-hidden rounded bg-[var(--bg-surface-alt)]">
+          <div
+            className="h-full bg-[var(--accent)] transition-all duration-75"
+            style={{ width: `${Math.max(6, micLevel)}%` }}
+          />
+        </div>
+      </div>
+    )
+  );
+
   const scriptToolsRow = (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          id="btn-naturalize"
-          onClick={handleNaturalize}
-          disabled={isNaturalizing}
-          title={t(locale, 'naturalizeHint')}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] disabled:opacity-50 whitespace-nowrap"
-        >
-          {isNaturalizing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          <span>{isNaturalizing ? t(locale, 'naturalizeRunning') : t(locale, 'naturalizeBtn')}</span>
-        </button>
+        {naturalizeButton}
 
-        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-medium text-[var(--text-primary)]" title={t(locale, 'ultraHumanDesc')}>
-          <input
-            type="checkbox"
-            checked={state.ultraHuman}
-            onChange={(e) => onChangeState((prev) => ({ ...prev, ultraHuman: e.target.checked }))}
-            className="h-3.5 w-3.5 accent-[var(--accent)]"
-          />
-          <span>{t(locale, 'ultraHumanTitle')}</span>
-        </label>
+        {ultraHumanToggle}
 
         <div className="ml-auto flex items-center gap-2">
-          {isRecordingMic && (
-            <div className="flex w-24 items-center gap-1.5">
-              <span className="font-mono-num text-[11px] font-semibold text-[var(--status-danger)]">REC</span>
-              <div className="h-1.5 flex-1 overflow-hidden rounded bg-[var(--bg-surface-alt)]">
-                <div
-                  className="h-full bg-[var(--accent)] transition-all duration-75"
-                  style={{ width: `${Math.max(6, micLevel)}%` }}
-                />
-              </div>
-            </div>
-          )}
+          {micMeter}
           {micButton}
         </div>
       </div>
@@ -1012,6 +1028,838 @@ export function StudioView({
       )}
     </div>
   );
+
+  const modeTabs = (
+    <div
+      role="tablist"
+      aria-label="Script mode"
+      className="grid w-full grid-cols-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-0.5 sm:inline-flex sm:w-auto"
+    >
+      {(
+        [
+          ['single', t(locale, 'modeSingle')],
+          ['segments', t(locale, 'modeSegments')],
+          ['dual', t(locale, 'modeDual')],
+        ] as const
+      ).map(([m, label]) => (
+        <button
+          key={m}
+          type="button"
+          role="tab"
+          aria-selected={state.mode === m}
+          onClick={() => handleModeSwitch(m)}
+          className={`truncate rounded px-2 py-1.5 text-center text-xs font-medium transition-colors whitespace-nowrap sm:px-3 ${
+            state.mode === m
+              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const starterButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={handleLoadStarter}
+        className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+      >
+        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{t(locale, 'loadStarter')}</span>
+      </button>
+
+      {state.mode === 'single' && (
+        <button
+          type="button"
+          onClick={handleAutoSplit}
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
+        >
+          <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t(locale, 'autoSplit')}</span>
+        </button>
+      )}
+    </div>
+  );
+
+  const effectsStrip = (
+    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)] pt-3">
+      <span className="mr-1 text-xs font-medium text-[var(--text-muted)]">
+        {t(locale, 'insertEffect')}
+      </span>
+      {VOCAL_EFFECT_TAGS.filter((item) => !item.dualOnly || state.mode === 'dual').map(
+        (item) => (
+          <button
+            key={item.tag}
+            type="button"
+            onClick={() => { insertTagAtCursor(item.tag); closeOptions(); }}
+            className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <span className="font-mono-num text-[11px] text-[var(--accent)]">{item.tag}</span>
+            <span>{locale === 'th' ? item.labelTh : item.labelEn}</span>
+          </button>
+        ),
+      )}
+      {[0.5, 1].map((sec) => (
+        <button
+          key={sec}
+          type="button"
+          onClick={() => { insertTagAtCursor(formatPauseTag(sec)); closeOptions(); }}
+          className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap"
+        >
+          <span className="font-mono-num text-[11px] text-[var(--accent)]">{formatPauseTag(sec)}</span>
+        </button>
+      ))}
+    </div>
+  );
+
+  const emotionFields = (
+    <div
+      id="studio-emotion-strip"
+      className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4"
+    >
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+        <div className="space-y-1 sm:col-span-5">
+          <label
+            htmlFor="tts-emotion-select"
+            className="block text-xs font-semibold text-[var(--text-secondary)]"
+          >
+            {t(locale, 'emotionLabel')}
+          </label>
+          <select
+            id="tts-emotion-select"
+            value={state.globalEmotion}
+            onChange={(e) =>
+              onChangeState((prev) => ({ ...prev, globalEmotion: e.target.value }))
+            }
+            className="h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-sm text-[var(--text-primary)]"
+          >
+            {EMOTION_PRESETS.map((em) => (
+              <option key={em.id} value={em.id}>
+                {locale === 'th' ? em.labelTh : em.labelEn}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1 sm:col-span-7">
+          <div className="flex items-center justify-between text-xs">
+            <label
+              htmlFor="tts-global-speed"
+              className="font-semibold text-[var(--text-secondary)]"
+            >
+              {t(locale, 'speedLabel')}
+            </label>
+            <span className="font-mono-num text-[var(--text-primary)]">
+              {state.globalSpeed.toFixed(2)}x
+            </span>
+          </div>
+          <div className="flex h-9 items-center">
+            <input
+              id="tts-global-speed"
+              type="range"
+              min={0.7}
+              max={1.4}
+              step={0.05}
+              value={state.globalSpeed}
+              onChange={(e) =>
+                onChangeState((prev) => ({ ...prev, globalSpeed: Number(e.target.value) }))
+              }
+              className="studio-range w-full"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <label
+          htmlFor="tts-custom-style"
+          className="block text-xs font-semibold text-[var(--text-secondary)]"
+        >
+          {t(locale, 'customStyleLabel')}
+        </label>
+        <input
+          id="tts-custom-style"
+          type="text"
+          value={state.globalStyle}
+          onChange={(e) =>
+            onChangeState((prev) => ({ ...prev, globalStyle: e.target.value }))
+          }
+          placeholder={t(locale, 'customStylePlaceholder')}
+          className="h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+        />
+      </div>
+    </div>
+  );
+
+  const scriptTextarea = (className: string) => (
+    <textarea
+      id="single-script-textarea"
+      ref={(el) => {
+        if (state.segments[0]) textareaRefs.current[state.segments[0].id] = el;
+      }}
+      rows={5}
+      value={state.segments[0]?.text ?? ''}
+      onFocus={() => state.segments[0] && setFocusedSegmentId(state.segments[0].id)}
+      onChange={(e) => {
+        const val = e.target.value;
+        onChangeState((prev) => ({
+          ...prev,
+          segments: prev.segments.map((s, idx) => (idx === 0 ? { ...s, text: val } : s)),
+        }));
+      }}
+      placeholder={t(locale, 'scriptPlaceholder')}
+      className={className}
+    />
+  );
+
+  const segmentsEditor = (
+    <div className="space-y-3">
+      {/* Dual-Speaker Speaker Name Bar */}
+      {state.mode === 'dual' && (
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="speaker-a-name"
+              className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              <Users className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t(locale, 'speakerAName')}</span>
+            </label>
+            <input
+              id="speaker-a-name"
+              type="text"
+              value={state.speakerAName}
+              onChange={(e) =>
+                onChangeState((prev) => ({ ...prev, speakerAName: e.target.value }))
+              }
+              className="mt-1 h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="speaker-b-name"
+              className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              <Users className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+              <span>{t(locale, 'speakerBName')}</span>
+            </label>
+            <input
+              id="speaker-b-name"
+              type="text"
+              value={state.speakerBName}
+              onChange={(e) =>
+                onChangeState((prev) => ({ ...prev, speakerBName: e.target.value }))
+              }
+              className="mt-1 h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Segment / Dialogue Rows */}
+      <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        {state.segments.map((seg, index) => (
+          <div
+            key={seg.id}
+            className={`space-y-3 p-4 transition-colors ${
+              focusedSegmentId === seg.id ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-surface)]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono-num text-xs font-semibold text-[var(--text-muted)]">
+                  {t(locale, 'segmentLabel')} {index + 1}
+                </span>
+
+                {state.mode === 'dual' && (
+                  <div
+                    role="group"
+                    aria-label={`Speaker for segment ${index + 1}`}
+                    className="inline-flex rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => updateSegment(seg.id, { speaker: 'A' })}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        seg.speaker === 'A'
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {state.speakerAName || 'A'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSegment(seg.id, { speaker: 'B' })}
+                      className={`rounded px-2 py-0.5 text-xs font-medium ${
+                        seg.speaker === 'B'
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {state.speakerBName || 'B'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => moveSegment(index, -1)}
+                  disabled={index === 0}
+                  aria-label={`${t(locale, 'moveUp')} ${index + 1}`}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveSegment(index, 1)}
+                  disabled={index === state.segments.length - 1}
+                  aria-label={`${t(locale, 'moveDown')} ${index + 1}`}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeSegment(seg.id)}
+                  disabled={state.segments.length <= 1}
+                  aria-label={`${t(locale, 'removeSegment')} ${index + 1}`}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:opacity-30"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              ref={(el) => {
+                textareaRefs.current[seg.id] = el;
+              }}
+              rows={2}
+              value={seg.text}
+              onFocus={() => setFocusedSegmentId(seg.id)}
+              onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
+              placeholder={t(locale, 'scriptPlaceholder')}
+              aria-label={`${t(locale, 'segmentLabel')} ${index + 1} text`}
+              className="w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 py-2 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            />
+
+            {/* Per-Segment Emotion, Style Cue, Speed & Pause */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+              <div className="sm:col-span-3">
+                <select
+                  value={seg.emotion}
+                  aria-label={`${t(locale, 'emotionLabel')} ${index + 1}`}
+                  onChange={(e) => updateSegment(seg.id, { emotion: e.target.value })}
+                  className="h-8 w-full rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-primary)]"
+                >
+                  {EMOTION_PRESETS.map((em) => (
+                    <option key={em.id} value={em.id}>
+                      {locale === 'th' ? em.labelTh : em.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-4">
+                <input
+                  type="text"
+                  value={seg.customStyle}
+                  onChange={(e) => updateSegment(seg.id, { customStyle: e.target.value })}
+                  placeholder={
+                    locale === 'th' ? 'คำสั่งน้ำเสียงเฉพาะท่อน...' : 'Segment style cue...'
+                  }
+                  aria-label={`Style cue segment ${index + 1}`}
+                  className="h-8 w-full rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 sm:col-span-2">
+                <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                  {seg.speed.toFixed(1)}x
+                </span>
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.4}
+                  step={0.1}
+                  value={seg.speed}
+                  aria-label={`Speed segment ${index + 1}`}
+                  onChange={(e) => updateSegment(seg.id, { speed: Number(e.target.value) })}
+                  className="studio-range w-full"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 sm:col-span-3">
+                <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-muted)]">
+                  {locale === 'th' ? 'พัก' : 'Pause'} {(seg.pauseAfterMs / 1000).toFixed(1)}s
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2500}
+                  step={100}
+                  value={seg.pauseAfterMs}
+                  aria-label={`Pause after segment ${index + 1}`}
+                  onChange={(e) =>
+                    updateSegment(seg.id, { pauseAfterMs: Number(e.target.value) })
+                  }
+                  className="studio-range w-full"
+                />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={addSegment}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t(locale, 'addSegmentBtn')}</span>
+          </button>
+
+        </div>
+
+        <span className="font-mono-num text-xs text-[var(--text-muted)]">
+          {state.segments.length} {t(locale, 'segmentsCount')} · {totalChars}{' '}
+          {t(locale, 'characters')}
+        </span>
+      </div>
+
+      {!isCompact && (
+        <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          {scriptToolsRow}
+        </div>
+      )}
+    </div>
+  );
+
+  const previewProgressBar = (
+    previewProgress && previewProgress.total > 0 && (
+      <div id="quick-preview-player" className="mt-2 flex items-center gap-2">
+        <div
+          className="h-1.5 w-40 overflow-hidden rounded bg-[var(--bg-surface-alt)]"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(previewProgress.total)}
+          aria-valuenow={Math.round(previewProgress.current)}
+        >
+          <div
+            className="h-full bg-[var(--accent)]"
+            style={{ width: `${Math.min(100, (previewProgress.current / previewProgress.total) * 100)}%` }}
+          />
+        </div>
+        <span className="font-mono-num text-[11px]">
+          {formatClock(previewProgress.current)} / {formatClock(previewProgress.total)}
+        </span>
+      </div>
+    )
+  );
+
+  const quickPreviewButton = (
+    <button
+      type="button"
+      id="btn-quick-preview-script"
+      onClick={handleQuickPreviewScript}
+      disabled={isQuickPreviewing || isGenerating}
+      className={`inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md border px-4 text-xs font-semibold transition-colors whitespace-nowrap sm:flex-initial disabled:opacity-50 ${
+        isPlayingQuickPreview
+          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+          : 'border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+      }`}
+    >
+      {isQuickPreviewing ? (
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+      ) : isPlayingQuickPreview ? (
+        <Square className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+      ) : (
+        <Volume2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+      )}
+      <span>
+        {isQuickPreviewing
+          ? t(locale, 'quickPreviewLoading')
+          : isPlayingQuickPreview
+            ? t(locale, 'quickPreviewStop')
+            : t(locale, 'quickPreviewBtn')}
+        {!isQuickPreviewing && !isPlayingQuickPreview && quickPreviewPrice && (
+          <span className="font-mono-num opacity-75"> · {quickPreviewPrice}</span>
+        )}
+      </span>
+    </button>
+  );
+
+  const errorBox = (
+    errorMsg && (
+      <div
+        role="alert"
+        className="rounded-md border border-[var(--status-danger)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs leading-relaxed text-[var(--status-danger)]"
+      >
+        {errorMsg}
+      </div>
+    )
+  );
+
+  const modelField = (
+    <div className="space-y-1.5">
+      <label
+        htmlFor="tts-model-select"
+        className="block text-xs font-semibold text-[var(--text-secondary)]"
+      >
+        {t(locale, 'modelLabel')}
+      </label>
+      <select
+        id="tts-model-select"
+        value={state.model}
+        onChange={(e) =>
+          onChangeState((prev) => ({
+            ...prev,
+            model: e.target.value as GeminiTtsModelId,
+          }))
+        }
+        className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
+      >
+        {GEMINI_TTS_MODELS.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label} — {locale === 'th' ? m.tierTh : m.tierEn}
+          </option>
+        ))}
+      </select>
+      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+        {locale === 'th' ? selectedModelInfo.summaryTh : selectedModelInfo.summaryEn}
+      </p>
+    </div>
+  );
+
+  const languageField = (
+    <div className="space-y-1.5">
+      <label
+        htmlFor="tts-language-select"
+        className="block text-xs font-semibold text-[var(--text-secondary)]"
+      >
+        {t(locale, 'languageLabel')}
+      </label>
+      <select
+        id="tts-language-select"
+        value={state.language}
+        onChange={(e) =>
+          onChangeState((prev) => ({ ...prev, language: e.target.value }))
+        }
+        className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
+      >
+        {SUPPORTED_LANGUAGES.map((lang) => (
+          <option key={lang.code} value={lang.code}>
+            {locale === 'th' ? lang.labelTh : lang.labelEn}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  const costCard = (
+    showCostEstimate && (
+    <div
+      id="cost-estimator-card"
+      className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+          <Coins className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+          <span>{t(locale, 'costHeading')}</span>
+        </div>
+        {costLedger.totalCalls > 0 && (
+          <button
+            type="button"
+            id="btn-reset-cost-ledger"
+            onClick={onResetCostLedger}
+            className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>{t(locale, 'costReset')}</span>
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 py-2.5 text-xs">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="truncate text-[var(--text-muted)]">
+            {t(locale, 'costLastCall')}
+            {costLedger.lastCall ? ` · ${formatCostAction(costLedger.lastCall.action)}` : ''}
+          </span>
+          <span className="font-mono-num shrink-0 font-semibold text-[var(--text-primary)]">
+            {costLedger.lastCall
+              ? costLedger.lastCall.cached
+                ? t(locale, 'costCachedFree')
+                : `${formatUsd(costLedger.lastCall.estimatedCostUsd)} (${formatThb(costLedger.lastCall.estimatedCostThb)})`
+              : `${formatUsd(0)} (${formatThb(0)})`}
+          </span>
+        </div>
+
+        <div className="flex items-baseline justify-between gap-2 border-t border-[var(--border-hairline)] pt-1.5">
+          <span className="truncate text-[var(--text-muted)]">
+            {t(locale, 'costThisMonth')} ({costLedger.monthKey} · {costLedger.monthCalls}{' '}
+            {t(locale, 'costCallsUnit')})
+          </span>
+          <span className="font-mono-num shrink-0 font-semibold text-[var(--text-primary)]">
+            {formatUsd(costLedger.monthCostUsd)} ({formatThb(costLedger.monthCostThb)})
+          </span>
+        </div>
+
+        <div className="flex items-baseline justify-between gap-2 border-t border-[var(--border-hairline)] pt-1.5">
+          <span className="text-[var(--text-muted)]">
+            {t(locale, 'costTotal')} ({costLedger.totalCalls} {t(locale, 'costCallsUnit')})
+          </span>
+          <span className="font-mono-num shrink-0 font-semibold text-[var(--accent)]">
+            {formatUsd(costLedger.totalCostUsd)} ({formatThb(costLedger.totalCostThb)})
+          </span>
+        </div>
+      </div>
+
+      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+        {t(locale, 'costDisclaimer')}
+      </p>
+    </div>
+    )
+  );
+
+  const voicePicker = (
+    <VoicePickerModal
+      open={voicePickerTarget !== null}
+      locale={locale}
+      title={
+        voicePickerTarget === 'B'
+          ? t(locale, 'voicePickerTitleB')
+          : t(locale, 'voicePickerTitleA')
+      }
+      selectedVoiceRef={
+        voicePickerTarget === 'B' ? state.secondaryVoiceRef : state.voiceRef
+      }
+      filteredVoices={filteredVoices}
+      voiceFilters={voiceFilters}
+      onChangeVoiceFilters={onChangeVoiceFilters}
+      onResetVoiceFilters={onResetVoiceFilters}
+      favoriteCount={favoriteVoices.length}
+      customCount={customVoiceCount}
+      favoriteVoiceRefs={favoriteVoiceRefs}
+      newlyLoadedVoiceRefs={newlyLoadedVoiceRefs}
+      previewingVoiceRef={previewingVoiceRef}
+      isLoadingCatalog={isLoadingCatalog}
+      isLoadingMoreCatalog={isLoadingMoreCatalog}
+      nextPageToken={nextPageToken}
+      onLoadMoreCatalog={onLoadMoreCatalog}
+      onSelectVoice={(voiceRef) => {
+        if (voicePickerTarget === 'B') {
+          onChangeState((prev) => ({ ...prev, secondaryVoiceRef: voiceRef }));
+        } else {
+          onChangeState((prev) => ({ ...prev, voiceRef }));
+        }
+      }}
+      onPreviewVoice={onPreviewVoice}
+      onToggleFavoriteVoice={onToggleFavoriteVoice}
+      onOpenVoiceLab={onOpenVoiceLab}
+      onClose={() => setVoicePickerTarget(null)}
+    />
+  );
+
+
+  const pasteFromClipboard = async () => {
+    setErrorMsg(null);
+    let text = '';
+    try {
+      text = (await navigator.clipboard.readText()).trim();
+    } catch {
+      setErrorMsg(t(locale, 'pasteBlocked'));
+      return;
+    }
+    if (!text) return;
+    const current = state.segments[0]?.text ?? '';
+    const isSample = current === STARTER_SCRIPTS.singleTh || current === STARTER_SCRIPTS.singleEn;
+    if (state.mode === 'single' && isSample) {
+      onChangeState((prev) => ({ ...prev, segments: [{ ...prev.segments[0], text }] }));
+    } else {
+      appendTextToActiveSegment(text);
+    }
+  };
+
+  const compactVoiceRow = (target: 'A' | 'B') => {
+    const voice = target === 'A' ? activeVoiceObj : secondaryVoiceObj;
+    const voiceRef = target === 'A' ? state.voiceRef : state.secondaryVoiceRef;
+    const trait = locale === 'th' ? voice?.traitTh : voice?.traitEn;
+    return (
+      <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => voice && onPreviewVoice(voice)}
+          disabled={!voice || previewingVoiceRef === voiceRef}
+          aria-label={`${t(locale, 'previewVoiceBtn')} ${voice?.name ?? voiceRef}`}
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--accent)] disabled:opacity-50"
+        >
+          {previewingVoiceRef === voiceRef ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="h-4 w-4 translate-x-px" aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
+          id={`btn-compact-voice-${target.toLowerCase()}`}
+          onClick={() => openVoicePicker(target)}
+          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 py-1.5 text-left"
+        >
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">{voice?.name ?? voiceRef}</span>
+            {trait && <span className="block truncate text-xs text-[var(--text-secondary)]">{trait}</span>}
+          </span>
+          <span className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-[var(--accent)]">
+            {t(locale, 'changeVoice')}
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  if (isCompact) {
+    const toolClass =
+      'inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-50';
+    return (
+      // Header + dock + page padding are subtracted, so in single-speaker mode all three steps fit without scrolling
+      <div id="studio-compact" className="flex min-h-[calc(100dvh-5rem-var(--dock-h))] flex-col gap-3">
+        <section className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3">
+          <StepTitle step={1} label={t(locale, 'stepVoice')} />
+          {compactVoiceRow('A')}
+          {state.mode === 'dual' && compactVoiceRow('B')}
+        </section>
+
+        <section className="flex flex-1 flex-col gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <StepTitle step={2} label={t(locale, 'stepText')} />
+            <div className="flex items-center gap-1 text-xs text-[var(--text-secondary)]">
+              {estimatedSec > 0 && (
+                <span>
+                  {t(locale, 'estimatedLength')} <span className="font-mono-num">{formatClock(estimatedSec)}</span>
+                </span>
+              )}
+              {state.mode === 'single' && totalChars > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeState((prev) => ({ ...prev, segments: [{ ...prev.segments[0], text: '' }] }))
+                  }
+                  className="-my-2 inline-flex h-11 items-center px-2 font-semibold text-[var(--text-primary)]"
+                >
+                  {t(locale, 'clearShort')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {state.mode === 'single' ? (
+            <div className="flex min-h-36 flex-1 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] focus-within:border-[var(--accent)]">
+              {/* 16px text: iOS Safari zooms the page when a smaller field gets focus */}
+              {scriptTextarea(
+                'block w-full resize-none border-0 bg-transparent p-3 text-base leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none',
+              )}
+            </div>
+          ) : (
+            segmentsEditor
+          )}
+
+          <div className="flex items-center gap-2">
+            <button type="button" id="btn-paste" onClick={() => void pasteFromClipboard()} className={toolClass}>
+              <ClipboardPaste className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t(locale, 'pasteBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleGeminiMic()}
+              disabled={isTranscribing}
+              aria-pressed={isRecordingMic}
+              className={isRecordingMic ? toolClass.replace('bg-[var(--bg-surface-alt)]', 'bg-[var(--status-danger)]').replace('text-[var(--text-primary)]', 'text-white') : toolClass}
+            >
+              {isTranscribing ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+              ) : isRecordingMic ? (
+                <Square className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Mic className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {t(locale, isTranscribing ? 'micTranscribing' : isRecordingMic ? 'micStopShort' : 'micShort')}
+              </span>
+            </button>
+            <button type="button" id="btn-open-options" onClick={() => setOptionsOpen(true)} className={toolClass}>
+              <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              <span>{t(locale, 'optionsBtn')}</span>
+            </button>
+          </div>
+        </section>
+
+        {naturalizeNote && <p className="text-xs text-[var(--text-secondary)]">{naturalizeNote}</p>}
+        {/* Always on screen just above the player, together with any error */}
+        <div className="sticky bottom-[calc(var(--dock-h)+0.5rem)] z-20 space-y-2">
+          {errorBox}
+          <button
+            type="button"
+            id="btn-generate-speech-main"
+            onClick={() => void handleGenerateSpeech()}
+            disabled={isGenerating}
+            className="inline-flex h-13 w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-5 text-base font-semibold text-[var(--accent-ink)] disabled:cursor-not-allowed disabled:opacity-80"
+          >
+            {isGenerating ? (
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-5 w-5" aria-hidden="true" />
+            )}
+            <span aria-live="polite">
+              {t(locale, isGenerating ? 'generatingBtn' : 'generateShort')}
+              {!isGenerating && generatePrice && <span className="font-mono-num text-sm opacity-90"> · {generatePrice}</span>}
+            </span>
+          </button>
+        </div>
+
+        {optionsOpen && (
+          <BottomSheet title={t(locale, 'optionsBtn')} closeLabel={t(locale, 'optionsDone')} onClose={closeOptions}>
+            <div className="space-y-2">
+              {emotionFields}
+              <div className="flex flex-wrap items-center gap-2">
+                {quickPreviewButton}
+              </div>
+              {previewProgressBar}
+              {errorBox}
+            </div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {naturalizeButton}
+                {ultraHumanToggle}
+              </div>
+              {effectsStrip}
+            </div>
+            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4">
+              {modeTabs}
+              {starterButtons}
+            </div>
+            <div className="space-y-4 border-t border-[var(--border-hairline)] pt-4">
+              {languageField}
+              {modelField}
+            </div>
+            {costCard}
+          </BottomSheet>
+        )}
+        {voicePicker}
+      </div>
+    );
+  }
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1075,166 +1923,17 @@ export function StudioView({
         {/* Mode Switcher + Input Action Toolbar */}
         <div className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Script mode"
-              className="grid w-full grid-cols-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-0.5 sm:inline-flex sm:w-auto"
-            >
-              {(
-                [
-                  ['single', t(locale, 'modeSingle')],
-                  ['segments', t(locale, 'modeSegments')],
-                  ['dual', t(locale, 'modeDual')],
-                ] as const
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="tab"
-                  aria-selected={state.mode === m}
-                  onClick={() => handleModeSwitch(m)}
-                  className={`truncate rounded px-2 py-1.5 text-center text-xs font-medium transition-colors whitespace-nowrap sm:px-3 ${
-                    state.mode === m
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            {modeTabs}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleLoadStarter}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-              >
-                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t(locale, 'loadStarter')}</span>
-              </button>
-
-              {state.mode === 'single' && (
-                <button
-                  type="button"
-                  onClick={handleAutoSplit}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] whitespace-nowrap"
-                >
-                  <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t(locale, 'autoSplit')}</span>
-                </button>
-              )}
-            </div>
+            {starterButtons}
           </div>
 
           {/* Natural Vocal Effects Insertion Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)] pt-3">
-            <span className="mr-1 text-xs font-medium text-[var(--text-muted)]">
-              {t(locale, 'insertEffect')}
-            </span>
-            {VOCAL_EFFECT_TAGS.filter((item) => !item.dualOnly || state.mode === 'dual').map(
-              (item) => (
-                <button
-                  key={item.tag}
-                  type="button"
-                  onClick={() => insertTagAtCursor(item.tag)}
-                  className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap"
-                >
-                  <span className="font-mono-num text-[11px] text-[var(--accent)]">{item.tag}</span>
-                  <span>{locale === 'th' ? item.labelTh : item.labelEn}</span>
-                </button>
-              ),
-            )}
-            {[0.5, 1].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => insertTagAtCursor(formatPauseTag(sec))}
-                className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap"
-              >
-                <span className="font-mono-num text-[11px] text-[var(--accent)]">{formatPauseTag(sec)}</span>
-              </button>
-            ))}
-          </div>
+          {effectsStrip}
         </div>
 
         {/* EMOTION, DELIVERY & PACE STRIP (Directly above Script Composer — controls final speech synthesis) */}
-        <div
-          id="studio-emotion-strip"
-          className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4"
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
-            <div className="space-y-1 sm:col-span-5">
-              <label
-                htmlFor="tts-emotion-select"
-                className="block text-xs font-semibold text-[var(--text-secondary)]"
-              >
-                {t(locale, 'emotionLabel')}
-              </label>
-              <select
-                id="tts-emotion-select"
-                value={state.globalEmotion}
-                onChange={(e) =>
-                  onChangeState((prev) => ({ ...prev, globalEmotion: e.target.value }))
-                }
-                className="h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-sm text-[var(--text-primary)]"
-              >
-                {EMOTION_PRESETS.map((em) => (
-                  <option key={em.id} value={em.id}>
-                    {locale === 'th' ? em.labelTh : em.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1 sm:col-span-7">
-              <div className="flex items-center justify-between text-xs">
-                <label
-                  htmlFor="tts-global-speed"
-                  className="font-semibold text-[var(--text-secondary)]"
-                >
-                  {t(locale, 'speedLabel')}
-                </label>
-                <span className="font-mono-num text-[var(--text-primary)]">
-                  {state.globalSpeed.toFixed(2)}x
-                </span>
-              </div>
-              <div className="flex h-9 items-center">
-                <input
-                  id="tts-global-speed"
-                  type="range"
-                  min={0.7}
-                  max={1.4}
-                  step={0.05}
-                  value={state.globalSpeed}
-                  onChange={(e) =>
-                    onChangeState((prev) => ({ ...prev, globalSpeed: Number(e.target.value) }))
-                  }
-                  className="studio-range w-full"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="tts-custom-style"
-              className="block text-xs font-semibold text-[var(--text-secondary)]"
-            >
-              {t(locale, 'customStyleLabel')}
-            </label>
-            <input
-              id="tts-custom-style"
-              type="text"
-              value={state.globalStyle}
-              onChange={(e) =>
-                onChangeState((prev) => ({ ...prev, globalStyle: e.target.value }))
-              }
-              placeholder={t(locale, 'customStylePlaceholder')}
-              className="h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-            />
-          </div>
-        </div>
+        {emotionFields}
 
         {/* SCRIPT EDITOR AREA */}
         {state.mode === 'single' ? (
@@ -1268,24 +1967,7 @@ export function StudioView({
             </div>
 
             <div className="overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] focus-within:border-[var(--accent)]">
-              <textarea
-                id="single-script-textarea"
-                ref={(el) => {
-                  if (state.segments[0]) textareaRefs.current[state.segments[0].id] = el;
-                }}
-                rows={5}
-                value={state.segments[0]?.text ?? ''}
-                onFocus={() => state.segments[0] && setFocusedSegmentId(state.segments[0].id)}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  onChangeState((prev) => ({
-                    ...prev,
-                    segments: prev.segments.map((s, idx) => (idx === 0 ? { ...s, text: val } : s)),
-                  }));
-                }}
-                placeholder={t(locale, 'scriptPlaceholder')}
-                className="block w-full resize-y border-0 bg-transparent p-3.5 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-              />
+              {scriptTextarea('block w-full resize-y border-0 bg-transparent p-3.5 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none')}
 
               {/* Script tools under the box: natural sounds · human-like mode · mic (far right) */}
               <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
@@ -1294,231 +1976,7 @@ export function StudioView({
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            {/* Dual-Speaker Speaker Name Bar */}
-            {state.mode === 'dual' && (
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="speaker-a-name"
-                    className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    <Users className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    <span>{t(locale, 'speakerAName')}</span>
-                  </label>
-                  <input
-                    id="speaker-a-name"
-                    type="text"
-                    value={state.speakerAName}
-                    onChange={(e) =>
-                      onChangeState((prev) => ({ ...prev, speakerAName: e.target.value }))
-                    }
-                    className="mt-1 h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="speaker-b-name"
-                    className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    <Users className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                    <span>{t(locale, 'speakerBName')}</span>
-                  </label>
-                  <input
-                    id="speaker-b-name"
-                    type="text"
-                    value={state.speakerBName}
-                    onChange={(e) =>
-                      onChangeState((prev) => ({ ...prev, speakerBName: e.target.value }))
-                    }
-                    className="mt-1 h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Segment / Dialogue Rows */}
-            <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-              {state.segments.map((seg, index) => (
-                <div
-                  key={seg.id}
-                  className={`space-y-3 p-4 transition-colors ${
-                    focusedSegmentId === seg.id ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono-num text-xs font-semibold text-[var(--text-muted)]">
-                        {t(locale, 'segmentLabel')} {index + 1}
-                      </span>
-
-                      {state.mode === 'dual' && (
-                        <div
-                          role="group"
-                          aria-label={`Speaker for segment ${index + 1}`}
-                          className="inline-flex rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-0.5"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => updateSegment(seg.id, { speaker: 'A' })}
-                            className={`rounded px-2 py-0.5 text-xs font-medium ${
-                              seg.speaker === 'A'
-                                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                                : 'text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {state.speakerAName || 'A'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateSegment(seg.id, { speaker: 'B' })}
-                            className={`rounded px-2 py-0.5 text-xs font-medium ${
-                              seg.speaker === 'B'
-                                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                                : 'text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {state.speakerBName || 'B'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => moveSegment(index, -1)}
-                        disabled={index === 0}
-                        aria-label={`${t(locale, 'moveUp')} ${index + 1}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveSegment(index, 1)}
-                        disabled={index === state.segments.length - 1}
-                        aria-label={`${t(locale, 'moveDown')} ${index + 1}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeSegment(seg.id)}
-                        disabled={state.segments.length <= 1}
-                        aria-label={`${t(locale, 'removeSegment')} ${index + 1}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:opacity-30"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <textarea
-                    ref={(el) => {
-                      textareaRefs.current[seg.id] = el;
-                    }}
-                    rows={2}
-                    value={seg.text}
-                    onFocus={() => setFocusedSegmentId(seg.id)}
-                    onChange={(e) => updateSegment(seg.id, { text: e.target.value })}
-                    placeholder={t(locale, 'scriptPlaceholder')}
-                    aria-label={`${t(locale, 'segmentLabel')} ${index + 1} text`}
-                    className="w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 py-2 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-
-                  {/* Per-Segment Emotion, Style Cue, Speed & Pause */}
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                    <div className="sm:col-span-3">
-                      <select
-                        value={seg.emotion}
-                        aria-label={`${t(locale, 'emotionLabel')} ${index + 1}`}
-                        onChange={(e) => updateSegment(seg.id, { emotion: e.target.value })}
-                        className="h-8 w-full rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2 text-xs text-[var(--text-primary)]"
-                      >
-                        {EMOTION_PRESETS.map((em) => (
-                          <option key={em.id} value={em.id}>
-                            {locale === 'th' ? em.labelTh : em.labelEn}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="sm:col-span-4">
-                      <input
-                        type="text"
-                        value={seg.customStyle}
-                        onChange={(e) => updateSegment(seg.id, { customStyle: e.target.value })}
-                        placeholder={
-                          locale === 'th' ? 'คำสั่งน้ำเสียงเฉพาะท่อน...' : 'Segment style cue...'
-                        }
-                        aria-label={`Style cue segment ${index + 1}`}
-                        className="h-8 w-full rounded border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                      />
-                    </div>
-
-                    <div className="flex items-center gap-2 sm:col-span-2">
-                      <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-                        {seg.speed.toFixed(1)}x
-                      </span>
-                      <input
-                        type="range"
-                        min={0.7}
-                        max={1.4}
-                        step={0.1}
-                        value={seg.speed}
-                        aria-label={`Speed segment ${index + 1}`}
-                        onChange={(e) => updateSegment(seg.id, { speed: Number(e.target.value) })}
-                        className="studio-range w-full"
-                      />
-                    </div>
-
-                    <div className="flex items-center gap-2 sm:col-span-3">
-                      <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-muted)]">
-                        {locale === 'th' ? 'พัก' : 'Pause'} {(seg.pauseAfterMs / 1000).toFixed(1)}s
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={2500}
-                        step={100}
-                        value={seg.pauseAfterMs}
-                        aria-label={`Pause after segment ${index + 1}`}
-                        onChange={(e) =>
-                          updateSegment(seg.id, { pauseAfterMs: Number(e.target.value) })
-                        }
-                        className="studio-range w-full"
-                      />
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={addSegment}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t(locale, 'addSegmentBtn')}</span>
-                </button>
-
-              </div>
-
-              <span className="font-mono-num text-xs text-[var(--text-muted)]">
-                {state.segments.length} {t(locale, 'segmentsCount')} · {totalChars}{' '}
-                {t(locale, 'characters')}
-              </span>
-            </div>
-
-            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-2.5">
-              {scriptToolsRow}
-            </div>
-          </div>
+          segmentsEditor
         )}
 
         {/* Prominent Above-the-Fold Script Listen & Generate Action Bar */}
@@ -1539,57 +1997,11 @@ export function StudioView({
                 </span>
               </>
             )}
-            {previewProgress && previewProgress.total > 0 && (
-              <div id="quick-preview-player" className="mt-2 flex items-center gap-2">
-                <div
-                  className="h-1.5 w-40 overflow-hidden rounded bg-[var(--bg-surface-alt)]"
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={Math.round(previewProgress.total)}
-                  aria-valuenow={Math.round(previewProgress.current)}
-                >
-                  <div
-                    className="h-full bg-[var(--accent)]"
-                    style={{ width: `${Math.min(100, (previewProgress.current / previewProgress.total) * 100)}%` }}
-                  />
-                </div>
-                <span className="font-mono-num text-[11px]">
-                  {formatClock(previewProgress.current)} / {formatClock(previewProgress.total)}
-                </span>
-              </div>
-            )}
+            {previewProgressBar}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
-            <button
-              type="button"
-              id="btn-quick-preview-script"
-              onClick={handleQuickPreviewScript}
-              disabled={isQuickPreviewing || isGenerating}
-              className={`inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md border px-4 text-xs font-semibold transition-colors whitespace-nowrap sm:flex-initial disabled:opacity-50 ${
-                isPlayingQuickPreview
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] hover:border-[var(--accent)]'
-              }`}
-            >
-              {isQuickPreviewing ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : isPlayingQuickPreview ? (
-                <Square className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              )}
-              <span>
-                {isQuickPreviewing
-                  ? t(locale, 'quickPreviewLoading')
-                  : isPlayingQuickPreview
-                    ? t(locale, 'quickPreviewStop')
-                    : t(locale, 'quickPreviewBtn')}
-                {!isQuickPreviewing && !isPlayingQuickPreview && quickPreviewPrice && (
-                  <span className="font-mono-num opacity-75"> · {quickPreviewPrice}</span>
-                )}
-              </span>
-            </button>
+            {quickPreviewButton}
 
             <button
               type="button"
@@ -1611,14 +2023,7 @@ export function StudioView({
           </div>
         </div>
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="rounded-md border border-[var(--status-danger)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs leading-relaxed text-[var(--status-danger)]"
-          >
-            {errorMsg}
-          </div>
-        )}
+        {errorBox}
       </div>
 
       {/* CONFIG CONSOLE (order-1 TOP collapsible bar on narrow/mobile; order-2 RIGHT collapsible sidebar on desktop) */}
@@ -1629,46 +2034,6 @@ export function StudioView({
           desktopSidebarCollapsed ? 'lg:hidden' : ''
         }`}
       >
-        {/* Mobile / Narrow Top Summary & Expand Header (< lg) */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 lg:hidden">
-          <button
-            type="button"
-            id="btn-toggle-mobile-settings"
-            aria-expanded={mobileSettingsOpen}
-            onClick={() => setMobileSettingsOpen((v) => !v)}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-          >
-            <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <span className="truncate">{activeVoiceObj?.name ?? state.voiceRef}</span>
-                {state.mode === 'dual' && secondaryVoiceObj && (
-                  <span className="truncate text-[var(--text-secondary)]">
-                    + {secondaryVoiceObj.name}
-                  </span>
-                )}
-              </div>
-              <p className="truncate text-[11px] text-[var(--text-muted)]">
-                {selectedModelInfo.label} · {locale === 'th' ? selectedLangInfo.labelTh : selectedLangInfo.labelEn}
-              </p>
-            </div>
-            {mobileSettingsOpen ? (
-              <ChevronUp className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            id="btn-open-voice-picker-mobile"
-            onClick={() => openVoicePicker('A')}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] whitespace-nowrap"
-          >
-            <span>{t(locale, 'voicePickerOpenBtn')}</span>
-          </button>
-        </div>
-
         {/* Desktop Sidebar Header (>= lg) */}
         <div className="hidden items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-3.5 lg:flex">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
@@ -1688,65 +2053,12 @@ export function StudioView({
           </button>
         </div>
 
-        {/* Collapsible Body */}
-        <div
-          className={`${
-            mobileSettingsOpen ? 'block border-t border-[var(--border-hairline)]' : 'hidden'
-          } space-y-5 p-4 sm:p-5 lg:block lg:border-t-0`}
-        >
+        <div className="space-y-5 p-5">
           {/* Gemini TTS Model Selector */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="tts-model-select"
-              className="block text-xs font-semibold text-[var(--text-secondary)]"
-            >
-              {t(locale, 'modelLabel')}
-            </label>
-            <select
-              id="tts-model-select"
-              value={state.model}
-              onChange={(e) =>
-                onChangeState((prev) => ({
-                  ...prev,
-                  model: e.target.value as GeminiTtsModelId,
-                }))
-              }
-              className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
-            >
-              {GEMINI_TTS_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label} — {locale === 'th' ? m.tierTh : m.tierEn}
-                </option>
-              ))}
-            </select>
-            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              {locale === 'th' ? selectedModelInfo.summaryTh : selectedModelInfo.summaryEn}
-            </p>
-          </div>
+          {modelField}
 
           {/* Spoken Language Selector (Single unified language control in Studio) */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="tts-language-select"
-              className="block text-xs font-semibold text-[var(--text-secondary)]"
-            >
-              {t(locale, 'languageLabel')}
-            </label>
-            <select
-              id="tts-language-select"
-              value={state.language}
-              onChange={(e) =>
-                onChangeState((prev) => ({ ...prev, language: e.target.value }))
-              }
-              className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 text-sm text-[var(--text-primary)]"
-            >
-              {SUPPORTED_LANGUAGES.map((lang) => (
-                <option key={lang.code} value={lang.code}>
-                  {locale === 'th' ? lang.labelTh : lang.labelEn}
-                </option>
-              ))}
-            </select>
-          </div>
+          {languageField}
 
           {/* Primary Voice Picker Trigger + Inline Heart & Sample Play */}
           <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-4">
@@ -1907,109 +2219,11 @@ export function StudioView({
           )}
 
           {/* Estimated API Cost Tracker (owner/trusted only) */}
-          {showCostEstimate && (
-          <div
-            id="cost-estimator-card"
-            className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                <Coins className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                <span>{t(locale, 'costHeading')}</span>
-              </div>
-              {costLedger.totalCalls > 0 && (
-                <button
-                  type="button"
-                  id="btn-reset-cost-ledger"
-                  onClick={onResetCostLedger}
-                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  <span>{t(locale, 'costReset')}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-3 py-2.5 text-xs">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-[var(--text-muted)]">
-                  {t(locale, 'costLastCall')}
-                  {costLedger.lastCall ? ` · ${formatCostAction(costLedger.lastCall.action)}` : ''}
-                </span>
-                <span className="font-mono-num shrink-0 font-semibold text-[var(--text-primary)]">
-                  {costLedger.lastCall
-                    ? costLedger.lastCall.cached
-                      ? t(locale, 'costCachedFree')
-                      : `${formatUsd(costLedger.lastCall.estimatedCostUsd)} (${formatThb(costLedger.lastCall.estimatedCostThb)})`
-                    : `${formatUsd(0)} (${formatThb(0)})`}
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2 border-t border-[var(--border-hairline)] pt-1.5">
-                <span className="truncate text-[var(--text-muted)]">
-                  {t(locale, 'costThisMonth')} ({costLedger.monthKey} · {costLedger.monthCalls}{' '}
-                  {t(locale, 'costCallsUnit')})
-                </span>
-                <span className="font-mono-num shrink-0 font-semibold text-[var(--text-primary)]">
-                  {formatUsd(costLedger.monthCostUsd)} ({formatThb(costLedger.monthCostThb)})
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2 border-t border-[var(--border-hairline)] pt-1.5">
-                <span className="text-[var(--text-muted)]">
-                  {t(locale, 'costTotal')} ({costLedger.totalCalls} {t(locale, 'costCallsUnit')})
-                </span>
-                <span className="font-mono-num shrink-0 font-semibold text-[var(--accent)]">
-                  {formatUsd(costLedger.totalCostUsd)} ({formatThb(costLedger.totalCostThb)})
-                </span>
-              </div>
-            </div>
-
-            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-              {t(locale, 'costDisclaimer')}
-            </p>
-          </div>
-          )}
+          {costCard}
         </div>
       </aside>
 
-      {/* POP-UP VOICE PICKER MODAL */}
-      <VoicePickerModal
-        open={voicePickerTarget !== null}
-        locale={locale}
-        title={
-          voicePickerTarget === 'B'
-            ? t(locale, 'voicePickerTitleB')
-            : t(locale, 'voicePickerTitleA')
-        }
-        selectedVoiceRef={
-          voicePickerTarget === 'B' ? state.secondaryVoiceRef : state.voiceRef
-        }
-        filteredVoices={filteredVoices}
-        voiceFilters={voiceFilters}
-        onChangeVoiceFilters={onChangeVoiceFilters}
-        onResetVoiceFilters={onResetVoiceFilters}
-        favoriteCount={favoriteVoices.length}
-        customCount={customVoiceCount}
-        favoriteVoiceRefs={favoriteVoiceRefs}
-        newlyLoadedVoiceRefs={newlyLoadedVoiceRefs}
-        previewingVoiceRef={previewingVoiceRef}
-        isLoadingCatalog={isLoadingCatalog}
-        isLoadingMoreCatalog={isLoadingMoreCatalog}
-        nextPageToken={nextPageToken}
-        onLoadMoreCatalog={onLoadMoreCatalog}
-        onSelectVoice={(voiceRef) => {
-          if (voicePickerTarget === 'B') {
-            onChangeState((prev) => ({ ...prev, secondaryVoiceRef: voiceRef }));
-          } else {
-            onChangeState((prev) => ({ ...prev, voiceRef }));
-          }
-        }}
-        onPreviewVoice={onPreviewVoice}
-        onToggleFavoriteVoice={onToggleFavoriteVoice}
-        onOpenVoiceLab={onOpenVoiceLab}
-        onClose={() => setVoicePickerTarget(null)}
-      />
+      {voicePicker}
     </div>
   );
 }

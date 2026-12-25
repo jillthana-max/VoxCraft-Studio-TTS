@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ttsCostPer100CharsThb, type CreditPack, type PricingTable } from '../shared/pricing';
 import { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag } from '../shared/pauseTags';
-import { minPasswordLength } from '../shared/loginAccount';
+import { accountDisplayName, minPasswordLength } from '../shared/loginAccount';
 import type { ClientRole } from '../shared/types';
 import { authFetch } from '../utils/firebase';
 import { formatCredits } from '../utils/creditFormat';
@@ -498,7 +498,7 @@ function UsersTab() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <input className={`${input} w-72`} type="email" placeholder="อีเมลผู้ใช้" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input className={`${input} w-72`} type="text" autoCapitalize="none" autoCorrect="off" placeholder="อีเมล หรือชื่อผู้ใช้" value={email} onChange={(e) => setEmail(e.target.value)} />
         <button type="button" className={btnPrimary} onClick={find} disabled={!email.trim()}>
           ค้นหา
         </button>
@@ -507,7 +507,7 @@ function UsersTab() {
       {user && (
         <div className={`${card} space-y-3`}>
           <div className="text-sm">
-            <span className="font-semibold text-[var(--text-primary)]">{user.email}</span>
+            <span className="font-semibold text-[var(--text-primary)]">{accountDisplayName(user.email)}</span>
             <span className="ml-2 text-xs text-[var(--text-muted)]">บทบาท: {user.role ?? 'ยังไม่อนุญาต'}</span>
             <div className="font-mono-num text-lg font-bold text-[var(--text-primary)]">{formatCredits(user.balance)}</div>
           </div>
@@ -651,6 +651,8 @@ function LoginAccountsTab() {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<ClientRole>('user');
   const [startCredits, setStartCredits] = useState('5000');
+  const [created, setCreated] = useState<{ username: string; password: string } | null>(null);
+  const [copiedLogin, setCopiedLogin] = useState(false);
   const [resetFor, setResetFor] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -683,6 +685,8 @@ function LoginAccountsTab() {
         method: 'POST',
         json: { username, password, role },
       });
+      setCreated({ username: account.username, password });
+      setCopiedLogin(false);
       setUsername('');
       setPassword('');
       const credits = Number(startCredits);
@@ -734,7 +738,7 @@ function LoginAccountsTab() {
           </select>
         </label>
         <label className="block text-xs text-[var(--text-secondary)]">
-          รหัสผ่าน (อย่างน้อย {minPasswordLength(role)} ตัว — จดไว้ก่อนกดสร้าง ระบบจะไม่แสดงอีก)
+          รหัสผ่าน (อย่างน้อย {minPasswordLength(role)} ตัว)
           <input className={`${field} font-mono`} autoCapitalize="none" autoCorrect="off" autoComplete="off" required minLength={minPasswordLength(role)} value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         {role === 'user' && (
@@ -752,6 +756,34 @@ function LoginAccountsTab() {
           </button>
         </div>
       </form>
+
+      {created && (
+        <div className="space-y-2 rounded-lg border-2 border-[var(--accent)] bg-[var(--bg-surface)] p-4">
+          <p className="text-xs font-semibold text-[var(--text-primary)]">จดหรือคัดลอกไว้ตอนนี้ (แสดงครั้งเดียว)</p>
+          <p className="font-mono text-sm break-all text-[var(--text-primary)]">
+            {created.username}
+            <br />
+            {created.password}
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={btnPrimary}
+              onClick={() =>
+                void navigator.clipboard
+                  .writeText(`ชื่อผู้ใช้: ${created.username}\nรหัสผ่าน: ${created.password}\n${window.location.origin}`)
+                  .then(() => setCopiedLogin(true), () => setMsg({ ok: false, text: 'คัดลอกไม่ได้ กรุณาจดเอง' }))
+              }
+            >
+              {copiedLogin ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+              {copiedLogin ? 'คัดลอกแล้ว' : 'คัดลอกพร้อมลิงก์'}
+            </button>
+            <button type="button" className={btnGhost} onClick={() => setCreated(null)}>
+              ปิด
+            </button>
+          </div>
+        </div>
+      )}
 
       <Notice msg={msg} />
 

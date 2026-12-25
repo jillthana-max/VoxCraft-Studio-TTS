@@ -14,7 +14,7 @@
 | สร้างเสียง (Studio) | [studio-tts.md](studio-tts.md) | ข้อความ → เสียง ด้วย Gemini TTS, อารมณ์, 2 คน, ผู้กำกับบทอัตโนมัติ, ถอดเสียง |
 | เสียง (Voice Lab) | [voice-lab.md](voice-lab.md) | แคตตาล็อกเสียงสำเร็จรูป, โคลนเสียง, ออกแบบเสียง, รายการโปรด |
 | ประวัติและซิงก์คลาวด์ | [history-sync.md](history-sync.md) | เก็บเสียงในเครื่อง + Firestore/Storage, ดาวน์โหลด WAV/MP3/ZIP |
-| ล็อกอินและความปลอดภัย | [auth-security.md](auth-security.md) | Google Sign-In, allowlist, ด่านตรวจ `/api`, rate limit, error handling |
+| ล็อกอินและความปลอดภัย | [auth-security.md](auth-security.md) | Google Sign-In, ชื่อผู้ใช้+รหัสผ่าน, allowlist, ด่านตรวจ `/api`, rate limit, error handling |
 | Bot API และ OpenBot MCP | [bot-mcp.md](bot-mcp.md) | `/api/bot/*`, `/mcp`, คลังประวัติ bot, API key |
 | เครดิต, สลิป, แอดมิน | [credits.md](credits.md) | ราคา ×4, หักก่อนเรียก + คืนเมื่อพัง, เติมด้วยสลิป กันสลิปซ้ำ, หน้าแอดมิน |
 | ค่าใช้จ่าย | [cost-tracking.md](cost-tracking.md) | คำนวณต้นทุน Gemini เป็น USD/THB |
@@ -42,6 +42,7 @@
 | GET | `/api/voices/preview` | voice lab | คนที่ล็อกอิน (ฟรี, cache) |
 | GET/POST | `/api/credits[/slips]` | เครดิต | คนที่ล็อกอิน (bot ไม่ได้) |
 | * | `/api/admin/*` | แอดมิน | เจ้าของเท่านั้น |
+| GET/POST/PUT/DELETE | `/api/admin/login-accounts[/:username[/password]]` | auth | เจ้าของที่ล็อกอินด้วย Google เท่านั้น |
 
 ฟีเจอร์ที่ "คิดเงิน" = role `user` จ่ายเครดิต; owner / trusted / bot ฟรี — ดู [credits.md](credits.md)
 

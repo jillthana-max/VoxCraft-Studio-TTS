@@ -7,6 +7,16 @@
 - โดเมนที่ใช้ต้องอยู่ใน Firebase → Authentication → Settings → **Authorized domains** (`localhost` เพิ่มแล้ว; โดเมน run.app ต้องเพิ่มหลัง deploy)
 - client แนบ Firebase ID token ทุกคำขอผ่าน `authFetch`
 
+### ชื่อผู้ใช้ + รหัสผ่าน — `src/shared/loginAccount.ts`, `src/server/loginAccounts.ts`
+- ใช้ Firebase Email/Password: `tester` ถูกแปลงเป็นอีเมลภายใน `tester@login.voxcraft.invalid` (โดเมน `.invalid` รับเมลไม่ได้ จึงไม่มีลิงก์รีเซ็ตรหัสหลุดไปหาใคร) หน้าจอแสดงแค่ชื่อผู้ใช้
+- **ต้องเปิด provider "Email/Password" ใน Firebase → Authentication → Sign-in method ครั้งเดียว** ถ้ายังปิดอยู่ หน้าเข้าสู่ระบบจะแจ้งว่ายังไม่ได้เปิดใช้
+- เจ้าของสร้าง/เปลี่ยนรหัส/ลบบัญชีที่ **แอดมิน → บัญชีเข้าใช้** (`/api/admin/login-accounts`) — ไม่มีหน้าสมัครเอง ไม่มีลืมรหัสผ่าน (ให้เจ้าของตั้งใหม่; เซสชันเดิมถูกตัด)
+- รหัสผ่านอยู่ใน Firebase Auth เท่านั้น; Firestore `loginAccounts/{username}` (เฉพาะเซิร์ฟเวอร์) เก็บแค่ uid, role, เวลา, ผู้สร้าง
+- ความยาวขั้นต่ำ: role `user` 8 ตัว; `trusted`/`owner` 12 ตัว (ใช้เงินเจ้าของได้โดยไม่หักเครดิต); ห้ามเหมือนชื่อผู้ใช้
+- role มาจาก `loginAccounts` เท่านั้น (`resolveAccountRole`: uid ต้องตรงและ `email_verified`) — **ไม่ผ่าน** `OWNER_EMAILS`/`USER_EMAILS`/`PUBLIC_SIGNUP` เพราะใครก็สมัคร email/password กับ Firebase ตรงๆ ด้วย web key ได้ (บัญชีแบบนั้นได้ 403); cache 30 วินาที
+- แอดมินที่ล็อกอินด้วยรหัสผ่าน **จัดการบัญชีเข้าใช้และสร้าง Service Key ไม่ได้** (403 `GOOGLE_OWNER_ONLY`) เพื่อจำกัดความเสียหายถ้ารหัสหลุด
+- ลบบัญชี = ลบข้อมูลทั้งหมดแบบเดียวกับ `DELETE /api/account`
+
 ## ระดับผู้ใช้ (role) — `src/server/authGuard.ts` `resolveRole()`
 
 | role | ใคร | ใช้ฟีเจอร์ที่เสียเงิน | หน้าเจ้าของ (bot history/usage) |
@@ -39,7 +49,7 @@
 ## กฎ Firestore / Storage (`firestore.rules`, `storage.rules`)
 - ไม่มีอีเมลในกฎ — ตรวจ `request.auth.uid == userId` + claim `vcRole` + email verified
 - `users/{uid}/recordings` client **สร้างไม่ได้** (เซิร์ฟเวอร์เขียน), แก้ได้แค่ `title`, ลบได้
-- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `voiceCounters`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `slipCounters`, `config`, `apiKeys`, `apiKeyHashes`, `apiKeyCounters`, `apiKeyDailyUsage`, `legalAcceptances` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
+- Storage `users/{uid}/audio/*` client อ่าน/ลบได้ของตัวเอง เขียนไม่ได้; `bot-audio/`, `consent/`, `slips/`, `voice-previews/`, `voices`, `voiceCounters`, `botArchive`, `wallets`, `usage`, `stats`, `slips`, `slipRefs`, `slipCounters`, `config`, `apiKeys`, `apiKeyHashes`, `apiKeyCounters`, `apiKeyDailyUsage`, `legalAcceptances`, `loginAccounts` เฉพาะเซิร์ฟเวอร์ (ไม่มีกฎเปิด → default deny)
 - deploy ด้วย `node scripts/deploy-rules.mjs` (`--dry-run` ตรวจ syntax, `--ruleset-firestore/--ruleset-storage <id>` ย้อนกลับ) — **ห้ามแก้ใน Firebase console**
 
 ## Rate limit (หน้าต่าง 60 วินาที, เก็บในหน่วยความจำ)
