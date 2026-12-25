@@ -1161,34 +1161,43 @@ export function StudioView({
     </div>
   );
 
+  // Phones, one speaker: the emotion sits above the script box, not in the options sheet.
+  // The other modes set it on each segment instead.
+  const emotionOutside = isCompact && state.mode === 'single';
+  const emotionSelect = (className: string) => (
+    <select
+      id="tts-emotion-select"
+      value={state.globalEmotion}
+      onChange={(e) => onChangeState((prev) => ({ ...prev, globalEmotion: e.target.value }))}
+      className={className}
+    >
+      {EMOTION_PRESETS.map((em) => (
+        <option key={em.id} value={em.id}>
+          {locale === 'th' ? em.labelTh : em.labelEn}
+        </option>
+      ))}
+    </select>
+  );
+
   const emotionFields = (
     <div
       id="studio-emotion-strip"
       className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4"
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
-        <div className="space-y-1 sm:col-span-5">
-          <label
-            htmlFor="tts-emotion-select"
-            className="block text-xs font-semibold text-[var(--text-secondary)]"
-          >
-            {t(locale, 'emotionLabel')}
-          </label>
-          <select
-            id="tts-emotion-select"
-            value={state.globalEmotion}
-            onChange={(e) =>
-              onChangeState((prev) => ({ ...prev, globalEmotion: e.target.value }))
-            }
-            className="h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-sm text-[var(--text-primary)]"
-          >
-            {EMOTION_PRESETS.map((em) => (
-              <option key={em.id} value={em.id}>
-                {locale === 'th' ? em.labelTh : em.labelEn}
-              </option>
-            ))}
-          </select>
-        </div>
+        {!emotionOutside && (
+          <div className="space-y-1 sm:col-span-5">
+            <label
+              htmlFor="tts-emotion-select"
+              className="block text-xs font-semibold text-[var(--text-secondary)]"
+            >
+              {t(locale, 'emotionLabel')}
+            </label>
+            {emotionSelect(
+              'h-9 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] px-2.5 text-sm text-[var(--text-primary)]',
+            )}
+          </div>
+        )}
 
         <div className="space-y-1 sm:col-span-7">
           <div className="flex items-center justify-between text-xs">
@@ -1810,11 +1819,26 @@ export function StudioView({
             </div>
           </div>
 
+          {emotionOutside && (
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="tts-emotion-select"
+                className="shrink-0 text-xs font-semibold text-[var(--text-secondary)]"
+              >
+                {t(locale, 'emotionLabel')}
+              </label>
+              {/* 16px text, for the same iOS zoom reason as the script box */}
+              {emotionSelect(
+                'h-11 min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 text-base text-[var(--text-primary)]',
+              )}
+            </div>
+          )}
+
           {state.mode === 'single' ? (
-            <div className="flex min-h-36 flex-1 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] focus-within:border-[var(--accent)]">
-              {/* 16px text: iOS Safari zooms the page when a smaller field gets focus */}
+            <div className="relative min-h-24 flex-1 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] focus-within:border-[var(--accent)]">
+              {/* Absolute, so the box shrinks with the screen and long text scrolls inside it. 16px text: iOS Safari zooms the page when a smaller field gets focus */}
               {scriptTextarea(
-                'block w-full resize-none border-0 bg-transparent p-3 text-base leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none',
+                'absolute inset-0 h-full w-full resize-none border-0 bg-transparent p-3 text-base leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none',
               )}
             </div>
           ) : (
