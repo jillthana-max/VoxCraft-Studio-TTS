@@ -5,6 +5,7 @@ import { AuthGate } from './components/AuthGate';
 import { BotHistoryView } from './components/BotHistoryView';
 import { HistoryView } from './components/HistoryView';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { SaveFilePrompt } from './components/SaveFilePrompt';
 import { StudioPlayerBar } from './components/StudioPlayerBar';
 import { StudioView, type StudioState } from './components/StudioView';
 import { TopBar } from './components/TopBar';
@@ -1380,6 +1381,7 @@ export default function App() {
         onOpenHistory={() => handleTabChange('history')}
       />
 
+      <SaveFilePrompt locale={prefs.locale} />
       <OfflineIndicator locale={prefs.locale} />
     </div>
   );

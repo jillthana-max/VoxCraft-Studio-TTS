@@ -39,6 +39,7 @@ VoxCraft-Studio-TTS/
     │   ├── cloudSync.ts           อ่าน/เขียน Firestore + Storage ของผู้ใช้
     │   ├── storage.ts             IndexedDB/localStorage: ประวัติ, preferences, preview cache
     │   ├── audioClient.ts         แปลง/ดาวน์โหลดเสียง, ZIP, waveform
+    │   ├── saveFile.ts            บันทึกไฟล์: หน้าต่างแชร์บน iPhone, ดาวน์โหลดปกติบนเครื่องอื่น
     │   ├── mp3Encoder.ts          WAV → MP3 ในเบราว์เซอร์
     │   └── i18n.ts                ข้อความไทย/อังกฤษ
     ├── shared/                (ใช้ทั้ง client และ server)

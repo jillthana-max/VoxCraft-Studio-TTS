@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { srtForRecord } from '../shared/subtitles.ts';
 import type { AppLocale, HistoryRecord } from '../shared/types';
 import { convertAudioBlobToMp3Blob } from './mp3Encoder';
+import { saveFile } from './saveFile';
 
 export function base64ToBlob(base64: string, mimeType = 'audio/wav'): Blob {
   const binary = atob(base64);
@@ -133,14 +134,8 @@ export function sanitizeFilename(name: string): string {
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Not awaited: on iPhone it stays pending while the share sheet is open
+  void saveFile(blob, filename);
 }
 
 export function triggerSafeUrlDownload(url: string, filename: string): void {
@@ -178,7 +173,8 @@ export async function resolveRecordAudioBlob(record: HistoryRecord): Promise<Blo
     ) {
       return null;
     }
-    const resp = await fetch(parsed.toString());
+    // no-store: the player may have cached this file without the CORS header, which would fail here
+    const resp = await fetch(parsed.toString(), { cache: 'no-store' });
     if (!resp.ok) return null;
     return await resp.blob();
   } catch {
@@ -207,8 +203,9 @@ export async function downloadRecordMp3(record: HistoryRecord): Promise<void> {
 
 export async function downloadRecordWav(record: HistoryRecord): Promise<void> {
   const baseName = `${sanitizeFilename(record.title)}_${sanitizeFilename(record.voiceName)}`;
-  if (record.audioBlob) {
-    downloadBlob(record.audioBlob, `${baseName}.wav`);
+  const blob = await resolveRecordAudioBlob(record);
+  if (blob) {
+    downloadBlob(blob, `${baseName}.${blob.type === 'audio/mpeg' ? 'mp3' : 'wav'}`);
     return;
   }
   if (record.audioUrl) {
