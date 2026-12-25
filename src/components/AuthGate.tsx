@@ -1,4 +1,6 @@
-import { Loader2, Lock, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Eye, EyeOff, Loader2, LogOut, ShieldAlert } from 'lucide-react';
+import { accountDisplayName } from '../shared/loginAccount';
 import type { AppLocale } from '../shared/types';
 import { t } from '../utils/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -8,8 +10,9 @@ interface AuthGateProps {
   status: 'checking' | 'unauthenticated' | 'unauthorized';
   signedInEmail?: string | null;
   authError: string | null;
-  isSigningIn: boolean;
+  isSigningIn: 'google' | 'password' | null;
   onSignIn: () => void;
+  onPasswordSignIn: (username: string, password: string) => void;
   onSignOut: () => void;
   onSetLocale: (locale: AppLocale) => void;
   onOpenLegal?: (docId: 'terms' | 'privacy') => void;
@@ -22,10 +25,24 @@ export function AuthGate({
   authError,
   isSigningIn,
   onSignIn,
+  onPasswordSignIn,
   onSignOut,
   onSetLocale,
   onOpenLegal,
 }: AuthGateProps) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    onPasswordSignIn(username, password);
+  };
+
+  // 16px text: iOS Safari zooms the page when a smaller input gets focus
+  const fieldClass =
+    'mt-1.5 h-12 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3.5 text-base text-[var(--text-primary)] focus:border-[var(--accent)]';
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
       {/* Subtle Top Utility Strip: Install App + Language Switcher */}
@@ -80,10 +97,7 @@ export function AuthGate({
         {status === 'unauthenticated' && (
           <div className="space-y-5">
             <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                <Lock className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                <span>{t(locale, 'authTitle')}</span>
-              </div>
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t(locale, 'authTitle')}</h2>
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                 {t(locale, 'authDescription')}
               </p>
@@ -98,14 +112,76 @@ export function AuthGate({
               </div>
             )}
 
+            <form onSubmit={handleSubmit} className="space-y-3.5">
+              <div>
+                <label htmlFor="login-username" className="text-xs font-semibold text-[var(--text-secondary)]">
+                  {t(locale, 'authUsername')}
+                </label>
+                <input
+                  id="login-username"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className={fieldClass}
+                />
+              </div>
+              <div>
+                <label htmlFor="login-password" className="text-xs font-semibold text-[var(--text-secondary)]">
+                  {t(locale, 'authPassword')}
+                </label>
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    autoCapitalize="none"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className={`${fieldClass} pr-12`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={t(locale, showPassword ? 'authHidePassword' : 'authShowPassword')}
+                    className="absolute right-0 bottom-0 flex h-12 w-12 items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="submit"
+                id="btn-password-signin"
+                disabled={isSigningIn !== null}
+                className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-md bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSigningIn === 'password' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <span>{t(locale, isSigningIn === 'password' ? 'authSigningIn' : 'authSignInBtn')}</span>
+              </button>
+            </form>
+
+            <div className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
+              <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+              {t(locale, 'authOr')}
+              <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+            </div>
+
             <button
               type="button"
               id="btn-google-signin"
               onClick={onSignIn}
-              disabled={isSigningIn}
-              className="inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-md bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={isSigningIn !== null}
+              className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-4 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSigningIn ? (
+              {isSigningIn === 'google' ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -115,19 +191,8 @@ export function AuthGate({
                   />
                 </svg>
               )}
-              <span>{isSigningIn ? t(locale, 'authSigningIn') : t(locale, 'authSignInGoogle')}</span>
+              <span>{t(locale, isSigningIn === 'google' ? 'authSigningIn' : 'authSignInGoogle')}</span>
             </button>
-
-            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4 text-[11px] text-[var(--text-muted)]">
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                <span>{t(locale, 'authGuardNote1')}</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-                <span>{t(locale, 'authGuardNote2')}</span>
-              </div>
-            </div>
           </div>
         )}
 
@@ -147,7 +212,7 @@ export function AuthGate({
                 </p>
                 {signedInEmail && (
                   <p className="font-mono-num pt-1 text-xs text-[var(--text-muted)]">
-                    {signedInEmail}
+                    {accountDisplayName(signedInEmail)}
                   </p>
                 )}
               </div>

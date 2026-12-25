@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User,
@@ -17,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { loginEmailForUsername } from '../shared/loginAccount';
 import { CREDITS_CHANGED_EVENT, INSUFFICIENT_CREDITS_EVENT, parseCreditError } from './creditEvents';
 
 const app = initializeApp(firebaseConfig);
@@ -93,6 +95,11 @@ void testConnection();
 
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
+}
+
+/** `username` must already be normalized. */
+export async function signInWithUsername(username: string, password: string) {
+  return signInWithEmailAndPassword(auth, loginEmailForUsername(username), password);
 }
 
 export async function signOutUser() {

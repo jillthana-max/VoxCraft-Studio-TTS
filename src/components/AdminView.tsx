@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { ttsCostPer100CharsThb, type CreditPack, type PricingTable } from '../shared/pricing';
 import { ALL_NATURAL_VOICE_TAGS, type NaturalVoiceTag } from '../shared/pauseTags';
+import { minPasswordLength } from '../shared/loginAccount';
+import type { ClientRole } from '../shared/types';
 import { authFetch } from '../utils/firebase';
 import { formatCredits } from '../utils/creditFormat';
 import type { LedgerRow, PaymentInfo } from '../utils/creditsApi';
 
-type AdminTab = 'slips' | 'pricing' | 'packs' | 'users' | 'serviceKeys' | 'summary';
+type AdminTab = 'logins' | 'slips' | 'pricing' | 'packs' | 'users' | 'serviceKeys' | 'summary';
 
 interface AdminServiceKey {
   id: string;
@@ -615,6 +617,177 @@ function SummaryTab({ target }: { target: number }) {
   );
 }
 
+// ---------------------------------------------------------------- username/password accounts
+
+interface LoginAccountRow {
+  username: string;
+  uid: string;
+  role: ClientRole;
+  createdAtMs: number;
+}
+
+const ROLE_LABELS: Record<ClientRole, string> = {
+  user: 'ผู้ใช้ทั่วไป — ใช้เครดิต (เหมาะกับ tester)',
+  trusted: 'ใช้ฟรีไม่จำกัด — ไม่เห็นหน้าแอดมิน',
+  owner: 'แอดมิน — ใช้ฟรีและเห็นหน้าแอดมิน',
+};
+
+/** 14 characters without look-alikes (0/O, 1/l/I), easy to read out over the phone. */
+function randomPassword(): string {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const limit = 256 - (256 % chars.length);
+  let out = '';
+  while (out.length < 14) {
+    for (const b of crypto.getRandomValues(new Uint8Array(24))) {
+      if (b < limit && out.length < 14) out += chars[b % chars.length];
+    }
+  }
+  return out;
+}
+
+function LoginAccountsTab() {
+  const [accounts, setAccounts] = useState<LoginAccountRow[] | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [role, setRole] = useState<ClientRole>('user');
+  const [startCredits, setStartCredits] = useState('5000');
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    setAccounts((await api<{ accounts: LoginAccountRow[] }>('/login-accounts')).accounts);
+  }, []);
+  useEffect(() => {
+    load().catch((err) => setMsg({ ok: false, text: String((err as Error).message) }));
+  }, [load]);
+
+  const run = async (work: () => Promise<string>) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      setMsg({ ok: true, text: await work() });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'ไม่สำเร็จ' });
+    } finally {
+      setBusy(false);
+      await load().catch(() => undefined);
+    }
+  };
+
+  const create = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const { account } = await api<{ account: LoginAccountRow }>('/login-accounts', {
+        method: 'POST',
+        json: { username, password, role },
+      });
+      setUsername('');
+      setPassword('');
+      const credits = Number(startCredits);
+      if (role === 'user' && credits > 0) {
+        try {
+          await api(`/users/${encodeURIComponent(account.uid)}/adjust`, {
+            method: 'POST',
+            json: { amount: credits, reason: 'เครดิตเริ่มต้นบัญชีทดลอง' },
+          });
+        } catch (err) {
+          throw new Error(`สร้างบัญชี ${account.username} แล้ว แต่เติมเครดิตไม่สำเร็จ: ${(err as Error).message}`);
+        }
+      }
+      return `สร้างบัญชี ${account.username} แล้ว เข้าใช้ได้ทันที`;
+    });
+  };
+
+  const saveNewPassword = (name: string) =>
+    void run(async () => {
+      await api(`/login-accounts/${encodeURIComponent(name)}/password`, { method: 'PUT', json: { password: newPassword } });
+      setResetFor(null);
+      setNewPassword('');
+      return `เปลี่ยนรหัสผ่านของ ${name} แล้ว`;
+    });
+
+  const remove = (name: string) => {
+    if (!window.confirm(`ลบบัญชี ${name} พร้อมประวัติเสียงและเครดิตทั้งหมดของบัญชีนี้? กู้คืนไม่ได้`)) return;
+    void run(async () => {
+      await api(`/login-accounts/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      return `ลบบัญชี ${name} แล้ว`;
+    });
+  };
+
+  const field = `${input} mt-1 h-11 w-full text-base`;
+  return (
+    <div className="max-w-2xl space-y-4">
+      <form onSubmit={create} className={`${card} space-y-3`} autoComplete="off">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">สร้างบัญชีใหม่</h2>
+        <label className="block text-xs text-[var(--text-secondary)]">
+          ชื่อผู้ใช้ (a–z, 0–9 เช่น tester)
+          <input className={field} autoCapitalize="none" autoCorrect="off" autoComplete="off" required value={username} onChange={(e) => setUsername(e.target.value)} />
+        </label>
+        <label className="block text-xs text-[var(--text-secondary)]">
+          สิทธิ์
+          <select className={field} value={role} onChange={(e) => setRole(e.target.value as ClientRole)}>
+            {(Object.keys(ROLE_LABELS) as ClientRole[]).map((r) => (
+              <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+            ))}
+          </select>
+        </label>
+        <label className="block text-xs text-[var(--text-secondary)]">
+          รหัสผ่าน (อย่างน้อย {minPasswordLength(role)} ตัว — จดไว้ก่อนกดสร้าง ระบบจะไม่แสดงอีก)
+          <input className={`${field} font-mono`} autoCapitalize="none" autoCorrect="off" autoComplete="off" required minLength={minPasswordLength(role)} value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {role === 'user' && (
+          <label className="block text-xs text-[var(--text-secondary)]">
+            เครดิตเริ่มต้น (100 เครดิต = ฿1)
+            <input className={field} type="number" min={0} step={100} inputMode="numeric" value={startCredits} onChange={(e) => setStartCredits(e.target.value)} />
+          </label>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={busy} className={btnPrimary}>
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" /> สร้างบัญชี
+          </button>
+          <button type="button" onClick={() => setPassword(randomPassword())} className={btnGhost}>
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> สุ่มรหัสผ่าน
+          </button>
+        </div>
+      </form>
+
+      <Notice msg={msg} />
+
+      {accounts?.length === 0 && <p className="text-sm text-[var(--text-muted)]">ยังไม่มีบัญชี</p>}
+      {accounts?.map((a) => (
+        <div key={a.username} className={`${card} space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">{a.username}</div>
+              <div className="text-xs text-[var(--text-muted)]">{ROLE_LABELS[a.role]}</div>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" className={btnGhost} onClick={() => { setResetFor(resetFor === a.username ? null : a.username); setNewPassword(''); }}>
+                เปลี่ยนรหัส
+              </button>
+              <button type="button" disabled={busy} className={btnGhost} aria-label={`ลบบัญชี ${a.username}`} onClick={() => remove(a.username)}>
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          {resetFor === a.username && (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="min-w-0 flex-1 text-xs text-[var(--text-secondary)]">
+                รหัสผ่านใหม่ (อย่างน้อย {minPasswordLength(a.role)} ตัว)
+                <input className={`${field} font-mono`} autoCapitalize="none" autoCorrect="off" autoComplete="off" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+              </label>
+              <button type="button" className={btnGhost} onClick={() => setNewPassword(randomPassword())}>สุ่ม</button>
+              <button type="button" disabled={busy || newPassword.length < minPasswordLength(a.role)} className={btnPrimary} onClick={() => saveNewPassword(a.username)}>บันทึก</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- service keys
 
 function ServiceKeysTab() {
@@ -934,13 +1107,14 @@ function ServiceKeysTab() {
 
 // ---------------------------------------------------------------- view
 
-export function AdminView({ pricing }: { pricing: PricingTable | null }) {
+export function AdminView({ pricing, canManageLogins }: { pricing: PricingTable | null; canManageLogins: boolean }) {
   const [tab, setTab] = useState<AdminTab>('slips');
   const tabs: Array<[AdminTab, string]> = [
     ['slips', 'สลิป'],
     ['pricing', 'ราคา'],
     ['packs', 'แพ็ก & บัญชีรับเงิน'],
     ['users', 'ผู้ใช้'],
+    ...(canManageLogins ? [['logins', 'บัญชีเข้าใช้'] as [AdminTab, string]] : []),
     ['serviceKeys', 'Service Key'],
     ['summary', 'สรุป'],
   ];
@@ -962,6 +1136,7 @@ export function AdminView({ pricing }: { pricing: PricingTable | null }) {
       {tab === 'pricing' && <PricingTab />}
       {tab === 'packs' && <PacksTab />}
       {tab === 'users' && <UsersTab />}
+      {tab === 'logins' && canManageLogins && <LoginAccountsTab />}
       {tab === 'serviceKeys' && <ServiceKeysTab />}
       {tab === 'summary' && <SummaryTab target={pricing?.multiplier ?? 4} />}
     </section>

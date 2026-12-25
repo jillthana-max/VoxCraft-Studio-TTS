@@ -97,7 +97,7 @@ export function SettingsModal({
           <section className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface-alt)] p-4">
             <h3 className="text-xs font-semibold text-[var(--text-primary)]">ข้อมูลบัญชี</h3>
             <div className="grid grid-cols-[110px_1fr] gap-y-1.5 text-[var(--text-secondary)]">
-              <span>อีเมล:</span>
+              <span>บัญชี:</span>
               <span className="font-mono-num truncate text-[var(--text-primary)]">{userEmail || '—'}</span>
               <span>บทบาท:</span>
               <span className="font-mono-num text-[var(--text-primary)]">{role || '—'}</span>

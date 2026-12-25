@@ -47,7 +47,7 @@ export async function authenticateApiKeyRequest(
   },
   deps: {
     apiKeys: ApiKeyStore;
-    roleOfEmail: (email: string) => StudioRole | null;
+    roleOfEmail: (email: string, uid: string) => StudioRole | null | Promise<StudioRole | null>;
     ip?: string;
   },
 ): Promise<ApiKeyAuthResult> {
@@ -101,7 +101,7 @@ export async function authenticateApiKeyRequest(
       };
     }
 
-    const role = deps.roleOfEmail(rec.ownerEmail);
+    const role = await deps.roleOfEmail(rec.ownerEmail, rec.ownerUid);
     if (!role) {
       return {
         matched: true,

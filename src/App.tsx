@@ -79,9 +79,11 @@ import {
   auth,
   authFetch,
   signInWithGoogle,
+  signInWithUsername,
   signOutUser,
   syncOwnerProfile,
 } from './utils/firebase';
+import { accountDisplayName, isLoginEmail, normalizeUsername, signInErrorKey } from './shared/loginAccount';
 import { calibrateCharsPerSec } from './shared/subtitles';
 import { t } from './utils/i18n';
 import {
@@ -108,7 +110,7 @@ export default function App() {
   >('checking');
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState<'google' | 'password' | null>(null);
 
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
   const [role, setRole] = useState<ClientRole | null>(null);
@@ -341,7 +343,7 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
-    setIsSigningIn(true);
+    setIsSigningIn('google');
     try {
       await signInWithGoogle();
     } catch (err) {
@@ -354,7 +356,24 @@ export default function App() {
         );
       }
     } finally {
-      setIsSigningIn(false);
+      setIsSigningIn(null);
+    }
+  };
+
+  const handlePasswordSignIn = async (rawUsername: string, password: string) => {
+    setAuthError(null);
+    const username = normalizeUsername(rawUsername);
+    if (!username) {
+      setAuthError(t(prefs.locale, 'authErrWrongPassword'));
+      return;
+    }
+    setIsSigningIn('password');
+    try {
+      await signInWithUsername(username, password);
+    } catch (err) {
+      setAuthError(t(prefs.locale, signInErrorKey((err as { code?: string }).code)));
+    } finally {
+      setIsSigningIn(null);
     }
   };
 
@@ -979,6 +998,7 @@ export default function App() {
           authError={authError}
           isSigningIn={isSigningIn}
           onSignIn={handleGoogleSignIn}
+          onPasswordSignIn={(username, password) => void handlePasswordSignIn(username, password)}
           onSignOut={handleSignOut}
           onSetLocale={setLocale}
           onOpenLegal={setOpenLegalDoc}
@@ -999,7 +1019,7 @@ export default function App() {
       <>
         <LegalAcceptanceModal
           legalStatus={legalStatus}
-          userEmail={authUser?.email}
+          userEmail={accountDisplayName(authUser?.email)}
           onAccepted={(updated) => setLegalStatus(updated)}
           onOpenDoc={setOpenLegalDoc}
           onSignOut={handleSignOut}
@@ -1026,7 +1046,7 @@ export default function App() {
         botHistoryCount={botHistoryData?.records.length ?? 0}
         hasLatestAudio={history.length > 0 || activeTrack !== null}
         onDownloadLatest={handleDownloadLatest}
-        userEmail={authUser?.email}
+        userEmail={accountDisplayName(authUser?.email)}
         onSignOut={handleSignOut}
         onOpenSettings={() => setSettingsOpen(true)}
         role={role}
@@ -1248,7 +1268,7 @@ export default function App() {
 
         {activeTab === 'credits' && <CreditsView credits={credits} onReload={reloadCredits} />}
 
-        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} />}
+        {activeTab === 'admin' && role === 'owner' && <AdminView pricing={credits?.pricing ?? null} canManageLogins={!isLoginEmail(authUser?.email)} />}
 
         {activeTab === 'bot' && (
           <BotHistoryView
@@ -1303,7 +1323,7 @@ export default function App() {
 
       {settingsOpen && (
         <SettingsModal
-          userEmail={authUser?.email}
+          userEmail={accountDisplayName(authUser?.email)}
           role={role}
           creditBalance={credits && !credits.free ? credits.balance : null}
           legalStatus={legalStatus}
