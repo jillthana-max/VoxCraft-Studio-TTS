@@ -45,8 +45,8 @@ export const DEFAULT_PRICING: PricingTable = {
   maxChars: 5000,
   maxTranscribeSec: 600,
   ttsPer100Chars: {
-    'gemini-3.8-flash-tts': 40,
-    'gemini-3.8-flash-lite-tts': 27,
+    'gemini-3.8-flash-tts': 80,
+    'gemini-3.8-flash-lite-tts': 54,
     'gemini-2.5-flash-preview-tts': 45,
     'gemini-2.5-pro-preview-tts': 89,
   },

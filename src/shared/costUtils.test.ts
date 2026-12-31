@@ -17,9 +17,9 @@ test('estimateUsageCost calculates exact USD and THB from token counts for Flash
     outputTokens: 1000,
   });
 
-  // (100 / 1M)*0.50 + (1000 / 1M)*6.00 = 0.00005 + 0.006 = 0.00605
-  assert.ok(Math.abs(flashLite.estimatedCostUsd - 0.00605) < 1e-9);
-  assert.ok(Math.abs(flashLite.estimatedCostThb - 0.00605 * DEFAULT_USD_TO_THB) < 1e-9);
+  // From 2027-01-01: (100 / 1M)*1.00 + (1000 / 1M)*12.00 = 0.0001 + 0.012 = 0.0121
+  assert.ok(Math.abs(flashLite.estimatedCostUsd - 0.0121) < 1e-9);
+  assert.ok(Math.abs(flashLite.estimatedCostThb - 0.0121 * DEFAULT_USD_TO_THB) < 1e-9);
   assert.equal(flashLite.estimatedFromFallback, false);
 
   const flashFlagship = estimateUsageCost({
@@ -28,7 +28,9 @@ test('estimateUsageCost calculates exact USD and THB from token counts for Flash
     inputTokens: 100,
     outputTokens: 1000,
   });
-  // Flash flagship ($9/1M) costs more than Flash-Lite ($6/1M)
+  // Flash flagship ($18/1M) costs more than Flash-Lite ($12/1M)
+  // (100 / 1M)*1.00 + (1000 / 1M)*18.00 = 0.0181
+  assert.ok(Math.abs(flashFlagship.estimatedCostUsd - 0.0181) < 1e-9);
   assert.ok(flashFlagship.estimatedCostUsd > flashLite.estimatedCostUsd);
 });
 

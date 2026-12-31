@@ -212,10 +212,10 @@ test('billing via botService matches web app: paying user charged for direct (7/
   await service.direct(dReq, 'mcp', payingUser);
   assert.equal(await store.getBalance('u_pay'), 486);
 
-  // 2. Paying user speaks 100 chars + 2s pause (20 chars) = 120 chars → 48 credits on flash-tts
+  // 2. Paying user speaks 100 chars + 2s pause (20 chars) = 120 chars → 96 credits on flash-tts
   const sReq = { ...input, text: `${'a'.repeat(100)}[พัก 2 วิ]` };
   await service.speak(sReq, 'mcp', payingUser);
-  assert.equal(await store.getBalance('u_pay'), 438);
+  assert.equal(await store.getBalance('u_pay'), 390);
 
   // 3. Owner/bot key pays 0 credits, recorded once per fresh Gemini call as bot usage (BL-066)
   const botDirReq = { segments: ['b'.repeat(200)], language: 'th', forceNew: false };
@@ -233,7 +233,7 @@ test('billing via botService matches web app: paying user charged for direct (7/
   assert.ok(Math.abs((stats[0].botCostThb ?? 0) - 0.06) < 1e-9);
   assert.ok(Math.abs(stats[0].paidCostThb - 0.06) < 1e-9);
   assert.ok(Math.abs(stats[0].costThb - 0.12) < 1e-9);
-  assert.equal(stats[0].chargedCredits, 62);
+  assert.equal(stats[0].chargedCredits, 110); // 14 direct + 96 speak
 });
 
 test('naturalVoice default (true) directs script, bills director + final speech (with pauses), and caches both', async () => {
