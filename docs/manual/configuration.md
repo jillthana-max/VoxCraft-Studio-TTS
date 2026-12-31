@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | `GEMINI_API_KEY` | ✔ | `.env` | Secret `gemini-api-key` | key ของ Gemini API |
 | `TTS_BACKEND` | | `.env` | env ของ Cloud Run | `vertex` = สร้างเสียงสำเร็จรูปผ่าน Vertex AI ด้วย service account (ไม่ใช้ key); อย่างอื่น/ว่าง = AI Studio เดิม; เสียงโคลน/ออกแบบใช้ AI Studio เสมอ |
-| `TTS_VERTEX_PROJECT` / `TTS_VERTEX_LOCATION` | | `.env` | env ของ Cloud Run | โปรเจกต์ (ค่าเริ่มต้น `GOOGLE_CLOUD_PROJECT`) และ location (ค่าเริ่มต้น `global`) ของ Vertex; service account ต้องมี `roles/aiplatform.user` |
+| `TTS_VERTEX_PROJECT` / `TTS_VERTEX_LOCATION` | | `.env` | GitHub variable `TTS_BACKEND` (deploy ตั้ง `TTS_VERTEX_PROJECT` = โปรเจกต์ที่ deploy ให้เอง; ห้ามตั้งด้วย `gcloud run services update` อย่างเดียว เพราะ deploy ครั้งต่อไปจะล้าง) | โปรเจกต์ (ค่าเริ่มต้น `GOOGLE_CLOUD_PROJECT`) และ location (ค่าเริ่มต้น `global`) ของ Vertex; service account ต้องมี `roles/aiplatform.user` |
 | `OWNER_EMAILS` | ✔ | `.env` | Secret `owner-emails` | อีเมลเจ้าของ คั่นด้วย `,` — ว่าง = ไม่มีใครเข้าได้ |
 | `ALLOWED_EMAILS` | | `.env` | — | อีเมล role `trusted` (ใช้ฟรี ไม่เข้าหน้าเจ้าของ) |
 | `USER_EMAILS` | | `.env` | Secret `user-emails` (ว่าง = ช่องว่าง 1 ตัว) | อีเมลผู้ทดสอบ role `user` (จ่ายเครดิต) ใช้ได้แม้ `PUBLIC_SIGNUP` ปิด — **ต้องสร้าง secret ก่อน deploy เฟส 3** |
