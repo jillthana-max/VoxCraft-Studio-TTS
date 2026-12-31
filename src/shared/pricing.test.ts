@@ -33,7 +33,7 @@ test('default TTS prices equal ceil(cost × 34.5 × 4 × 100)', () => {
   for (const m of TTS) {
     assert.equal(DEFAULT_PRICING.ttsPer100Chars[m], Math.ceil(ttsCostPer100CharsUsd(m) * 34.5 * 4 * 100), m);
   }
-  assert.deepEqual(TTS.map((m) => DEFAULT_PRICING.ttsPer100Chars[m]), [40, 27, 45, 89]);
+  assert.deepEqual(TTS.map((m) => DEFAULT_PRICING.ttsPer100Chars[m]), [80, 54, 45, 89]);
   assert.equal(DEFAULT_PRICING.directPer100Chars, 7);
   assert.equal(DEFAULT_PRICING.transcribePerMinute, 20);
   assert.equal(DEFAULT_PRICING.clone, 1000);
@@ -58,7 +58,7 @@ test('quoteSpeak applies minimum charge', () => {
 });
 
 test('quoteSpeak rounds up', () => {
-  assert.equal(quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', 101), 41);
+  assert.equal(quoteSpeak(DEFAULT_PRICING, 'gemini-3.8-flash-tts', 101), 81);
 });
 
 test('quoteSpeak rejects unknown model', () => {

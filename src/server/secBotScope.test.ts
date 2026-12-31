@@ -508,7 +508,7 @@ function createWiredBotServiceForSec010(opts: {
   return { service: createBotService(deps), calls };
 }
 
-test('SEC-010: balance enough for director (10) but not director+speech (50) fails 402 with 0 credits charged and 0 Gemini calls', async () => {
+test('SEC-010: balance enough for director (10) but not director+speech (90) fails 402 with 0 credits charged and 0 Gemini calls', async () => {
   const creditStore = createMemoryCreditStore();
   const apiKeys = createMemoryApiKeyStore();
   await creditStore.adjust('u_low', 25, 'seed', 'admin');
@@ -519,7 +519,7 @@ test('SEC-010: balance enough for director (10) but not director+speech (50) fai
   });
 
   const { service, calls } = createWiredBotServiceForSec010({ creditStore, apiKeys });
-  const text100 = 'ก'.repeat(100); // direct=10, speak=40 → need 50
+  const text100 = 'ก'.repeat(100); // direct=10, speak=80 → need 90
   await assert.rejects(
     () =>
       service.speak({ ...baseSpeakInput, text: text100, naturalVoice: true }, 'mcp', {
@@ -532,7 +532,7 @@ test('SEC-010: balance enough for director (10) but not director+speech (50) fai
           apiKey: { id: k.key.id, name: 'Low', kind: 'personal', dailyCreditLimit: null },
         },
       }),
-    (err: unknown) => err instanceof InsufficientCreditsError && err.required === 50 && err.balance === 25,
+    (err: unknown) => err instanceof InsufficientCreditsError && err.required === 90 && err.balance === 25,
   );
   assert.equal(await creditStore.getBalance('u_low'), 25);
   assert.equal(calls.direct, 0);

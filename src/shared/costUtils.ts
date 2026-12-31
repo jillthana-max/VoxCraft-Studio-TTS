@@ -12,8 +12,9 @@ export interface ModelRatePerMillion {
  * TTS models bill text input tokens and audio output tokens (~32 tokens/sec fallback).
  */
 export const MODEL_PRICING_PER_1M: Record<string, ModelRatePerMillion> = {
-  'gemini-3.8-flash-tts': { inputUsdPer1M: 0.5, outputUsdPer1M: 9.0 },
-  'gemini-3.8-flash-lite-tts': { inputUsdPer1M: 0.5, outputUsdPer1M: 6.0 },
+  // Doubled by Google from 2027-01-01 (Flash $0.5/$9 -> $1/$18, Flash-Lite $0.5/$6 -> $1/$12).
+  'gemini-3.8-flash-tts': { inputUsdPer1M: 1.0, outputUsdPer1M: 18.0 },
+  'gemini-3.8-flash-lite-tts': { inputUsdPer1M: 1.0, outputUsdPer1M: 12.0 },
   'gemini-2.5-flash-preview-tts': { inputUsdPer1M: 0.5, outputUsdPer1M: 10.0 },
   'gemini-2.5-pro-preview-tts': { inputUsdPer1M: 1.0, outputUsdPer1M: 20.0 },
   'gemini-4-hydrogen': { inputUsdPer1M: 0.5, outputUsdPer1M: 3.0 },
@@ -23,8 +24,8 @@ export const MODEL_PRICING_PER_1M: Record<string, ModelRatePerMillion> = {
 export function getModelRate(model: string): ModelRatePerMillion {
   return (
     MODEL_PRICING_PER_1M[model] ?? {
-      inputUsdPer1M: 0.5,
-      outputUsdPer1M: 9.0,
+      inputUsdPer1M: 1.0,
+      outputUsdPer1M: 18.0,
     }
   );
 }
