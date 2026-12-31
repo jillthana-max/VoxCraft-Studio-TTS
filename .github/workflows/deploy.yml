@@ -61,10 +61,15 @@ jobs:
           GCP_RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
           APP_URL: ${{ vars.APP_URL }}
           LEGAL_CONTACT_EMAIL: ${{ vars.LEGAL_CONTACT_EMAIL }}
+          TTS_BACKEND: ${{ vars.TTS_BACKEND }}
         run: |
           ENV_VARS="APP_URL=$APP_URL"
           if [ -n "$LEGAL_CONTACT_EMAIL" ]; then
             ENV_VARS="$ENV_VARS,LEGAL_CONTACT_EMAIL=$LEGAL_CONTACT_EMAIL"
+          fi
+          # --set-env-vars replaces the whole set, so TTS_BACKEND must be listed here or each deploy resets it.
+          if [ -n "$TTS_BACKEND" ]; then
+            ENV_VARS="$ENV_VARS,TTS_BACKEND=$TTS_BACKEND,TTS_VERTEX_PROJECT=$GCP_PROJECT_ID"
           fi
           gcloud run deploy "$SERVICE" --image "$IMAGE" \
             --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \

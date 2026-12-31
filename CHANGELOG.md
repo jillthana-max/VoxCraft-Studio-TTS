@@ -5,6 +5,7 @@
 
 | วันที่ | รายการ | สถานะ | รายละเอียด |
 |---|---|---|---|
+| 2026-12-31 | **deploy ไม่ล้างค่า `TTS_BACKEND` อีก** — อ่านจาก GitHub variable `TTS_BACKEND` ตอน deploy | open | [2026-12-31-tts-backend-deploy-env.md](docs/changelog/2026-12-31-tts-backend-deploy-env.md) |
 | 2026-12-31 | **ราคา Gemini TTS ขึ้นเท่าตัวตั้งแต่ 1 ม.ค. 2027** — ตัวประมาณต้นทุนใช้ $1/$18 (Flash) และ $1/$12 (Flash-Lite); ราคาเครดิตเริ่มต้นต่อ 100 ตัวอักษรเป็น 80 / 54 | open | [2026-12-31-tts-price-2027.md](docs/changelog/2026-12-31-tts-price-2027.md) |
 | 2026-12-31 | **ตัวสลับ TTS ไป Vertex AI (ปิดอยู่)** — ตั้ง `TTS_BACKEND=vertex` เพื่อสร้างเสียงสำเร็จรูปผ่าน Google Cloud โดยไม่ใช้ API key; เสียงโคลน/ออกแบบยังใช้ทางเดิม; ค่าเริ่มต้นไม่เปลี่ยนอะไร | open | [2026-12-31-tts-vertex-switch.md](docs/changelog/2026-12-31-tts-vertex-switch.md) |
 | 2026-12-25 | **iPhone บันทึกไฟล์ผ่านหน้าต่างแชร์** — เลือก "บันทึกไปยังไฟล์" แล้วเปลี่ยนชื่อ หรือส่งเข้า LINE ได้เลย; แก้ไฟล์บนคลาวด์ที่เปิดเป็นหน้าเล่นเสียงแทนการบันทึก | open | [2026-12-25-iphone-share-sheet.md](docs/changelog/2026-12-25-iphone-share-sheet.md) |
