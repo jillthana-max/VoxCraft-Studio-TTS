@@ -112,6 +112,7 @@ import {
   supportsSpeechMetadata,
   validateSpeakRequest,
 } from './src/server/ttsPayload.ts';
+import { chooseTtsBackend, readTtsBackendConfig } from './src/server/ttsBackend.ts';
 import {
   ensureWavBuffer,
   getWavDurationSeconds,
@@ -236,6 +237,32 @@ function getClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } {
   return { ai, ttsAi };
 }
 
+let cachedVertexTts: { key: string; client: GoogleGenAI } | null = null;
+
+/**
+ * TTS client for one synthesis call. Default = AI Studio key (unchanged).
+ * TTS_BACKEND=vertex switches non-custom voices to Vertex AI via the service account;
+ * cloned/designed voices always stay on AI Studio (see ttsBackend.ts).
+ */
+function getTtsClient(voiceRefs: string[]): GoogleGenAI {
+  const cfg = readTtsBackendConfig(process.env);
+  if (chooseTtsBackend(cfg, voiceRefs) !== 'vertex') return getClients().ttsAi;
+  const key = `${cfg.project}|${cfg.location}`;
+  if (!cachedVertexTts || cachedVertexTts.key !== key) {
+    cachedVertexTts = {
+      key,
+      client: new GoogleGenAI({
+        vertexai: true,
+        project: cfg.project,
+        location: cfg.location,
+        httpOptions: { headers: { 'User-Agent': USER_AGENT } },
+      }),
+    };
+  }
+  console.log('[tts] backend=vertex');
+  return cachedVertexTts.client;
+}
+
 function extractApiErrorMessage(err: unknown): { status: number; code: string; message: string } {
   return mapUpstreamError(err);
 }
@@ -264,7 +291,7 @@ async function synthesizeSingleCall(params: {
         text: params.style ? `Speak in this style (${params.style}): ${cleanText}` : cleanText,
       };
 
-  const { ttsAi } = getClients();
+  const ttsAi = getTtsClient([params.voiceRef]);
   const response = await withRateLimitRetry(
     () =>
       ttsAi.models.generateContent({
@@ -365,7 +392,7 @@ async function synthesizeDualCall(data: SpeakRequestPayload): Promise<Synthesize
     };
   });
 
-  const { ttsAi } = getClients();
+  const ttsAi = getTtsClient([data.voiceRef, data.secondaryVoiceRef || 'Puck']);
   const response = await withRateLimitRetry(
     () =>
       ttsAi.models.generateContent({
