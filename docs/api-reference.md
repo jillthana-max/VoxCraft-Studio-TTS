@@ -48,9 +48,9 @@
 ### เพดานการใช้งาน
 | เพดาน | ค่าเริ่มต้น | ตั้งด้วย env | เกินแล้วได้ code |
 |---|---|---|---|
-| สร้างเสียงต่อวัน | 300 ครั้ง | `BOT_LIMIT_DAILY_SPEAK` | `BOT_DAILY_SPEAK_LIMIT` |
+| สร้างเสียงต่อวัน | 300 ครั้ง (production 500) | `BOT_LIMIT_DAILY_SPEAK` | `BOT_DAILY_SPEAK_LIMIT` |
 | กำกับบทต่อวัน | 300 ครั้ง | `BOT_LIMIT_DAILY_DIRECT` | `BOT_DAILY_DIRECT_LIMIT` |
-| ค่าใช้จ่ายต่อวัน | ฿100 | `BOT_LIMIT_DAILY_THB` | `BOT_DAILY_COST_LIMIT` |
+| ค่าใช้จ่ายต่อวัน | ฿100 (production ฿500) | `BOT_LIMIT_DAILY_THB` | `BOT_DAILY_COST_LIMIT` |
 | ค่าใช้จ่ายต่อเดือน | ฿1,500 | `BOT_LIMIT_MONTHLY_THB` | `BOT_MONTHLY_COST_LIMIT` |
 
 "วัน" ตัดรอบเที่ยงคืนเวลาไทย · นับรวมทั้ง REST และ MCP · ตรวจก่อนเรียก Gemini (คำขอที่ทำพร้อมกันมากๆ อาจเกินเพดานได้เล็กน้อย)

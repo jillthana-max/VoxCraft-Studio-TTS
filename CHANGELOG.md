@@ -5,6 +5,7 @@
 
 | วันที่ | รายการ | สถานะ | รายละเอียด |
 |---|---|---|---|
+| 2027-01-01 | **เพิ่มเพดานบอทของเจ้าของเป็น ฿500 และ 500 เสียงต่อวัน** — ตั้งใน `deploy.yml` ให้ deploy ไม่ล้างค่า | open | [2027-01-01-bot-daily-caps.md](docs/changelog/2027-01-01-bot-daily-caps.md) |
 | 2026-12-31 | **deploy ไม่ล้างค่า `TTS_BACKEND` อีก** — อ่านจาก GitHub variable `TTS_BACKEND` ตอน deploy | open | [2026-12-31-tts-backend-deploy-env.md](docs/changelog/2026-12-31-tts-backend-deploy-env.md) |
 | 2026-12-31 | **ราคา Gemini TTS ขึ้นเท่าตัวตั้งแต่ 1 ม.ค. 2027** — ตัวประมาณต้นทุนใช้ $1/$18 (Flash) และ $1/$12 (Flash-Lite); ราคาเครดิตเริ่มต้นต่อ 100 ตัวอักษรเป็น 80 / 54 | open | [2026-12-31-tts-price-2027.md](docs/changelog/2026-12-31-tts-price-2027.md) |
 | 2026-12-31 | **ตัวสลับ TTS ไป Vertex AI (ปิดอยู่)** — ตั้ง `TTS_BACKEND=vertex` เพื่อสร้างเสียงสำเร็จรูปผ่าน Google Cloud โดยไม่ใช้ API key; เสียงโคลน/ออกแบบยังใช้ทางเดิม; ค่าเริ่มต้นไม่เปลี่ยนอะไร | open | [2026-12-31-tts-vertex-switch.md](docs/changelog/2026-12-31-tts-vertex-switch.md) |
