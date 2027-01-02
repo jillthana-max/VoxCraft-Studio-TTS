@@ -40,6 +40,7 @@ import {
 } from './src/server/botArchiveStore.ts';
 import { isSafeBotRecordId } from './src/server/botArchiveUtils.ts';
 import { loadFirebaseServerConfig } from './src/server/firebaseConfig.ts';
+import { isFirestoreDailyQuotaError } from './src/server/firestoreQuota.ts';
 import { asyncRoute, expressErrorHandler, installProcessGuards } from './src/server/processGuards.ts';
 import { USER_AGENT } from './src/server/userAgent.ts';
 import { parseBotLimits, parsePersonalKeyDailyLimit } from './src/server/botGuard.ts';
@@ -971,7 +972,7 @@ async function startServer() {
 
   // Zero-Trust Server Auth Gate: Every /api/* route (except /api/health) requires EITHER
   // a verified Firebase ID token, OR a personal/service API key.
-  app.use('/api', async (req, res, next) => {
+  app.use('/api', asyncRoute(async (req, res, next) => {
     if (req.path === '/health') {
       next();
       return;
@@ -1165,7 +1166,9 @@ async function startServer() {
       }
 
       next();
-    } catch {
+    } catch (err) {
+      // The database being out of quota is not a bad session: do not sign the user out or count a failure
+      if (isFirestoreDailyQuotaError(err)) throw err;
       const failBlock = preAuthGuard.recordAuthFailure(ip);
       if (failBlock) {
         res.setHeader('Retry-After', String(failBlock.retryAfterSec));
@@ -1177,7 +1180,7 @@ async function startServer() {
         error: 'Session expired or invalid credentials.',
       });
     }
-  });
+  }));
 
   // SEC-004: Parse large JSON bodies (12 MB / 35 MB) only after auth, rate limits, and legal gate pass
   app.use('/api', createPostAuthLargeBodyParser(jsonParsers));

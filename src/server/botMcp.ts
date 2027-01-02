@@ -12,6 +12,7 @@ import {
   type NaturalVoiceTag,
 } from '../shared/pauseTags.ts';
 import type { GeminiTtsModelId, UsageCostSummary } from '../shared/types.ts';
+import { firestoreDailyQuotaInfo, isFirestoreDailyQuotaError } from './firestoreQuota.ts';
 import { isSafeBotRecordId } from './botArchiveUtils.ts';
 import {
   NATURALIZE_MAX_SEGMENTS,
@@ -815,7 +816,8 @@ async function processSingleRpc(
         error: { code: -32602, message: `Unknown tool: ${toolName}` },
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const quota = isFirestoreDailyQuotaError(err) ? firestoreDailyQuotaInfo() : null;
+      const msg = quota ? `${quota.code}: ${quota.message}` : err instanceof Error ? err.message : String(err);
       return {
         jsonrpc: '2.0',
         id,

@@ -3,6 +3,7 @@
  * Maps raw upstream (Gemini / Google API) error text to generic client-facing messages + stable
  * error codes while preserving HTTP status codes and logging sanitized details server-side.
  */
+import { firestoreDailyQuotaInfo, isFirestoreDailyQuotaError } from './firestoreQuota.ts';
 import { formatRateLimitMessage } from './retryUtils.ts';
 
 export interface SafeUpstreamError {
@@ -28,7 +29,10 @@ export function mapUpstreamError(
   const raw = err instanceof Error ? err.message : String(err ?? '');
   let mapped: SafeUpstreamError;
 
-  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+  if (isFirestoreDailyQuotaError(raw)) {
+    const { status, code, message } = firestoreDailyQuotaInfo();
+    mapped = { status, code, message };
+  } else if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
     mapped = {
       status: 403,
       code: 'UPSTREAM_AUTH_ERROR',
