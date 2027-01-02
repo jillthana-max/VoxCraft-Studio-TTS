@@ -62,11 +62,12 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
           LEGAL_CONTACT_EMAIL: ${{ vars.LEGAL_CONTACT_EMAIL }}
           TTS_BACKEND: ${{ vars.TTS_BACKEND }}
-          # Bot spending caps for owner/free-role keys (the code defaults are 100 THB and 300 speeches a day).
+          # Bot spending caps for owner/free-role keys (the code defaults are 100 THB, 300 speeches and 300 script directions a day).
           BOT_LIMIT_DAILY_THB: '500'
           BOT_LIMIT_DAILY_SPEAK: '500'
+          BOT_LIMIT_DAILY_DIRECT: '500'
         run: |
-          ENV_VARS="APP_URL=$APP_URL,BOT_LIMIT_DAILY_THB=$BOT_LIMIT_DAILY_THB,BOT_LIMIT_DAILY_SPEAK=$BOT_LIMIT_DAILY_SPEAK"
+          ENV_VARS="APP_URL=$APP_URL,BOT_LIMIT_DAILY_THB=$BOT_LIMIT_DAILY_THB,BOT_LIMIT_DAILY_SPEAK=$BOT_LIMIT_DAILY_SPEAK,BOT_LIMIT_DAILY_DIRECT=$BOT_LIMIT_DAILY_DIRECT"
           if [ -n "$LEGAL_CONTACT_EMAIL" ]; then
             ENV_VARS="$ENV_VARS,LEGAL_CONTACT_EMAIL=$LEGAL_CONTACT_EMAIL"
           fi

@@ -62,6 +62,7 @@ tools ที่มี:
 ## คลังประวัติ bot
 - เก็บ 30 วันแล้วลบ (ตัวจับเวลาทุก 6 ชม. + ตอนอ่าน/เขียน) แยกตาม `ownerUid` ของแต่ละคีย์/ผู้ใช้ปลายทาง
 - มี Google credentials → Firestore `botArchive/summary/records` + Storage `bot-audio/` (มุมมองเฉพาะเจ้าของของ Personal Key / Service Key / MCP `list_recent_speech` query ด้วย `where('ownerUid', '==', ...).orderBy('createdAtMs', 'desc')` ใช้ composite index ใน `firestore.indexes.json` และ fallback เป็น latest-200 scan พร้อม log คำเตือนหากยังไม่ได้ deploy index)
+- ฐานข้อมูลเป็น Firestore **Enterprise edition: ไม่มี index อัตโนมัติ** — query ที่ไม่มี index จะอ่านทั้ง collection และกินโควตา ถ้าเพิ่ม `where`/`orderBy` ใหม่ ต้องเพิ่มใน `firestore.indexes.json` และสร้าง index จริงด้วย ([runbook](../runbook.md#51-โควตา-firestore-หมด-database_daily_quota))
 - ไม่มี credentials → เก็บในหน่วยความจำ (สูงสุด 50 รายการ / 80MB) หายเมื่อ restart; log บอก `using in-memory archive`
 - สรุปค่าใช้จ่ายของ bot เก็บแยกใน `botArchive/summary`
 

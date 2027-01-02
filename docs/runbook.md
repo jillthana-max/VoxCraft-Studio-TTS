@@ -77,6 +77,20 @@ gh run view <RUN_ID> --log-failed
    ```
    (เปิดกลับ: `--max-instances 3`)
 
+### 5.1 โควตา Firestore หมด (`DATABASE_DAILY_QUOTA`)
+- โควตาฟรี 50,000 read units ต่อวัน รีเซ็ตเที่ยงคืนเวลา Pacific (15:00 น. ไทย; 14:00 น. ช่วงเวลาออมแสงสหรัฐ)
+- ดูว่า index ครบตาม `firestore.indexes.json` ไหม (`$DB` = ชื่อฐานข้อมูล):
+  ```bash
+  gcloud firestore indexes composite list --project $PROJECT --database $DB
+  ```
+- สร้างตัวที่ขาด (ทำซ้ำต่อ 1 index):
+  ```bash
+  for F in requestHash,order=ascending expiresAtMs,order=ascending createdAtMs,order=descending; do
+    gcloud firestore indexes composite create --project $PROJECT --database $DB \
+      --collection-group=records --query-scope=collection --field-config=field-path=$F
+  done
+  ```
+
 ## 6. ล็อกอินไม่ได้
 | อาการ | สาเหตุ | แก้ |
 |---|---|---|

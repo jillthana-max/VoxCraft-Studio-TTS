@@ -1,6 +1,6 @@
 # Issue Backlog — งานค้างทั้งหมด
 
-[← สารบัญหลัก](README.md) · อัปเดตล่าสุด: 2026-12-25
+[← สารบัญหลัก](README.md) · อัปเดตล่าสุด: 2027-01-02
 
 ลำดับความสำคัญ: **P0** ต้องทำก่อนขั้นถัดไป · **P1** ต้องทำก่อนเปิดให้คนนอกใช้ · **P2** ควรทำ · **P3** ทำเมื่อว่าง
 อ้างอิง "spec §" = [design spec](superpowers/specs/2026-12-14-voxcraft-public-launch-design.md)
@@ -11,6 +11,8 @@
 |---|---|---|---|---|
 | BL-005 | อัปเกรด Node ในเครื่องเป็น 24.12+ | P2 | เจ้าของ | `winget install OpenJS.NodeJS` |
 | BL-060 | ลบเซิร์ฟเวอร์เก่าของ AI Studio `voxcraft-studio-jill-tts` (asia-east1) ถาวร | P2 | AI (เจ้าของอนุมัติ) | ปิดไม่ให้คนนอกเข้าแล้ว 2026-12-14; ลบหลัง BL-059 + ผ่านไปสักพัก |
+| BL-078 | สร้าง index Firestore 3 ตัวบน production + ตรวจด้วย explain ว่าเลิก `TableScan` | P0 | AI (เจ้าของอนุมัติ) | [changelog](changelog/2027-01-02-firestore-read-quota.md) |
+| BL-079 | ตรวจ query อื่นที่ยังไม่มี index (`apiKeys`, เสียงโคลน, สลิป, งานลบข้อมูลกฎหมาย) — ตอนนี้ข้อมูลยังน้อย | P2 | AI | ฐานข้อมูล Enterprise ไม่สร้าง index ให้เอง |
 
 ## 📋 เฟส 2 — ค้างหลังทำเสร็จ
 

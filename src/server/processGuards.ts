@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler, NextFunction, Request, RequestHandler, Response } from 'express';
+import { firestoreDailyQuotaInfo, isFirestoreDailyQuotaError } from './firestoreQuota.ts';
 
 /**
  * Express 4 does not catch rejected async handlers: the request would hang. Wrap async
@@ -35,7 +36,7 @@ function clientErrorStatus(err: unknown): number | null {
   return code >= 400 && code < 500 ? code : null;
 }
 
-export const expressErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+export const expressErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
   const clientStatus = clientErrorStatus(err);
   if (clientStatus !== null) {
     // Client mistakes (e.g. malformed JSON → 400, oversized body → 413) keep their status.
@@ -45,6 +46,16 @@ export const expressErrorHandler: ErrorRequestHandler = (err, _req, res, next) =
   }
   if (res.headersSent) {
     next(err);
+    return;
+  }
+  if (isFirestoreDailyQuotaError(err)) {
+    const { status, code, message, retryAfterSec } = firestoreDailyQuotaInfo();
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(status).json(
+      req.path === '/mcp'
+        ? { jsonrpc: '2.0', id: null, error: { code: -32000, message, data: { code, retryAfterSec } } }
+        : { code, error: message },
+    );
     return;
   }
   if (clientStatus === 413) {

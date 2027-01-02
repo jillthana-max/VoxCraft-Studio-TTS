@@ -15,7 +15,7 @@
 | `ALLOW_MEMORY_CREDIT_STORE` | | — | **ห้ามตั้ง** | `true` = ให้ production start ได้โดยไม่มี Firestore (เครดิตอยู่ในหน่วยความจำ) — ใช้ใน test เท่านั้น |
 | `PUBLIC_SIGNUP` | | `.env` | env ของ Cloud Run | `true` = ใครก็สมัครได้เป็น role `user` (ค่าเริ่มต้นปิด — เปิดหลังมีหน้าเงื่อนไข/PDPA เฟส 5) |
 | `VOICE_LIMIT_PER_USER` | | `.env` | env ของ Cloud Run | จำนวนเสียงโคลน/ออกแบบต่อบัญชี (ค่าเริ่มต้น 5; owner ไม่จำกัด) |
-| `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของการใช้งาน bot ของ owner/free role (ค่าเริ่มต้น 300 / 300; production ตั้งเสียงไว้ 500 ใน `deploy.yml`) |
+| `BOT_LIMIT_DAILY_SPEAK` / `BOT_LIMIT_DAILY_DIRECT` | | `.env` | env ของ Cloud Run | เพดานจำนวนครั้งต่อวันของการใช้งาน bot ของ owner/free role (ค่าเริ่มต้น 300 / 300; production ตั้งไว้ 500 / 500 ใน `deploy.yml`) |
 | `BOT_LIMIT_DAILY_THB` / `BOT_LIMIT_MONTHLY_THB` | | `.env` | env ของ Cloud Run | เพดานค่าใช้จ่าย bot ต่อวัน/เดือนของ owner/free role (ค่าเริ่มต้น ฿100 / ฿1,500; production ตั้งรายวันไว้ ฿500 ใน `deploy.yml`) |
 | `API_KEY_LIMIT_DAILY_SPEAK` | | `.env` | env ของ Cloud Run | เพดานจำนวนคำขอสร้างเสียง/กำกับสคริปต์ต่อวันต่อคีย์ (และต่อบัญชี) สำหรับ Personal API Key ที่จ่ายเครดิต (ค่าเริ่มต้น 500; รีเซ็ตเที่ยงคืนเวลาไทย) |
 | `PREAUTH_LIMIT_PER_MIN` | | `.env` | env ของ Cloud Run | เพดานคำขอ pre-auth ต่อ IP ต่อนาทีสำหรับ `/api/*` (ยกเว้น `/api/health`) และ `/mcp` (ค่าเริ่มต้น 300; สูงพอสำหรับผู้ใช้หลัง NAT เดียวกัน) |
